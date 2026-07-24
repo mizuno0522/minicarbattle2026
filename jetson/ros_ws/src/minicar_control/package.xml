@@ -1,0 +1,20 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>minicar_control</name>
+  <version>1.0.0</version>
+  <description>制御: 指令調停, コリドー追従, 壁沿い走行, スタック脱出, 駐車</description>
+  <maintainer email="mizuno0522@gmail.com">Hiroshi Mizuno</maintainer>
+  <license>MIT</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>nav_msgs</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>minicar_msgs</exec_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

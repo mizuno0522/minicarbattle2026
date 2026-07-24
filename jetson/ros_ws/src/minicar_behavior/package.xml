@@ -1,0 +1,22 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>minicar_behavior</name>
+  <version>1.0.0</version>
+  <description>意思決定: py_trees による BehaviorTree とレース進行管理</description>
+  <maintainer email="mizuno0522@gmail.com">Hiroshi Mizuno</maintainer>
+  <license>MIT</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>nav_msgs</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>minicar_msgs</exec_depend>
+  <exec_depend>py_trees</exec_depend>
+  <exec_depend>py_trees_ros</exec_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

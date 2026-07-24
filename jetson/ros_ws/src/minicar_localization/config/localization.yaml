@@ -1,0 +1,43 @@
+mpu9250_node:
+  ros__parameters:
+    i2c_bus: 1
+    i2c_address: 0x68
+    rate_hz: 100.0
+    frame_id: imu_link
+    gyro_range_dps: 500        # ミニカーの旋回は 500dps で十分。分解能を稼ぐ
+    accel_range_g: 4           # でこぼこ道の衝撃で 2g は飽和するため 4g
+    dlpf_cfg: 3                # 41Hz LPF: 振動によるエイリアシング防止
+    enable_magnetometer: true  # publish はするが姿勢推定には既定で使わない
+    calibration_file: mag_calib.yaml
+    gyro_bias_samples: 400
+    still_gyro_threshold: 0.02
+    still_accel_threshold: 0.35
+
+imu_filter_node:
+  ros__parameters:
+    beta: 0.05
+    # 会場は SUS 支柱・鉄骨・ステージライトの影響で地磁気が乱れるため false。
+    # ヨーはジャイロ積分 + バイアス補正で求め、ドリフトは lap_counter が吸収する。
+    use_magnetometer: false
+    vibration_window: 50
+    vibration_hp_alpha: 0.85
+    frame_id: imu_link
+
+odometry_node:
+  ros__parameters:
+    start_x: 0.0
+    start_y: 0.0
+    start_yaw: 0.0
+    publish_rate_hz: 50.0
+    vel_time_constant: 0.12
+    publish_tf: true
+    compensate_slip: true
+    max_slip_compensation: 0.5
+
+lap_counter:
+  ros__parameters:
+    lap_length_m: 25.0         # ★試走で /distance を実測して更新すること
+    min_lap_distance_ratio: 0.6
+    min_lap_time_s: 8.0
+    course_direction: 1        # +1: 反時計回り / -1: 時計回り
+    yaw_threshold_ratio: 0.92

@@ -1,0 +1,167 @@
+# システム構成
+
+## 階層
+
+```
+┌──────────────────────────────────────────────────────────────┐
+│ 意思決定層  minicar_behavior                                   │
+│   behavior_tree_node  … 何をするかを決める (20Hz)              │
+│   race_manager        … 周回・フェーズ・タイマー管理 (10Hz)     │
+└──────────────┬───────────────────────────────────────────────┘
+               │ /active_controller, /behavior/gate_direction
+┌──────────────▼───────────────────────────────────────────────┐
+│ 制御層  minicar_control                                        │
+│   lane_follow / wall_follow / recovery / parking  (各30Hz)     │
+│                        ↓ /drive_cmd                            │
+│   cmd_arbiter … 調停・速度PI・トラクション制御・スルー制限 (50Hz)│
+└──────────────┬───────────────────────────────────────────────┘
+               │ /actuator_cmd
+┌──────────────▼───────────────────────────────────────────────┐
+│ ハードウェア層  minicar_hw                                      │
+│   arduino_bridge (100Hz) ─USB─ Arduino Nano V3 ─PWM─ ESC/サーボ│
+│   camera_node (30Hz)     ─CSI─ IMX219-120deg                   │
+└──────────────┬───────────────────────────────────────────────┘
+               │ /camera/image_raw, /sensors/*
+┌──────────────▼───────────────────────────────────────────────┐
+│ 知覚層  minicar_perception     自己位置層  minicar_localization │
+│   lane_detector      (20Hz)      mpu9250_node     (100Hz)      │
+│   arrow_detector     (15Hz)      imu_filter_node  (100Hz)      │
+│   surface_estimator  (20Hz)      odometry_node    (50Hz)       │
+│   zone_estimator     (20Hz)      lap_counter      (10Hz)       │
+│   parking_detector   (15Hz)                                    │
+└──────────────────────────────────────────────────────────────┘
+```
+
+### 設計の考え方
+
+**BTは「何をするか」だけを決め、「どう走るか」は制御層に任せる。**
+BTのティックは20Hzで、制御層は30Hz、アービタは50Hzで独立に回る。
+BTのティックが1回遅れても車はスムーズに走り続ける。
+
+**アクティブなコントローラは常に1つ。**
+BTが `/active_controller` に名前を publish し、
+その名前を持つコントローラだけが `/drive_cmd` を出す (`ControllerBase`)。
+複数コントローラが同時に指令を出して優先度で競合する構成にすると、
+挙動の追跡が難しくなるため避けた。
+`DriveCommand.priority` は BT を経由しない安全系の割り込み用に残してある。
+
+**アクチュエータへの経路は必ず `cmd_arbiter` を通る。**
+速度PI・トラクション制御・スルーレート制限・前方減速・フェイルセーフを
+1箇所に集約することで、どのコントローラを書いても安全性が担保される。
+
+---
+
+## 主要トピック
+
+### ハードウェア層 → 上位
+
+| トピック | 型 | 発行元 | 説明 |
+|---|---|---|---|
+| `/camera/image_raw` | `sensor_msgs/Image` | camera_node | bgr8, 既定 640×360 @30Hz (BestEffort) |
+| `/camera/brightness` | `Float32` | camera_node | 平均輝度 0-255。トンネル判定用 |
+| `/camera/exposure_profile` | `String` | zone_estimator | `normal`/`tunnel`/`bright` |
+| `/sensors/tof_left` `/tof_right` | `sensor_msgs/Range` | arduino_bridge | VL53L1X。無効値は `+inf` |
+| `/sensors/sonar_front` | `sensor_msgs/Range` | arduino_bridge | HC-SR04 |
+| `/sensors/wheel_distance` | `Float32` | arduino_bridge | 区間走行距離 [m] |
+| `/vehicle_status` | `minicar_msgs/VehicleStatus` | arduino_bridge | アーム状態・リンクレート等 |
+
+> **`+inf` を使う理由**: 旧実装は無効値に `max_range` を入れていたが、
+> それだと「その距離に壁がある」と誤解釈される。`+inf` なら
+> `math.isfinite()` で明示的に弾ける。
+
+### 自己位置層
+
+| トピック | 型 | 説明 |
+|---|---|---|
+| `/imu/data_raw` | `sensor_msgs/Imu` | バイアス補正済みジャイロ + 加速度 |
+| `/imu/data` `/imu/orientation` | `Imu` / `Quaternion` | Madgwick後の姿勢 |
+| `/imu/yaw` `/imu/yaw_rate` `/imu/pitch` | `Float32` | 各成分 |
+| `/imu/vibration_rms` | `Float32` | z軸加速度の高周波RMS (でこぼこ道検出) |
+| `/imu/lateral_accel` | `Float32` | 横加速度 (スリップ判定の補助) |
+| `/odom` `/distance` | `Odometry` / `Float64` | デッドレコニング |
+| `/lap_count` `/lap_progress` | `Int32` / `Float32` | 周回 |
+
+### 知覚層
+
+| トピック | 型 | 説明 |
+|---|---|---|
+| `/lane_info` | `minicar_msgs/LaneInfo` | コリドー中心線・横偏差・曲率・信頼度 |
+| `/perception/ground_speed` | `Float32` | BEV位相相関による対地速度 |
+| `/arrow_sign` | `minicar_msgs/ArrowSign` | 矢印の左右 + 多数決後の確定値 |
+| `/surface_state` | `minicar_msgs/SurfaceState` | 路面分類・スリップ率・振動・ピッチ |
+| `/zone_state` | `minicar_msgs/ZoneState` | 現在のギミック区間 |
+| `/parking_target` | `minicar_msgs/ParkingTarget` | 駐車枠の相対位置・姿勢 |
+
+### 意思決定 / 制御
+
+| トピック | 型 | 説明 |
+|---|---|---|
+| `/run` | `Bool` | **スタート合図 (人が1回だけ送る)** |
+| `/race_status` | `minicar_msgs/RaceStatus` | モード・フェーズ・周回・残り時間 |
+| `/active_controller` | `String` | BT が選んだコントローラ名 |
+| `/behavior/gate_direction` | `Int8` | 矢印による横オフセット指示 (+1左 / -1右) |
+| `/behavior/state` | `String` | 現在の行動ラベル (`TUNNEL_TOF` 等) |
+| `/behavior/tree_ascii` | `String` | BT のツリー表示 (デバッグ用) |
+| `/behavior/stuck` | `Bool` | スタック検出 |
+| `/drive_cmd` | `minicar_msgs/DriveCommand` | 各コントローラ → アービタ |
+| `/actuator_cmd` | `minicar_msgs/DriveCommand` | アービタ → arduino_bridge |
+
+---
+
+## データフローの要点
+
+### 対地速度とスリップ率 (④ 低μ路)
+
+```
+camera → lane_detector ─BEV位相相関→ /perception/ground_speed ┐
+                                                              ├→ surface_estimator
+Arduino RPM → arduino_bridge → /vehicle_status.wheel_speed ───┘
+                                                              ↓
+                                        slip = (v_wheel - v_ground) / v_wheel
+                                                              ↓
+                            ┌─────────────────────────────────┴──────────────┐
+                            ↓                                                ↓
+              cmd_arbiter (トラクション制御)              odometry_node (距離補正)
+```
+
+BEVは地面の正射投影なので、連続フレーム間の縦方向シフトが
+そのまま対地移動距離になる。追加のセンサなしでスリップ率が取れる。
+
+トンネル内など画像が使えない場面では、
+旋回中の「車輪速から期待される横加速度 v·ω」と
+IMU実測の横加速度の比から間接的に推定する (信頼度0.45)。
+
+### 区間推定 (zone_estimator)
+
+```
+/camera/brightness ──→ 暗い          → ①トンネル
+                  └──→ 時間ばらつき大 → ③ライトかく乱
+/surface_state ──────→ 振動大         → ⑦でこぼこ道
+               ├─────→ ピッチ変化     → ②坂道
+               └─────→ スリップ/抵抗  → ④低μ/高μ
+/lane_info, /sensors/tof_* → 幅が狭い → ⑤狭い道
+/arrow_sign ─────────→ 標識が近い     → ⑥矢印ゲート
+/race_status ────────→ PARKINGフェーズ → ⑧駐車
+```
+
+各判定はヒステリシス + 最短滞在距離 (`min_zone_distance_m`) 付き。
+区間が高速で往復すると BT の分岐がバタつき、走行が不安定になるため。
+
+---
+
+## 拡張点: 機械学習コントローラの追加
+
+現在は全区間がルールベースだが、通常路だけを模倣学習/強化学習に
+差し替えられるようにしてある。
+
+1. `minicar_control` に `ml_controller.py` を追加する
+   (`ControllerBase` を継承し `controller_name = 'ml_drive'`)
+2. `minicar_behavior/scripts/controller_names.py` に `CTRL_ML_DRIVE` を追加
+3. `race_tree.py` の `NormalDrive` 枝の `ActivateController` を差し替える
+
+BTの他の枝 (トンネル・矢印・駐車・脱出) はルールベースのまま残るので、
+学習が不安定でもギミック対応と安全性は損なわれない。
+
+旧構成の BC/PPO 実装は `legacy_42tokyo/jetson/ros_ws/src/rein_learn/` に
+残してある。ただし入力が Arducam の深度画像前提なので、
+魚眼RGB向けにデータ収集からやり直す必要がある。

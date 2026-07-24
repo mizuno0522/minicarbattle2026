@@ -1,0 +1,171 @@
+# 自動運転ミニカーバトル2026 (トヨタ技術会) — 無制限部門
+
+Jetson Orin Nano + Arduino Nano V3 + 魚眼RGBカメラ による自律走行ミニカー。
+高度な意思決定は **Behavior Tree (py_trees)** で構成しています。
+
+- 予選ラウンド: 2026/11/7(土), 8(日) @トヨタ博物館 — 3周タイムアタック
+- 決勝ラウンド: 2026/12/12(土), 13(日) @ミッドランドスクエア — 3分レース + 駐車チャレンジ
+
+---
+
+## 構成
+
+```
+minicarbattle2026/
+├── arduino/
+│   └── minicar_fw_2026/           Arduino Nano V3 ファームウェア (v2.1)
+├── jetson/
+│   ├── scripts/                   起動・停止・ビルド・点検スクリプト
+│   └── ros_ws/src/
+│       ├── minicar_msgs/          共通メッセージ定義
+│       ├── minicar_hw/            Arduinoブリッジ / IMX219カメラ
+│       ├── minicar_localization/  IMU / オドメトリ / 周回カウンタ
+│       ├── minicar_perception/    コリドー検出 / 矢印 / 路面 / 区間 / 駐車枠
+│       ├── minicar_control/       指令調停 / 各コントローラ
+│       ├── minicar_behavior/      BehaviorTree / レース進行管理
+│       ├── minicar_teleop/        手動操作 (調整用・本番禁止)
+│       ├── minicar_sim/           実車なし検証用シミュレータ
+│       └── minicar_bringup/       統合起動
+├── docs/                          設計・配線・較正・運用ドキュメント
+└── legacy_42tokyo/                旧構成 (42 Tokyo版) の退避先
+```
+
+---
+
+## ハードウェア
+
+| 役割 | 部品 | 接続 |
+|---|---|---|
+| メインCPU | Jetson Orin Nano | — |
+| 低レベル制御 | Arduino Nano V3.0 (FTDI ATmega328P) | USB (`/dev/ttyUSB0`) |
+| シャーシ | タミヤ 1/10 (TT-02系) | — |
+| メインセンサ | IMX219-120 Degree 魚眼RGBカメラ | Jetson CSI |
+| 前方測距 | HC-SR04 超音波 | Arduino D7/D8 |
+| 左右測距 | VL53L1X × 2 | Arduino I2C (0x30 / 0x31) |
+| 姿勢 | MPU-9250 | **Jetson I2C** (0x68) |
+| 車輪速 | RPMセンサ | Arduino D11 |
+
+> **車両規定**: 全長470mm × 全幅220mm × 全高300mm 以内
+
+配線の詳細は [docs/hardware.md](docs/hardware.md) を参照。
+
+---
+
+## セットアップ
+
+```bash
+# 1. 依存パッケージ (Jetson / ROS 2 Humble)
+sudo apt install ros-humble-py-trees ros-humble-py-trees-ros \
+                 ros-humble-cv-bridge ros-humble-tf2-ros \
+                 python3-serial python3-smbus2 i2c-tools
+```
+
+```bash
+# 2. ビルド
+./jetson/scripts/build.sh
+source ~/minicarbattle2026/jetson/ros_ws/install/setup.bash
+```
+
+```bash
+# 3. Arduino ファームウェアの書き込み
+#    Arduino IDE でライブラリマネージャから "VL53L1X" (Pololu) を導入し、
+#    arduino/minicar_fw_2026/minicar_fw_2026.ino を Nano (Old Bootloader) へ書き込む
+```
+
+詳細は [docs/setup.md](docs/setup.md)。
+
+---
+
+## 走行
+
+```bash
+# 予選ラウンド (3周タイムアタック)
+ros2 launch minicar_bringup race.launch.py mode:=qualify
+```
+
+```bash
+# 決勝ラウンド (3分レース + 駐車チャレンジ)。start_lane は駐車枠 P1/P2/P3 に対応
+ros2 launch minicar_bringup race.launch.py mode:=final start_lane:=2
+```
+
+```bash
+# スタート (1回だけ実行)
+./jetson/scripts/start.sh
+```
+
+```bash
+# 停止
+./jetson/scripts/stop.sh
+```
+
+> **レギュレーション**: 外部からの制御は不可。スタート以外での遠隔操作は失格。
+> `/run` はスタート合図として1回送るだけにしてください。
+
+---
+
+## 実車なしでの検証
+
+```bash
+ros2 launch minicar_sim sim.launch.py mode:=final
+```
+
+```bash
+# BehaviorTree のロジックだけをテスト (ROS 不要)
+python3 jetson/ros_ws/src/minicar_behavior/scripts/test_tree.py
+```
+
+---
+
+## コースギミックへの対応
+
+| # | ギミック | 担当ノード | 動作 |
+|---|---|---|---|
+| ① | トンネル (漆黒シート) | `zone_estimator` → BT | 輝度低下を検出し **ToF壁沿い走行**へ切替 |
+| ② | 坂道ショートカット | `surface_estimator` | IMUピッチで検出、速度係数 0.9 |
+| ③ | ライトかく乱ゾーン | `lane_detector` | Lab a*b* 色距離 + CLAHE で照明変化に耐性。破綻時はToFへ退避 |
+| ④ | 低μ/高μ路 | `surface_estimator` → `cmd_arbiter` | BEV位相相関の対地速度 vs 車輪速でスリップ率算出 → **トラクション制御** |
+| ⑤ | 狭い道 | BT | カメラ優先、無効ならVL53L1Xで中心維持 |
+| ⑥ | **矢印信号** | `arrow_detector` → BT | 列プロファイルのピーク位置で左右判定 → 指示側へ横オフセット **(+0.5周/回)** |
+| ⑦ | でこぼこ道 | `surface_estimator` | 振動RMSで検出、減速+操舵鈍化 |
+| ⑧ | **ゴール後駐車** | `parking_controller` | P1緑/P2赤/P3青テープ検出 → 進入 → **ESCディスアーム** **(+2周)** |
+| ⑨ | 手動復帰ペナルティ | `recovery_controller` | 0.8秒でスタック検出し自動脱出（救済ラインの3秒より前） |
+
+---
+
+## デバッグ
+
+```bash
+# 現在の行動を見る
+ros2 topic echo /behavior/state
+```
+
+```bash
+# BehaviorTree の状態をツリー表示
+ros2 topic echo /behavior/tree_ascii
+```
+
+```bash
+# 知覚のデバッグ画像付きで起動
+ros2 launch minicar_bringup race.launch.py debug_view:=true
+# 別ターミナルで
+ros2 run rqt_image_view rqt_image_view
+```
+
+```bash
+# ハードウェア接続確認
+./jetson/scripts/check_hw.sh
+```
+
+---
+
+## ドキュメント
+
+| ファイル | 内容 |
+|---|---|
+| [docs/regulation.md](docs/regulation.md) | レギュレーション要点と設計への反映 |
+| [docs/architecture.md](docs/architecture.md) | ノード構成・トピック一覧・データフロー |
+| [docs/behavior_tree.md](docs/behavior_tree.md) | BehaviorTree の構造と拡張方法 |
+| [docs/hardware.md](docs/hardware.md) | 配線図・部品表・シリアルプロトコル |
+| [docs/calibration.md](docs/calibration.md) | **試走会でやること (必読)** |
+| [docs/setup.md](docs/setup.md) | Jetson / Arduino のセットアップ手順 |
+| [docs/migration.md](docs/migration.md) | 旧42 Tokyo構成からの変更点 |

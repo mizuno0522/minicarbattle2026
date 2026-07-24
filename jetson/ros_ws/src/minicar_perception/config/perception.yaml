@@ -1,0 +1,98 @@
+# 知覚層パラメータ
+# ★印は試走会で必ず現地調整すること
+
+lane_detector:
+  ros__parameters:
+    bev_file: bev_homography.yaml
+    bev_near_x_m: 0.15           # ★ BEV 画像下端が base_link から何 m 前方か
+    lookahead_m: 0.55
+    scan_rows: 24
+    min_corridor_width_m: 0.16
+
+    # ★ 床色モデル: カーペット色が会場で決まるため要調整
+    floor_sample_width_m: 0.20
+    floor_sample_depth_m: 0.22
+    floor_ab_threshold: 14.0     # 小さいほど厳しい。誤検出が多ければ下げる
+    floor_l_threshold: 55.0      # ライトかく乱があるので大きめ
+    floor_model_alpha: 0.25
+
+    # ★ 赤/白ウォールの色閾値
+    red_hue_lo: 8
+    red_hue_hi: 172
+    red_sat_min: 70
+    white_sat_max: 60
+    white_val_min: 165
+
+    use_clahe: true
+    dark_brightness_threshold: 45.0   # これ以下はトンネル扱いで ToF に委譲
+    debug_view: false            # 試走時は true にして rqt_image_view で確認
+    process_rate_hz: 20.0
+
+arrow_detector:
+  ros__parameters:
+    roi_top: 0.10
+    roi_bottom: 0.70
+    min_aspect: 2.2
+    max_aspect: 9.0
+    min_width_px: 26
+    max_width_ratio: 0.85
+    min_fill_ratio: 0.06
+    max_fill_ratio: 0.75
+    bright_offset: 28.0          # ★「最も薄い色」表示なので現地で要調整
+    bright_min_abs: 55.0
+    sat_boost: true
+    peak_margin: 0.06
+    vote_window: 9
+    vote_ratio: 0.6
+    sign_width_m: 0.93
+    focal_px: 530.0              # ★ キャリブレーション後の fx に合わせる
+    debug_view: false
+    process_rate_hz: 15.0
+
+surface_estimator:
+  ros__parameters:
+    rate_hz: 20.0
+    min_speed_for_slip: 0.25
+    ground_speed_timeout_s: 0.35
+    slip_threshold: 0.18         # ★ PTFE シート上で実測して調整
+    slip_release: 0.10
+    slip_filter_alpha: 0.30
+    rough_vibration_th: 2.2      # ★ でこぼこ道で /imu/vibration_rms を実測
+    rough_release_th: 1.4
+    slope_pitch_th: 0.055
+    slope_release_th: 0.030
+    highmu_response_th: 0.55
+    expected_speed_per_throttle: 2.2   # ★ 直線での実測値に更新
+    min_state_duration_s: 0.25
+
+zone_estimator:
+  ros__parameters:
+    rate_hz: 20.0
+    tunnel_enter_brightness: 42.0   # ★ トンネル内で /camera/brightness を実測
+    tunnel_exit_brightness: 75.0
+    tunnel_min_distance_m: 1.2      # トンネル奥行 1.95m の 6 割
+    light_std_threshold: 22.0
+    light_window: 30
+    narrow_enter_width_m: 0.42
+    narrow_exit_width_m: 0.55
+    vehicle_width_m: 0.22        # 左右ToFから通路幅を出す際に足す車幅
+    arrow_gate_distance_m: 3.0
+    min_zone_distance_m: 0.30
+    zone_progress_map: ''
+    progress_weight: 0.0
+    manage_exposure: false          # パイプライン再構築に 0.3s かかるため既定 off
+
+parking_detector:
+  ros__parameters:
+    bev_file: bev_homography.yaml
+    bev_near_x_m: 0.15
+    target_slot: 1                  # レース直前にスタートレーン番号を設定する
+    slot_width_m: 0.50
+    slot_length_m: 1.24
+    tape_width_m: 0.05
+    min_tape_area_px: 120
+    min_line_length_m: 0.20
+    smooth_alpha: 0.4
+    vehicle_half_width_m: 0.11
+    debug_view: false
+    process_rate_hz: 15.0

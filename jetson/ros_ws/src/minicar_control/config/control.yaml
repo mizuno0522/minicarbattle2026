@@ -1,0 +1,119 @@
+# 制御層パラメータ
+# ★印は実車で必ず調整すること
+
+cmd_arbiter:
+  ros__parameters:
+    rate_hz: 50.0
+    cmd_timeout_s: 0.4
+
+    # ★ 速度制御: throttle_ff_gain は「1 m/s 出すのに必要な正規化スロットル」
+    #    直線で throttle_norm を変えながら /vehicle_status.wheel_speed_mps を
+    #    記録して線形フィットすると求まる
+    speed_kp: 0.35
+    speed_ki: 0.55
+    speed_i_limit: 0.35
+    throttle_ff_gain: 0.45
+    min_throttle_to_move: 0.10
+    max_throttle: 0.85
+    max_reverse_throttle: 0.35
+
+    steer_slew_per_s: 6.0
+    throttle_slew_per_s: 3.0
+    brake_slew_per_s: 12.0
+
+    traction_control: true
+    tc_slip_target: 0.12
+    tc_gain: 1.2
+    tc_min_factor: 0.35
+
+    front_speed_limit: true
+    front_stop_distance_m: 0.18
+    front_slow_distance_m: 0.60
+    front_min_speed_mps: 0.25
+
+    max_speed_mps: 3.0
+
+lane_follow_controller:
+  ros__parameters:
+    stanley_k: 1.6
+    stanley_eps: 0.5
+    heading_gain: 0.9
+    max_steer_rad: 0.42            # ★ TT-02 の実舵角上限を実測して設定
+    steer_norm_per_rad: 2.38       # = 1.0 / max_steer_rad
+
+    v_max: 2.2                     # ★ 試走で徐々に上げる。初回は 1.2 程度から
+    v_min: 0.5
+    lateral_accel_limit: 4.0       # ★ カーペット上のグリップ限界から決める
+    v_start: 0.8
+    start_ramp_s: 0.6
+
+    speed_factor_low_mu: 0.55      # ④ PTFE シート
+    speed_factor_high_mu: 0.85     # ④ 人工芝
+    speed_factor_rough: 0.55       # ⑦ でこぼこ道
+    speed_factor_narrow: 0.5       # ⑤ 狭い道
+    speed_factor_light: 0.7        # ③ ライトかく乱
+    speed_factor_slope: 0.9        # ② 坂道ショートカット
+
+    steer_factor_low_mu: 0.65
+    steer_factor_rough: 0.7
+
+    gate_offset_m: 0.16            # ⑥ 矢印の指示側へ寄せる量
+    lane_timeout_s: 0.5
+
+wall_follow_controller:
+  ros__parameters:
+    center_kp: 2.2
+    center_kd: 0.35
+    single_side_target_m: 0.22
+    single_side_kp: 2.6
+    max_steer_rad: 0.42
+    steer_norm_per_rad: 2.38
+
+    v_nominal: 0.9                 # ① トンネル内は視界がないので控えめに
+    v_narrow: 0.6
+    v_min: 0.35
+    front_slow_distance_m: 0.7
+    front_stop_distance_m: 0.2
+
+    sensor_timeout_s: 0.4
+    max_valid_range_m: 1.2         # VL53L1X Short モードの有効上限
+
+recovery_controller:
+  ros__parameters:
+    # 「3秒以上のスタック」で救済扱いになるため、
+    # BACK + TURN + VERIFY の 1 サイクルを 1.7 秒以内に収めている
+    back_time_s: 0.55
+    turn_time_s: 0.70
+    verify_time_s: 0.40
+    back_speed_mps: -0.45
+    turn_speed_mps: 0.55
+    steer_amplitude: 0.85
+    max_attempts: 4
+    clear_distance_m: 0.45
+    progress_speed_mps: 0.15
+    max_heading_deviation_rad: 1.4   # 逆走判定を避けるための回頭制限
+    total_timeout_s: 6.0
+
+parking_controller:
+  ros__parameters:
+    search_speed_mps: 0.5
+    approach_speed_mps: 0.45
+    align_speed_mps: 0.30
+    enter_speed_mps: 0.28
+    reverse_speed_mps: -0.30
+
+    approach_offset_m: 0.75
+    entry_tolerance_m: 0.06        # 枠50cm - 車幅22cm → 片側14cm の余裕
+    yaw_tolerance_rad: 0.12
+    enter_target_x_m: 0.05
+
+    steer_gain: 2.0
+    yaw_gain: 1.2
+    max_steer_rad: 0.42
+    steer_norm_per_rad: 2.38
+
+    settle_time_s: 0.8
+    detection_timeout_s: 0.6
+    max_realign_attempts: 3
+    realign_back_time_s: 0.9
+    total_timeout_s: 50.0          # 制限時間 60 秒に対する内部余裕

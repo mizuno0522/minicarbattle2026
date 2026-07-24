@@ -1,0 +1,20 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>minicar_bringup</name>
+  <version>1.0.0</version>
+  <description>本番走行・較正用の統合起動ファイル</description>
+  <maintainer email="mizuno0522@gmail.com">Hiroshi Mizuno</maintainer>
+  <license>MIT</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <exec_depend>minicar_hw</exec_depend>
+  <exec_depend>minicar_localization</exec_depend>
+  <exec_depend>minicar_perception</exec_depend>
+  <exec_depend>minicar_control</exec_depend>
+  <exec_depend>minicar_behavior</exec_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

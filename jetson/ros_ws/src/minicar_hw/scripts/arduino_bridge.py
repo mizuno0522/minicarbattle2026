@@ -1,0 +1,383 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Arduino Nano V3 (ATmega328P) との USB シリアルブリッジ。
+
+Jetson → Arduino : ステアリング / スロットル PWM, アーム, ハートビート
+Arduino → Jetson : VL53L1X x2, HC-SR04, RPM パルス, ステータス
+
+ファームウェア: arduino/minicar_fw_2026/minicar_fw_2026.ino (プロトコル v2.1)
+フレーム形式   : STX | CH | HIGH | LOW | CHK | ETX (6 バイト固定)
+"""
+
+import math
+import time
+
+import rclpy
+from rclpy.node import Node
+from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy
+
+import serial
+
+from sensor_msgs.msg import Range
+from std_msgs.msg import Float32, Bool
+from minicar_msgs.msg import DriveCommand, VehicleStatus
+
+
+# --- プロトコル定数 (ファームウェアと一致させること) ---
+STX = 0x02
+ETX = 0x03
+
+CMD_STEER = 0x01
+CMD_THROTTLE = 0x02
+CMD_ARM = 0x03
+CMD_HEARTBEAT = 0x04
+CMD_PING = 0x05
+
+CH_TOF_LEFT = 0x11
+CH_TOF_RIGHT = 0x12
+CH_SONAR = 0x13
+CH_RPM = 0x14
+CH_STATUS = 0x15
+CH_VERSION = 0x16
+
+ST_ARMED = 1 << 0
+ST_FAILSAFE = 1 << 1
+ST_TOF_L_OK = 1 << 2
+ST_TOF_R_OK = 1 << 3
+ST_SONAR_OK = 1 << 4
+ST_RPM_OK = 1 << 5
+ST_REVERSING = 1 << 6
+
+INVALID = 0xFFFF
+
+
+class ArduinoBridge(Node):
+
+    def __init__(self):
+        super().__init__('arduino_bridge')
+
+        # ---------------- パラメータ ----------------
+        self.declare_parameter('port', '/dev/ttyUSB0')
+        self.declare_parameter('baudrate', 115200)
+
+        # PWM 較正値。サーボ/ESC 個体差があるため必ず実車で調整すること。
+        self.declare_parameter('steer_center_us', 1500)
+        self.declare_parameter('steer_left_us', 1900)    # steer_norm = +1.0
+        self.declare_parameter('steer_right_us', 1100)   # steer_norm = -1.0
+        self.declare_parameter('throttle_neutral_us', 1500)
+        self.declare_parameter('throttle_max_us', 1900)  # throttle_norm = +1.0
+        self.declare_parameter('throttle_min_us', 1100)  # throttle_norm = -1.0
+
+        # ドライブトレイン (TT-02 系). ★実測較正必須★
+        #   docs/calibration.md の「車輪速較正」手順で求めること。
+        self.declare_parameter('tire_diameter_m', 0.063)
+        self.declare_parameter('gear_ratio_total', 8.27)      # 内部2.6 x スパー70/ピニオン22
+        self.declare_parameter('pulses_per_motor_rev', 2.0)
+
+        # ToF / 超音波の取付位置 (base_link 基準)
+        self.declare_parameter('tof_side_offset_m', 0.09)
+        self.declare_parameter('sonar_forward_offset_m', 0.15)
+
+        self.declare_parameter('cmd_timeout_s', 0.25)
+        self.declare_parameter('publish_rate_hz', 100.0)
+
+        p = self.get_parameter
+        self.port = p('port').value
+        self.baud = p('baudrate').value
+
+        self.steer_center = int(p('steer_center_us').value)
+        self.steer_left = int(p('steer_left_us').value)
+        self.steer_right = int(p('steer_right_us').value)
+        self.thr_neutral = int(p('throttle_neutral_us').value)
+        self.thr_max = int(p('throttle_max_us').value)
+        self.thr_min = int(p('throttle_min_us').value)
+
+        self.tire_circ_m = math.pi * float(p('tire_diameter_m').value)
+        self.gear_ratio = float(p('gear_ratio_total').value)
+        self.ppr = float(p('pulses_per_motor_rev').value)
+
+        self.tof_offset = float(p('tof_side_offset_m').value)
+        self.sonar_offset = float(p('sonar_forward_offset_m').value)
+
+        self.cmd_timeout_s = float(p('cmd_timeout_s').value)
+        rate = float(p('publish_rate_hz').value)
+
+        # ---------------- シリアル ----------------
+        self.ser = None
+        self._open_serial()
+
+        # ---------------- 状態 ----------------
+        self.rx_buf = bytearray()
+        self.last_cmd_time = 0.0
+        self.armed = False
+        self.status_bits = 0
+        self.fw_version = 0
+        self.frame_errors = 0
+        self.checksum_errors = 0
+        self._rx_count = 0
+        self._rx_window_start = time.monotonic()
+        self.link_hz = 0.0
+
+        self.wheel_speed_mps = 0.0
+        self.last_rpm_time = None
+
+        self.cur_steer_us = self.steer_center
+        self.cur_thr_us = self.thr_neutral
+
+        # ---------------- QoS ----------------
+        # センサはベストエフォート、遅延より鮮度を優先
+        sensor_qos = QoSProfile(
+            reliability=QoSReliabilityPolicy.BEST_EFFORT,
+            history=QoSHistoryPolicy.KEEP_LAST,
+            depth=1,
+        )
+
+        # ---------------- Publisher ----------------
+        self.pub_tof_l = self.create_publisher(Range, '/sensors/tof_left', sensor_qos)
+        self.pub_tof_r = self.create_publisher(Range, '/sensors/tof_right', sensor_qos)
+        self.pub_sonar = self.create_publisher(Range, '/sensors/sonar_front', sensor_qos)
+        self.pub_wheel = self.create_publisher(Float32, '/sensors/wheel_distance', 10)
+        self.pub_status = self.create_publisher(VehicleStatus, '/vehicle_status', 10)
+
+        # ---------------- Subscriber ----------------
+        self.create_subscription(DriveCommand, '/actuator_cmd', self.cb_actuator, 10)
+        self.create_subscription(Bool, '/arm', self.cb_arm, 10)
+
+        # ---------------- タイマー ----------------
+        self.create_timer(1.0 / rate, self.spin_serial)
+        self.create_timer(0.1, self.tick_heartbeat)     # 10Hz ハートビート
+        self.create_timer(0.2, self.publish_status)
+
+        self.send_frame(CMD_PING, 0)
+        self.get_logger().info(
+            f"ArduinoBridge started on {self.port} @ {self.baud}"
+        )
+
+    # =================================================================
+    # シリアル
+    # =================================================================
+    def _open_serial(self):
+        try:
+            self.ser = serial.Serial(self.port, self.baud, timeout=0)
+            time.sleep(0.2)
+            self.ser.reset_input_buffer()
+        except Exception as e:  # noqa: BLE001
+            self.get_logger().error(f"シリアルポートを開けません ({self.port}): {e}")
+            self.ser = None
+
+    def send_frame(self, cmd, value):
+        if self.ser is None:
+            return
+        value = int(value) & 0xFFFF
+        hi = (value >> 8) & 0xFF
+        lo = value & 0xFF
+        chk = STX ^ cmd ^ hi ^ lo
+        try:
+            self.ser.write(bytes([STX, cmd, hi, lo, chk, ETX]))
+        except Exception as e:  # noqa: BLE001
+            self.get_logger().warn(f"シリアル書き込み失敗: {e}")
+
+    def spin_serial(self):
+        if self.ser is None:
+            self._open_serial()
+            return
+
+        try:
+            n = self.ser.in_waiting
+            if n:
+                self.rx_buf.extend(self.ser.read(n))
+        except Exception as e:  # noqa: BLE001
+            self.get_logger().warn(f"シリアル読み込み失敗: {e}")
+            self.ser = None
+            return
+
+        # 指令タイムアウト → 中立を送り続ける (フェイルセーフの二重化)
+        now = time.monotonic()
+        if now - self.last_cmd_time > self.cmd_timeout_s:
+            self._write_pwm(self.steer_center, self.thr_neutral)
+
+        self._parse_buffer()
+
+    def _parse_buffer(self):
+        buf = self.rx_buf
+        while len(buf) >= 6:
+            if buf[0] != STX:
+                del buf[0]
+                self.frame_errors += 1
+                continue
+
+            frame = buf[:6]
+            if frame[5] != ETX:
+                del buf[0]
+                self.frame_errors += 1
+                continue
+
+            _, ch, hi, lo, chk, _ = frame
+            if chk != (STX ^ ch ^ hi ^ lo):
+                del buf[0]
+                self.checksum_errors += 1
+                continue
+
+            del buf[:6]
+            self._rx_count += 1
+            self._handle_frame(ch, (hi << 8) | lo)
+
+        # リンクレート計測
+        now = time.monotonic()
+        dt = now - self._rx_window_start
+        if dt >= 1.0:
+            self.link_hz = self._rx_count / dt
+            self._rx_count = 0
+            self._rx_window_start = now
+
+    def _handle_frame(self, ch, value):
+        if ch == CH_TOF_LEFT:
+            self._publish_range(self.pub_tof_l, 'tof_left', value,
+                                min_r=0.04, max_r=1.30, fov=0.47)
+        elif ch == CH_TOF_RIGHT:
+            self._publish_range(self.pub_tof_r, 'tof_right', value,
+                                min_r=0.04, max_r=1.30, fov=0.47)
+        elif ch == CH_SONAR:
+            self._publish_range(self.pub_sonar, 'sonar_front', value,
+                                min_r=0.02, max_r=4.00, fov=0.26,
+                                rtype=Range.ULTRASOUND)
+        elif ch == CH_RPM:
+            self._handle_rpm(value)
+        elif ch == CH_STATUS:
+            self.status_bits = value
+        elif ch == CH_VERSION:
+            self.fw_version = value
+            self.get_logger().info(f"Arduino FW version: 0x{value:04X}")
+
+    # =================================================================
+    # センサ変換
+    # =================================================================
+    def _publish_range(self, pub, frame_id, mm, min_r, max_r, fov,
+                       rtype=Range.INFRARED):
+        msg = Range()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.header.frame_id = frame_id
+        msg.radiation_type = rtype
+        msg.field_of_view = fov
+        msg.min_range = min_r
+        msg.max_range = max_r
+        # 無効値は +inf として publish する。
+        # max_range を入れると「壁がその距離にある」と誤解釈されるため。
+        msg.range = float('inf') if mm == INVALID else mm / 1000.0
+        pub.publish(msg)
+
+    def _handle_rpm(self, pulses):
+        motor_rev = pulses / self.ppr
+        wheel_rev = motor_rev / self.gear_ratio
+        ds = wheel_rev * self.tire_circ_m
+
+        now = time.monotonic()
+        if self.last_rpm_time is not None:
+            dt = now - self.last_rpm_time
+            if dt > 1e-3:
+                # RPM センサは回転方向を判別できないため、
+                # 指令スロットルの符号で前後を推定する。
+                sign = -1.0 if self.cur_thr_us < self.thr_neutral - 25 else 1.0
+                self.wheel_speed_mps = sign * ds / dt
+                ds = sign * ds
+        self.last_rpm_time = now
+
+        msg = Float32()
+        msg.data = float(ds)
+        self.pub_wheel.publish(msg)
+
+    # =================================================================
+    # 指令
+    # =================================================================
+    def cb_arm(self, msg: Bool):
+        self.armed = bool(msg.data)
+        self.send_frame(CMD_ARM, 1 if self.armed else 0)
+        self.get_logger().info(f"ARM = {self.armed}")
+
+    def cb_actuator(self, msg: DriveCommand):
+        if msg.disarm:
+            self.armed = False
+            self.send_frame(CMD_ARM, 0)
+            self._write_pwm(self.steer_center, self.thr_neutral)
+            self.last_cmd_time = time.monotonic()
+            return
+
+        if not self.armed:
+            self.armed = True
+            self.send_frame(CMD_ARM, 1)
+
+        steer = max(-1.0, min(1.0, float(msg.steer_norm)))
+        thr = max(-1.0, min(1.0, float(msg.throttle_norm)))
+        if msg.brake:
+            thr = 0.0
+
+        # 左右で PWM レンジが非対称なサーボに対応するため片側ずつ補間する
+        if steer >= 0.0:
+            steer_us = self.steer_center + steer * (self.steer_left - self.steer_center)
+        else:
+            steer_us = self.steer_center + (-steer) * (self.steer_right - self.steer_center)
+
+        if thr >= 0.0:
+            thr_us = self.thr_neutral + thr * (self.thr_max - self.thr_neutral)
+        else:
+            thr_us = self.thr_neutral + (-thr) * (self.thr_min - self.thr_neutral)
+
+        self._write_pwm(int(round(steer_us)), int(round(thr_us)))
+        self.last_cmd_time = time.monotonic()
+
+    def _write_pwm(self, steer_us, thr_us):
+        self.cur_steer_us = steer_us
+        self.cur_thr_us = thr_us
+        self.send_frame(CMD_STEER, steer_us)
+        self.send_frame(CMD_THROTTLE, thr_us)
+
+    def tick_heartbeat(self):
+        self.send_frame(CMD_HEARTBEAT, 0)
+
+    # =================================================================
+    # ステータス
+    # =================================================================
+    def publish_status(self):
+        m = VehicleStatus()
+        m.header.stamp = self.get_clock().now().to_msg()
+        m.armed = bool(self.status_bits & ST_ARMED)
+        m.failsafe = bool(self.status_bits & ST_FAILSAFE)
+        m.tof_left_ok = bool(self.status_bits & ST_TOF_L_OK)
+        m.tof_right_ok = bool(self.status_bits & ST_TOF_R_OK)
+        m.sonar_ok = bool(self.status_bits & ST_SONAR_OK)
+        m.rpm_ok = bool(self.status_bits & ST_RPM_OK)
+        m.steer_pwm_us = int(self.cur_steer_us)
+        m.throttle_pwm_us = int(self.cur_thr_us)
+        m.wheel_speed_mps = float(self.wheel_speed_mps)
+        m.frame_errors = int(self.frame_errors)
+        m.checksum_errors = int(self.checksum_errors)
+        m.link_hz = float(self.link_hz)
+        self.pub_status.publish(m)
+
+    def destroy_node(self):
+        # 終了時は必ず中立 + ディスアーム
+        try:
+            self.send_frame(CMD_ARM, 0)
+            self._write_pwm(self.steer_center, self.thr_neutral)
+        except Exception:  # noqa: BLE001
+            pass
+        if self.ser is not None:
+            self.ser.close()
+        super().destroy_node()
+
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = ArduinoBridge()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()

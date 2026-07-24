@@ -1,0 +1,300 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+走行指令の調停 (アービタ)。全コントローラの出力はここを必ず通る。
+
+責務:
+  1. /drive_cmd を購読し、期限内で最も優先度の高い指令を選ぶ
+  2. 目標速度 [m/s] を ESC スロットル [-1,1] へ変換 (フィードフォワード + PI)
+     → カーペット / 人工芝 / 低μ路で速度が揃い、BT の想定どおりに動く
+  3. トラクション制御: スリップ検出時にスロットルを絞る (④低μ路)
+  4. スルーレート制限: 急なステア/スロットル変化を抑え、荷重移動による
+     スピンとギヤトレインへの衝撃を減らす
+  5. 前方距離による速度上限 (衝突を減らして手動復帰ペナルティ⑨を避ける)
+  6. /run が false、または指令途絶で中立へ落とす
+
+出力: /actuator_cmd (minicar_msgs/DriveCommand, use_raw_throttle=true)
+"""
+
+import time
+
+import rclpy
+from rclpy.node import Node
+
+from std_msgs.msg import Bool, Float32, String
+from sensor_msgs.msg import Range
+
+from minicar_msgs.msg import DriveCommand, SurfaceState, VehicleStatus
+
+
+class CmdArbiter(Node):
+
+    def __init__(self):
+        super().__init__('cmd_arbiter')
+
+        self.declare_parameter('rate_hz', 50.0)
+        self.declare_parameter('cmd_timeout_s', 0.4)
+
+        # --- 速度制御 ---
+        self.declare_parameter('speed_kp', 0.35)
+        self.declare_parameter('speed_ki', 0.55)
+        self.declare_parameter('speed_i_limit', 0.35)
+        self.declare_parameter('throttle_ff_gain', 0.45)   # throttle = speed * gain
+        self.declare_parameter('min_throttle_to_move', 0.10)
+        self.declare_parameter('max_throttle', 0.85)
+        self.declare_parameter('max_reverse_throttle', 0.35)
+
+        # --- スルーレート ---
+        self.declare_parameter('steer_slew_per_s', 6.0)     # [1/s]
+        self.declare_parameter('throttle_slew_per_s', 3.0)
+        self.declare_parameter('brake_slew_per_s', 12.0)    # 減速方向は速く
+
+        # --- トラクション制御 ---
+        self.declare_parameter('traction_control', True)
+        self.declare_parameter('tc_slip_target', 0.12)
+        self.declare_parameter('tc_gain', 1.2)
+        self.declare_parameter('tc_min_factor', 0.35)
+
+        # --- 前方距離による速度上限 ---
+        self.declare_parameter('front_speed_limit', True)
+        self.declare_parameter('front_stop_distance_m', 0.18)
+        self.declare_parameter('front_slow_distance_m', 0.60)
+        self.declare_parameter('front_min_speed_mps', 0.25)
+
+        self.declare_parameter('max_speed_mps', 3.0)
+
+        p = self.get_parameter
+        self.rate = float(p('rate_hz').value)
+        self.cmd_timeout = float(p('cmd_timeout_s').value)
+        self.kp = float(p('speed_kp').value)
+        self.ki = float(p('speed_ki').value)
+        self.i_limit = float(p('speed_i_limit').value)
+        self.ff_gain = float(p('throttle_ff_gain').value)
+        self.min_thr = float(p('min_throttle_to_move').value)
+        self.max_thr = float(p('max_throttle').value)
+        self.max_rev = float(p('max_reverse_throttle').value)
+        self.steer_slew = float(p('steer_slew_per_s').value)
+        self.thr_slew = float(p('throttle_slew_per_s').value)
+        self.brake_slew = float(p('brake_slew_per_s').value)
+        self.tc_on = bool(p('traction_control').value)
+        self.tc_target = float(p('tc_slip_target').value)
+        self.tc_gain = float(p('tc_gain').value)
+        self.tc_min = float(p('tc_min_factor').value)
+        self.front_limit_on = bool(p('front_speed_limit').value)
+        self.front_stop = float(p('front_stop_distance_m').value)
+        self.front_slow = float(p('front_slow_distance_m').value)
+        self.front_min_speed = float(p('front_min_speed_mps').value)
+        self.max_speed = float(p('max_speed_mps').value)
+
+        # --- 状態 ---
+        self.commands = {}          # source → (DriveCommand, 受信時刻)
+        self.run_enabled = False
+        self.wheel_speed = 0.0
+        self.slip_ratio = 0.0
+        self.front_dist = float('inf')
+
+        self.speed_i = 0.0
+        self.out_steer = 0.0
+        self.out_throttle = 0.0
+        self.last_update = time.monotonic()
+        self.disarmed = False
+
+        # --- Subscriber ---
+        self.create_subscription(DriveCommand, '/drive_cmd', self.cb_cmd, 20)
+        self.create_subscription(Bool, '/run', self.cb_run, 10)
+        self.create_subscription(VehicleStatus, '/vehicle_status', self.cb_status, 10)
+        self.create_subscription(SurfaceState, '/surface_state', self.cb_surface, 10)
+        self.create_subscription(Range, '/sensors/sonar_front', self.cb_sonar, 10)
+
+        # --- Publisher ---
+        self.pub = self.create_publisher(DriveCommand, '/actuator_cmd', 10)
+        self.pub_active = self.create_publisher(String, '/arbiter/selected_source', 10)
+        self.pub_speed_target = self.create_publisher(Float32, '/arbiter/speed_target', 10)
+
+        self.create_timer(1.0 / self.rate, self.update)
+        self.get_logger().info("CmdArbiter started.")
+
+    # -----------------------------------------------------------------
+    def cb_cmd(self, msg: DriveCommand):
+        self.commands[msg.source] = (msg, time.monotonic())
+
+    def cb_run(self, msg: Bool):
+        if msg.data != self.run_enabled:
+            self.get_logger().info(f"/run = {msg.data}")
+        self.run_enabled = bool(msg.data)
+        if not self.run_enabled:
+            self.speed_i = 0.0
+
+    def cb_status(self, msg: VehicleStatus):
+        self.wheel_speed = msg.wheel_speed_mps
+
+    def cb_surface(self, msg: SurfaceState):
+        self.slip_ratio = msg.slip_ratio
+
+    def cb_sonar(self, msg: Range):
+        self.front_dist = msg.range
+
+    # =================================================================
+    def _select(self):
+        """期限内の指令のうち最も優先度が高いものを返す。"""
+        now = time.monotonic()
+        best = None
+        best_pri = -1
+        for source, (msg, t) in list(self.commands.items()):
+            timeout = msg.timeout_s if msg.timeout_s > 0.0 else self.cmd_timeout
+            if now - t > timeout:
+                continue
+            if msg.priority > best_pri:
+                best = msg
+                best_pri = msg.priority
+        return best
+
+    # =================================================================
+    def update(self):
+        now = time.monotonic()
+        dt = max(1e-3, min(0.2, now - self.last_update))
+        self.last_update = now
+
+        cmd = self._select()
+
+        out = DriveCommand()
+        out.header.stamp = self.get_clock().now().to_msg()
+        out.source = 'arbiter'
+        out.use_raw_throttle = True
+
+        # --- 停止条件 ---
+        if not self.run_enabled or cmd is None:
+            self._decay_to_neutral(dt)
+            out.steer_norm = self.out_steer
+            out.throttle_norm = self.out_throttle
+            out.disarm = (not self.run_enabled) and abs(self.out_throttle) < 0.02
+            self.pub.publish(out)
+            self._publish_debug('<none>' if cmd is None else cmd.source, 0.0)
+            return
+
+        if cmd.disarm:
+            self.out_throttle = 0.0
+            self.speed_i = 0.0
+            out.steer_norm = self.out_steer
+            out.throttle_norm = 0.0
+            out.disarm = True
+            self.pub.publish(out)
+            self._publish_debug(cmd.source, 0.0)
+            return
+
+        # --- 目標スロットルの算出 ---
+        if cmd.use_raw_throttle:
+            target_thr = max(-1.0, min(1.0, cmd.throttle_norm))
+            speed_target = 0.0
+            self.speed_i = 0.0
+        else:
+            speed_target = max(-self.max_speed, min(self.max_speed, cmd.speed_mps))
+            speed_target = self._apply_front_limit(speed_target)
+            target_thr = self._speed_to_throttle(speed_target, dt)
+
+        if cmd.brake:
+            target_thr = 0.0
+            self.speed_i = 0.0
+
+        # --- トラクション制御 ---
+        if self.tc_on and target_thr > 0.0 and self.slip_ratio > self.tc_target:
+            excess = self.slip_ratio - self.tc_target
+            factor = max(self.tc_min, 1.0 - self.tc_gain * excess)
+            target_thr *= factor
+
+        # --- 出力レンジのクランプ ---
+        if target_thr > 0.0:
+            target_thr = min(target_thr, self.max_thr)
+        else:
+            target_thr = max(target_thr, -self.max_rev)
+
+        # --- スルーレート制限 ---
+        # 減速側は速く反応させないと衝突を避けられない
+        slew = self.brake_slew if abs(target_thr) < abs(self.out_throttle) else self.thr_slew
+        self.out_throttle = self._slew(self.out_throttle, target_thr, slew * dt)
+
+        target_steer = max(-1.0, min(1.0, cmd.steer_norm))
+        self.out_steer = self._slew(self.out_steer, target_steer,
+                                    self.steer_slew * dt)
+
+        out.steer_norm = float(self.out_steer)
+        out.throttle_norm = float(self.out_throttle)
+        out.brake = bool(cmd.brake)
+        self.pub.publish(out)
+        self._publish_debug(cmd.source, speed_target)
+
+    # =================================================================
+    def _speed_to_throttle(self, target, dt):
+        """フィードフォワード + PI。ESC は開ループなので実速度で補正する。"""
+        ff = target * self.ff_gain
+
+        err = target - self.wheel_speed
+        self.speed_i += err * dt
+        self.speed_i = max(-self.i_limit, min(self.i_limit, self.speed_i))
+
+        thr = ff + self.kp * err + self.ki * self.speed_i
+
+        # 停止指令のときは積分項ごとゼロにする (クリープ防止)
+        if abs(target) < 1e-3:
+            self.speed_i = 0.0
+            return 0.0
+
+        # デッドバンド以下では動かないので最低スロットルを保証する
+        if 0.0 < thr < self.min_thr:
+            thr = self.min_thr
+        elif -self.min_thr < thr < 0.0:
+            thr = -self.min_thr
+        return thr
+
+    def _apply_front_limit(self, speed_target):
+        """前方障害物までの距離で速度上限をかける。後退時は適用しない。"""
+        if not self.front_limit_on or speed_target <= 0.0:
+            return speed_target
+        d = self.front_dist
+        if not (d == d) or d == float('inf'):   # NaN / inf
+            return speed_target
+        if d <= self.front_stop:
+            return 0.0
+        if d >= self.front_slow:
+            return speed_target
+        ratio = (d - self.front_stop) / (self.front_slow - self.front_stop)
+        cap = self.front_min_speed + ratio * (speed_target - self.front_min_speed)
+        return min(speed_target, max(0.0, cap))
+
+    def _decay_to_neutral(self, dt):
+        self.out_throttle = self._slew(self.out_throttle, 0.0, self.brake_slew * dt)
+        self.out_steer = self._slew(self.out_steer, 0.0, self.steer_slew * dt)
+        self.speed_i = 0.0
+
+    @staticmethod
+    def _slew(current, target, max_delta):
+        delta = target - current
+        if delta > max_delta:
+            return current + max_delta
+        if delta < -max_delta:
+            return current - max_delta
+        return target
+
+    def _publish_debug(self, source, speed_target):
+        s = String()
+        s.data = source
+        self.pub_active.publish(s)
+        f = Float32()
+        f.data = float(speed_target)
+        self.pub_speed_target.publish(f)
+
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = CmdArbiter()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,195 @@
+# BehaviorTree の構造と拡張
+
+実装: `minicar_behavior/scripts/race_tree.py` (構造) + `bt_behaviors.py` (ノード)
+ライブラリ: **py_trees** (ROS 2 Humble では `ros-humble-py-trees`)
+
+---
+
+## ツリー全体
+
+```
+RaceRoot (Selector, reactive)
+│
+├─ 1. NotRunning ──────────────────── Sequence
+│     ├─ Inverter(IsRunning)          /run=false または走行終了
+│     └─ StopVehicle(disarm=true)     停止 + ESCディスアーム
+│
+├─ 2. StuckRecovery ───────────────── Sequence
+│     ├─ IsStuck                      0.8秒で発火 (救済ラインは3秒)
+│     └─ RunRecovery                  recovery_controller を起動
+│
+├─ 3. ParkingChallenge ────────────── Sequence
+│     ├─ IsParkingPhase               決勝3分経過
+│     └─ ParkingSelect (Selector)
+│           ├─ AlreadyParked          駐車完了 → 停止を維持
+│           └─ RunParking             parking_controller を起動
+│
+└─ 4. RaceDrive (Selector, reactive)
+      │
+      ├─ Tunnel ────────── IsZone(TUNNEL)        → wall_follow  [TUNNEL_TOF]
+      │
+      ├─ ArrowGate ─────── IsZone(ARROW_GATE)
+      │                    HasArrowDirection
+      │                    SetGateDirection      → lane_follow  [ARROW_GATE]
+      │
+      ├─ NarrowRoad ────── IsZone(NARROW)
+      │                    ├─ IsLaneValid        → lane_follow  [NARROW_CAM]
+      │                    └─ (fallback)         → wall_follow  [NARROW_TOF]
+      │
+      ├─ LowMuZone ─────── IsZone(MU_CHANGE)     → lane_follow  [MU_CHANGE]
+      ├─ RoughRoad ─────── IsZone(ROUGH)         → lane_follow  [ROUGH]
+      ├─ SlopeShortcut ─── IsZone(SLOPE)         → lane_follow  [SLOPE]
+      │
+      ├─ LightDisturb ──── IsZone(LIGHT_DISTURB)
+      │                    ├─ IsLaneValid(+0.1)  → lane_follow  [LIGHT_CAM]
+      │                    └─ (fallback)         → wall_follow  [LIGHT_TOF]
+      │
+      ├─ NormalDrive ───── IsLaneValid           → lane_follow  [LANE_FOLLOW]
+      │
+      └─ FallbackToF ────────────────────────────→ wall_follow  [FALLBACK_TOF]
+```
+
+`[ ]` 内は `/behavior/state` に流れるラベル。
+
+---
+
+## 設計上の決定
+
+### すべて `memory=False` (リアクティブ)
+
+Selector も Sequence も毎ティック条件を先頭から再評価する。
+走行中でも「スタックした」「3分経過して駐車フェーズに入った」
+といった事象に即座に反応できる。
+
+`memory=True` にすると、一度走り出した枝が完了するまで
+上位の条件が無視される。レースでは致命的なので使っていない。
+
+### 条件ノードは副作用を持たない
+
+`Condition` は SUCCESS/FAILURE を返すだけ。
+リアクティブ Selector が枝を評価する過程で複数の条件が走るため、
+条件ノードが状態を書き換えると意図しない副作用が出る。
+
+### 出力はティック終了時に1回だけ publish
+
+`BTContext.begin_tick()` で出力をリセットし、
+ツリーが値を書き込み、`end_tick()` で publish する。
+
+こうしないと、Selector が枝を試す過程で
+「一瞬だけ別のコントローラ名が流れる」ことがあり、
+コントローラがアクティブ/非アクティブを高速に往復してしまう。
+
+### 最後の枝は必ず何かを出力する
+
+`FallbackToF` には条件がない。カメラが完全に死んでも、
+左右ToFが両方無効でも、`wall_follow_controller` は `v_min` で直進する。
+
+**止まると3秒で救済扱い**になりペナルティが付くため、
+「わからないなら止まる」ではなく「わからなくても進む」設計にしている。
+
+### 優先度の根拠
+
+| 順位 | 枝 | 理由 |
+|---|---|---|
+| 1 | NotRunning | 安全。人が止めたら必ず止まる |
+| 2 | StuckRecovery | 3秒で救済 + ペナルティ。時間制約が最も厳しい |
+| 3 | ParkingChallenge | +2周。1周あたりの価値が最大 |
+| 4 | RaceDrive | 通常走行 |
+
+駐車中でもスタック脱出が優先される (テスト済み)。
+駐車枠付近で他車と絡んで動けなくなったとき、
+駐車ロジックが延々とリトライするより脱出を優先すべきため。
+
+---
+
+## ロジックの検証
+
+ROS も実車もなしでツリーの分岐をテストできる。
+
+```bash
+python3 jetson/ros_ws/src/minicar_behavior/scripts/test_tree.py
+```
+
+```bash
+# 各シナリオでツリーのどの枝が通ったかも表示
+python3 jetson/ros_ws/src/minicar_behavior/scripts/test_tree.py -v
+```
+
+21シナリオを検証している (停止条件・スタック優先度・駐車・全ギミック区間・
+カメラ全損時のフォールバック・脱出後の復帰)。
+**ツリーを変更したら必ずこれを通してから実車に載せること。**
+
+`test_tree.py` は `minicar_msgs` をスタブに差し替えてから
+`race_tree` を読み込むので、ROS環境がない PC でも動く。
+
+---
+
+## 実行時のデバッグ
+
+```bash
+# 現在の行動ラベル
+ros2 topic echo /behavior/state
+```
+
+```bash
+# ツリーの状態 (訪問したノードのみ、2Hz)
+ros2 topic echo /behavior/tree_ascii
+```
+
+```bash
+# GUI ビューア (別途 apt install ros-humble-py-trees-ros-viewer)
+ros2 run py_trees_ros_viewer py-trees-tree-viewer
+```
+
+行動が遷移するたびにログにも出る:
+
+```
+[behavior_tree_node]: 行動遷移: lane_follow → wall_follow
+```
+
+---
+
+## 枝を追加する
+
+例: 「他車が前方にいたらオーバーテイクする」枝を決勝用に追加する場合。
+
+1. **条件ノード**を `bt_behaviors.py` に追加
+
+```python
+class IsBlockedByVehicle(Condition):
+    """前方に他車がいて、かつ横に抜ける余地がある。"""
+
+    def check(self):
+        if not (0.2 < self.ctx.front_dist < 0.8):
+            return False
+        if self.ctx.lane is None or not self.ctx.lane_valid:
+            return False
+        return max(self.ctx.lane.left_margin_m,
+                   self.ctx.lane.right_margin_m) > 0.35
+```
+
+2. **コントローラ**を `minicar_control` に追加
+   (`ControllerBase` を継承、`controller_name='overtake'`)
+
+3. `controller_names.py` に `CTRL_OVERTAKE = 'overtake'` を追加
+
+4. `race_tree.py` の `RaceDrive` に枝を挿入
+   (ギミック区間より下、`NormalDrive` より上が妥当)
+
+5. `test_tree.py` にシナリオを追加して通す
+
+---
+
+## パラメータ
+
+`minicar_behavior/config/behavior.yaml`
+
+| パラメータ | 既定 | 意味 |
+|---|---|---|
+| `tick_rate_hz` | 20.0 | BTのティック周期 |
+| `lane_min_confidence` | 0.25 | `IsLaneValid` が要求する最低信頼度 |
+| `stuck_time_s` | **0.8** | 動かないと判断するまでの時間。救済ラインは3秒 |
+| `stuck_speed_threshold` | 0.08 | これ未満の車輪速は「動いていない」[m/s] |
+| `stuck_cmd_threshold` | 0.20 | この速度以上を指令しているのに動かないと判定対象 |
+| `stuck_position_delta_m` | 0.06 | 1.6秒でこれ未満しか進まなければスタック |
+| `oscillation_count` | 4 | 2秒窓での前後進反転回数。規定のスタック定義に対応 |

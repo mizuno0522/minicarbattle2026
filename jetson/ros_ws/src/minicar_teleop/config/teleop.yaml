@@ -1,0 +1,13 @@
+# 手動操作 (調整用)。本番では使用しないこと。
+joystick_teleop:
+  ros__parameters:
+    rate_hz: 30.0
+    axis_steer: 2          # ★ コントローラによって異なる。jstest-gtk 等で確認
+    axis_throttle: 1
+    button_deadman: 4      # 押している間だけ動く
+    button_boost: 5
+    invert_steer: false
+    deadzone: 0.12
+    max_speed_mps: 1.2
+    boost_speed_mps: 2.2
+    publish_run: false     # true にするとデッドマンで /run も切り替わる

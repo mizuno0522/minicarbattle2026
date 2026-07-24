@@ -1,0 +1,43 @@
+# ハードウェア層パラメータ
+# ★印は実車で必ず較正すること (docs/calibration.md 参照)
+
+arduino_bridge:
+  ros__parameters:
+    port: /dev/ttyUSB0          # FTDI の Nano は通常 ttyUSB0
+    baudrate: 115200
+
+    # ★ サーボ / ESC の PWM 較正値
+    steer_center_us: 1500       # 直進
+    steer_left_us: 1900         # steer_norm = +1.0 (左いっぱい)
+    steer_right_us: 1100        # steer_norm = -1.0 (右いっぱい)
+    throttle_neutral_us: 1500
+    throttle_max_us: 1900
+    throttle_min_us: 1100
+
+    # ★ ドライブトレイン (TT-02 標準: 内部2.6 x スパー70/ピニオン22 = 8.27)
+    tire_diameter_m: 0.063
+    gear_ratio_total: 8.27
+    pulses_per_motor_rev: 2.0
+
+    # ★ センサ取付位置 (base_link 基準)
+    tof_side_offset_m: 0.09
+    sonar_forward_offset_m: 0.15
+
+    cmd_timeout_s: 0.25
+    publish_rate_hz: 100.0
+
+camera_node:
+  ros__parameters:
+    source: csi
+    sensor_id: 0
+    sensor_mode: 4              # IMX219 mode4 = 1280x720@60fps
+    capture_width: 1280
+    capture_height: 720
+    capture_fps: 60
+    output_width: 640
+    output_height: 360
+    flip_method: 0              # カメラを上下逆に付けた場合は 2
+    publish_rate_hz: 30.0
+    initial_profile: normal
+    undistort: false            # BEV 変換で歪みごと補正するため既定 false
+    calibration_file: imx219_120deg.yaml

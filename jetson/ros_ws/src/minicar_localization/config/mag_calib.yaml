@@ -1,0 +1,12 @@
+# AK8963 地磁気センサ較正値
+# 既定の姿勢推定では地磁気を使わない (imu_filter_node.use_magnetometer=false) ため
+# 未較正でも走行には影響しない。
+#
+# 較正する場合は車両を 8 の字に回しながら /imu/mag_raw を記録し、
+# 楕円体フィッティングで hard-iron オフセットと soft-iron 行列を求める。
+
+mag_offset: [0.0, 0.0, 0.0]
+mag_softiron_matrix:
+  - [1.0, 0.0, 0.0]
+  - [0.0, 1.0, 0.0]
+  - [0.0, 0.0, 1.0]

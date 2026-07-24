@@ -1,0 +1,317 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+BehaviorTree と ROS の橋渡し。
+
+py_trees の Behaviour は ROS を直接触らず、この BTContext 経由で
+  - 最新のセンサ/推定結果を読む
+  - アクティブなコントローラを切り替える
+  - 直接の走行指令を出す
+を行う。ROS 依存を 1 箇所に閉じ込めることで、
+ツリーのロジックだけを単体テストできるようにしている。
+
+スタック検出もここに置いている。
+レギュレーションでは「3秒以上のスタック(前後進の繰り返し)」で救済扱いになり
+ペナルティが付くため、それよりかなり早い段階 (既定 0.8 秒) で検出して
+BT にスタック脱出へ分岐させる。
+"""
+
+import math
+import time
+from collections import deque
+
+from std_msgs.msg import Bool, String, Int8, Float32
+from sensor_msgs.msg import Range
+from nav_msgs.msg import Odometry
+
+from minicar_msgs.msg import (LaneInfo, ArrowSign, SurfaceState, ZoneState,
+                              RaceStatus, ParkingTarget, DriveCommand,
+                              VehicleStatus)
+
+
+class BTContext:
+    """ツリーが参照する状態と、ツリーが起こすアクションの窓口。"""
+
+    def __init__(self, node):
+        self.node = node
+        self.log = node.get_logger()
+
+        # ---------------- パラメータ ----------------
+        d = node.declare_parameter
+        d('stuck_speed_threshold', 0.08)       # [m/s] これ未満なら動いていない
+        d('stuck_time_s', 0.8)                 # 救済ライン 3.0s よりかなり早く
+        d('stuck_cmd_threshold', 0.20)         # 指令速度がこれ以上なのに動かない
+        d('stuck_position_window_s', 1.6)
+        d('stuck_position_delta_m', 0.06)
+        d('oscillation_window_s', 2.0)
+        d('oscillation_count', 4)              # 前後進の反転回数
+        d('data_timeout_s', 0.6)
+
+        g = node.get_parameter
+        self.stuck_speed_th = float(g('stuck_speed_threshold').value)
+        self.stuck_time = float(g('stuck_time_s').value)
+        self.stuck_cmd_th = float(g('stuck_cmd_threshold').value)
+        self.pos_window = float(g('stuck_position_window_s').value)
+        self.pos_delta = float(g('stuck_position_delta_m').value)
+        self.osc_window = float(g('oscillation_window_s').value)
+        self.osc_count = int(g('oscillation_count').value)
+        self.data_timeout = float(g('data_timeout_s').value)
+
+        # ---------------- 最新データ ----------------
+        self.run = False
+        self.lane = None
+        self.lane_time = 0.0
+        self.arrow = None
+        self.surface = None
+        self.zone = None
+        self.race = None
+        self.parking = None
+        self.vehicle = None
+
+        self.speed = 0.0
+        self.pos = (0.0, 0.0)
+        self.yaw = 0.0
+
+        self.front_dist = float('inf')
+        self.tof_left = float('inf')
+        self.tof_right = float('inf')
+
+        self.commanded_speed = 0.0
+        self.recovery_done = False
+        self.parking_done = False
+
+        # ---------------- スタック検出の内部状態 ----------------
+        self._not_moving_since = None
+        self._pos_hist = deque()          # (t, x, y)
+        self._dir_hist = deque()          # (t, sign)
+        self._last_dir = 0
+        self.stuck = False
+        self.stuck_reason = ''
+
+        # ---------------- Publisher ----------------
+        self.pub_active = node.create_publisher(String, '/active_controller', 10)
+        self.pub_drive = node.create_publisher(DriveCommand, '/drive_cmd', 10)
+        self.pub_gate = node.create_publisher(Int8, '/behavior/gate_direction', 10)
+        self.pub_state = node.create_publisher(String, '/behavior/state', 10)
+        self.pub_recovery_started = node.create_publisher(
+            Bool, '/behavior/recovery_started', 10)
+        self.pub_stuck = node.create_publisher(Bool, '/behavior/stuck', 10)
+
+        # ---------------- Subscriber ----------------
+        node.create_subscription(Bool, '/run', self._cb_run, 10)
+        node.create_subscription(LaneInfo, '/lane_info', self._cb_lane, 10)
+        node.create_subscription(ArrowSign, '/arrow_sign', self._cb_arrow, 10)
+        node.create_subscription(SurfaceState, '/surface_state', self._cb_surface, 10)
+        node.create_subscription(ZoneState, '/zone_state', self._cb_zone, 10)
+        node.create_subscription(RaceStatus, '/race_status', self._cb_race, 10)
+        node.create_subscription(ParkingTarget, '/parking_target', self._cb_parking, 10)
+        node.create_subscription(VehicleStatus, '/vehicle_status', self._cb_vehicle, 10)
+        node.create_subscription(Odometry, '/odom', self._cb_odom, 20)
+        node.create_subscription(Range, '/sensors/sonar_front', self._cb_front, 10)
+        node.create_subscription(Range, '/sensors/tof_left', self._cb_tof_l, 10)
+        node.create_subscription(Range, '/sensors/tof_right', self._cb_tof_r, 10)
+        node.create_subscription(DriveCommand, '/actuator_cmd', self._cb_actuator, 10)
+        node.create_subscription(Bool, '/behavior/recovery_done',
+                                 self._cb_recovery_done, 10)
+        node.create_subscription(Bool, '/behavior/parking_done',
+                                 self._cb_parking_done, 10)
+        node.create_subscription(Float32, '/arbiter/speed_target',
+                                 self._cb_speed_target, 10)
+
+        # ツリーが毎ティック書き換える出力。
+        # ティック中は値を溜めるだけにして、ティック後に 1 回だけ publish する。
+        # こうしないと、リアクティブ Selector が複数の枝を評価する過程で
+        # 途中の枝の値が一瞬だけ流れてしまう。
+        self.active_controller = ''
+        self.gate_direction = 0
+
+    # =================================================================
+    # コールバック
+    # =================================================================
+    def _cb_run(self, msg):
+        self.run = bool(msg.data)
+
+    def _cb_lane(self, msg):
+        self.lane = msg
+        self.lane_time = time.monotonic()
+
+    def _cb_arrow(self, msg):
+        self.arrow = msg
+
+    def _cb_surface(self, msg):
+        self.surface = msg
+
+    def _cb_zone(self, msg):
+        self.zone = msg
+
+    def _cb_race(self, msg):
+        self.race = msg
+
+    def _cb_parking(self, msg):
+        self.parking = msg
+
+    def _cb_vehicle(self, msg):
+        self.vehicle = msg
+
+    def _cb_front(self, msg):
+        self.front_dist = msg.range
+
+    def _cb_tof_l(self, msg):
+        self.tof_left = msg.range
+
+    def _cb_tof_r(self, msg):
+        self.tof_right = msg.range
+
+    def _cb_actuator(self, msg):
+        # 実際に ESC へ出ている指令の符号を前後進の反転検出に使う
+        sign = 0
+        if msg.throttle_norm > 0.05:
+            sign = 1
+        elif msg.throttle_norm < -0.05:
+            sign = -1
+        now = time.monotonic()
+        if sign != 0 and sign != self._last_dir:
+            self._dir_hist.append((now, sign))
+            self._last_dir = sign
+
+    def _cb_speed_target(self, msg):
+        self.commanded_speed = msg.data
+
+    def _cb_recovery_done(self, msg):
+        self.recovery_done = bool(msg.data)
+
+    def _cb_parking_done(self, msg):
+        self.parking_done = bool(msg.data)
+
+    def _cb_odom(self, msg):
+        self.speed = msg.twist.twist.linear.x
+        self.pos = (msg.pose.pose.position.x, msg.pose.pose.position.y)
+        q = msg.pose.pose.orientation
+        self.yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y),
+                              1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+        self._pos_hist.append((time.monotonic(), *self.pos))
+
+    # =================================================================
+    # 派生状態
+    # =================================================================
+    @property
+    def lane_valid(self):
+        if self.lane is None:
+            return False
+        if time.monotonic() - self.lane_time > self.data_timeout:
+            return False
+        return bool(self.lane.valid)
+
+    @property
+    def zone_id(self):
+        return self.zone.zone if self.zone is not None else ZoneState.ZONE_UNKNOWN
+
+    @property
+    def race_phase(self):
+        return self.race.phase if self.race is not None else RaceStatus.PHASE_IDLE
+
+    @property
+    def race_mode(self):
+        return self.race.mode if self.race is not None else RaceStatus.MODE_IDLE
+
+    @property
+    def arrow_direction(self):
+        if self.arrow is None:
+            return ArrowSign.DIR_UNKNOWN
+        return self.arrow.stable_direction
+
+    # =================================================================
+    # スタック検出
+    # =================================================================
+    def update_stuck(self):
+        now = time.monotonic()
+
+        # 古い履歴を捨てる
+        while self._pos_hist and now - self._pos_hist[0][0] > self.pos_window:
+            self._pos_hist.popleft()
+        while self._dir_hist and now - self._dir_hist[0][0] > self.osc_window:
+            self._dir_hist.popleft()
+
+        wants_to_move = abs(self.commanded_speed) > self.stuck_cmd_th
+        moving = abs(self.speed) > self.stuck_speed_th
+
+        # --- 判定A: 動けと指令しているのに車輪が回っていない ---
+        if wants_to_move and not moving:
+            if self._not_moving_since is None:
+                self._not_moving_since = now
+        else:
+            self._not_moving_since = None
+
+        stuck_a = (self._not_moving_since is not None
+                   and now - self._not_moving_since > self.stuck_time)
+
+        # --- 判定B: 車輪は回っているのに位置が進んでいない (空転/壁押し) ---
+        stuck_b = False
+        if wants_to_move and len(self._pos_hist) >= 2:
+            t0, x0, y0 = self._pos_hist[0]
+            if now - t0 >= self.pos_window * 0.9:
+                d = math.hypot(self.pos[0] - x0, self.pos[1] - y0)
+                stuck_b = d < self.pos_delta
+
+        # --- 判定C: 前後進の繰り返し (レギュレーションのスタック定義そのもの) ---
+        stuck_c = len(self._dir_hist) >= self.osc_count
+
+        new_stuck = stuck_a or stuck_b or stuck_c
+        if new_stuck and not self.stuck:
+            self.stuck_reason = (
+                'no_wheel_motion' if stuck_a else
+                'no_progress' if stuck_b else 'oscillation'
+            )
+            self.log.warn(f"スタック検出: {self.stuck_reason}")
+            self._pub_bool(self.pub_recovery_started, True)
+        self.stuck = new_stuck
+        self._pub_bool(self.pub_stuck, self.stuck)
+
+    def clear_stuck(self):
+        self.stuck = False
+        self._not_moving_since = None
+        self._pos_hist.clear()
+        self._dir_hist.clear()
+        self._last_dir = 0
+        self.recovery_done = False
+
+    # =================================================================
+    # アクション
+    # =================================================================
+    def begin_tick(self):
+        """ティック開始時に出力をリセットする。"""
+        self.active_controller = ''
+        self.gate_direction = 0
+
+    def end_tick(self):
+        """ティック終了時に、確定した出力を publish する。"""
+        m = String()
+        m.data = self.active_controller
+        self.pub_active.publish(m)
+
+        g = Int8()
+        g.data = int(self.gate_direction)
+        self.pub_gate.publish(g)
+
+    def set_controller(self, name):
+        self.active_controller = name
+
+    def set_gate_direction(self, direction):
+        """+1: 左へ寄せる / -1: 右へ寄せる / 0: なし"""
+        self.gate_direction = int(direction)
+
+    def publish_drive(self, cmd: DriveCommand):
+        cmd.header.stamp = self.node.get_clock().now().to_msg()
+        cmd.source = 'behavior'
+        self.pub_drive.publish(cmd)
+
+    def publish_state(self, text):
+        m = String()
+        m.data = text
+        self.pub_state.publish(m)
+
+    @staticmethod
+    def _pub_bool(pub, value):
+        m = Bool()
+        m.data = bool(value)
+        pub.publish(m)

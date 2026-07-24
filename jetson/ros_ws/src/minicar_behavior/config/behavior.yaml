@@ -1,0 +1,29 @@
+behavior_tree_node:
+  ros__parameters:
+    tick_rate_hz: 20.0
+    lane_min_confidence: 0.25
+    publish_ascii_tree: true
+    ascii_rate_hz: 2.0
+    log_transitions: true
+
+    # --- スタック検出 (BTContext) ---
+    # レギュレーション上「3秒以上のスタック」で救済(=ペナルティ)になるので、
+    # そのはるか手前で検出して自動脱出に入る
+    stuck_speed_threshold: 0.08
+    stuck_time_s: 0.8
+    stuck_cmd_threshold: 0.20
+    stuck_position_window_s: 1.6
+    stuck_position_delta_m: 0.06
+    oscillation_window_s: 2.0
+    oscillation_count: 4
+    data_timeout_s: 0.6
+
+race_manager:
+  ros__parameters:
+    mode: qualify              # qualify | final
+    start_lane: 1              # 1/2/3 → 駐車枠 P1(緑)/P2(赤)/P3(青)
+    qualify_laps: 3
+    final_duration_s: 180.0    # 決勝 3 分
+    parking_duration_s: 60.0   # 駐車チャレンジ 1 分
+    do_parking: true
+    rate_hz: 10.0
