@@ -3,14 +3,20 @@
 """
 シミュレータ用のコース定義。
 
-レギュレーション資料 p.24 の寸法図をもとにした簡易コース。
-実寸を厳密に再現したものではなく、
-  - 直線と曲線が混在する周回路
-  - ギミック区間が周回進捗上の決まった位置にある
-という 2 点だけを満たす検証用モデル。
+レギュレーション資料 p.21(コース概要) / p.24(寸法図) の形状を再現した
+サーペンタイン(蛇行)コース。外周は八角形で、右辺にトンネル(①)とグラス(④)、
+上辺中央に矢印信号(⑥)・狭い道(⑤)、左辺に でこぼこ道(⑦)・ライトかく乱(③)、
+中央に坂道ショートカット(②)、下辺中央にスタートと駐車枠 P1/P2/P3(⑧) を配置する。
 
-コースは「中心線ポリライン + 走行路幅」で表現する。
-壁は中心線から左右に半幅ずらしたポリラインとして生成する。
+走行方向は p.21 の矢印に合わせて:
+  スタート(下中央) → 右へ → 右辺を上へ(①→④) → 上辺を左へ(⑥⑤) →
+  左辺を下へ(⑦) → 中央レーンを右へ(③→②) → 折り返して下段レーンを左へ →
+  スタートへ戻る
+
+寸法はレギュレーション図の比率に合わせた概略値(単位 m)。壁レベルの厳密再現では
+なく、形状・特徴配置・走行順序を一致させた検証用モデル。
+コースは「中心線ポリライン + 走行路幅」で表し、壁は中心線から左右に
+半幅ずらしたポリラインとして生成する。
 """
 
 import math
@@ -128,11 +134,6 @@ def raycast(segs, ox, oy, angle, max_range):
     return float(min(max_range, np.min(t[hit])))
 
 
-def _arc(cx, cy, r, a0, a1, n=14):
-    a = np.linspace(a0, a1, n)
-    return np.column_stack([cx + r * np.cos(a), cy + r * np.sin(a)])
-
-
 def _dedup(points, tol=1e-6):
     """連続する重複点を取り除く。区間の継ぎ目で端点が重なるため。"""
     out = [points[0]]
@@ -142,47 +143,96 @@ def _dedup(points, tol=1e-6):
     return np.asarray(out)
 
 
+def _resample(poly, step=0.06):
+    """ポリラインを等間隔にリサンプルして滑らかにする。"""
+    poly = np.asarray(poly, dtype=np.float64)
+    seg = np.diff(poly, axis=0)
+    seglen = np.hypot(seg[:, 0], seg[:, 1])
+    cum = np.concatenate([[0.0], np.cumsum(seglen)])
+    total = cum[-1]
+    s = np.arange(0.0, total, step)
+    xs = np.interp(s, cum, poly[:, 0])
+    ys = np.interp(s, cum, poly[:, 1])
+    return np.column_stack([xs, ys])
+
+
+# レギュレーション図の走行ラインを再現した中心線の折れ点 (m)。
+# 原点は左下、x 右・y 上。footprint 約 10 x 5.6 m。
+_WAYPOINTS = [
+    (3.2, 0.66),    # ★ スタート/ゴール (下辺中央)、右へ
+    (5.0, 0.66),
+    (6.8, 0.66),
+    (8.2, 0.64),
+    (9.0, 0.90),    # 右下 八角コーナー
+    (9.6, 1.50),
+    (9.9, 2.20),    # ① トンネル (右辺を上へ)
+    (9.95, 3.00),
+    (9.9, 3.80),    # ④ 低μ/高μ路 (グラス)
+    (9.6, 4.55),    # 右上 八角コーナー
+    (9.0, 5.20),
+    (8.1, 5.50),
+    (6.8, 5.53),
+    (5.5, 5.55),
+    (4.6, 5.45),    # ⑥ 矢印信号 / ⑤ 狭い道 (上辺中央ゲート)
+    (3.6, 5.52),    #    ⑤ 狭い道 (ゲート直後)
+    (2.2, 5.53),
+    (1.1, 5.38),
+    (0.42, 4.95),   # 左上 八角コーナー
+    (0.16, 4.25),
+    (0.20, 3.55),   # 左辺を下へ
+    (0.75, 3.20),   # ⑦ でこぼこ道 (青マット)
+    (1.20, 3.05),
+    (2.00, 3.08),   # 中央レーンへ、右へ
+    (2.60, 3.05),   # ③ ライトかく乱ゾーン
+    (4.20, 3.10),
+    (5.80, 3.10),
+    (6.90, 3.08),   # ② 坂道ショートカット (中央)
+    (8.00, 3.05),
+    (8.55, 2.55),   # 内側右で折り返し
+    (8.15, 2.00),
+    (7.00, 1.90),   # 下段レーンを左へ
+    (5.40, 1.90),
+    (3.55, 1.90),
+    (3.15, 1.25),   # スタート枠へ下る (ループを閉じる)
+    (3.2, 0.66),    # = スタート
+]
+
+# ギミック区間の代表位置 (m)。周回進捗の範囲は default_course で自動計算する。
+_FEATURES = {
+    'TUNNEL':        (9.9, 2.20),   # ①
+    'MU_LOW':        (9.9, 3.80),   # ④
+    'ARROW_GATE':    (4.6, 5.45),   # ⑥
+    'NARROW':        (3.6, 5.52),   # ⑤
+    'ROUGH':         (0.75, 3.20),  # ⑦ でこぼこ
+    'LIGHT_DISTURB': (2.60, 3.05),  # ③
+    'SLOPE':         (6.90, 3.08),  # ②
+}
+
+# 駐車枠 (⑧, 決勝のみ)。幅124 x 高さ50 cm、間隔180 cm、下辺中央にぶら下がる。
+# (name, color, x0, y0, x1, y1)  ※メートル
+PARKING_SLOTS = [
+    ('P1', 'green', 2.50, 0.06, 3.74, 0.56),
+    ('P2', 'red',   4.30, 0.06, 5.54, 0.56),
+    ('P3', 'blue',  6.10, 0.06, 7.34, 0.56),
+]
+
+
 def default_course():
-    """
-    簡易オーバル + シケインの周回路。
+    """レギュレーション p.21/p.24 の形状を再現したサーペンタインコース。"""
+    center = _resample(_dedup(np.asarray(_WAYPOINTS, dtype=np.float64)), step=0.06)
 
-    始点 (2.0, 0.0) は左下コーナーの出口と一致させてある。
-    ここがずれていると閉じる際に逆向きの線分が重なり、
-    レイキャストが手前の壁を誤検出する。
-    """
-    pts = []
+    course = Course(center, width_m=0.55, gimmicks=[])
 
-    # 下側直線 (スタート/ゴール → 右へ)
-    pts.append(np.column_stack([np.linspace(2.0, 6.0, 16), np.zeros(16)]))
-    # 右下コーナー   → (7.5, 1.5)
-    pts.append(_arc(6.0, 1.5, 1.5, -math.pi / 2, 0.0))
-    # 右側直線       → (7.5, 4.0)
-    pts.append(np.column_stack([np.full(12, 7.5), np.linspace(1.5, 4.0, 12)]))
-    # 右上コーナー   → (6.0, 5.5)
-    pts.append(_arc(6.0, 4.0, 1.5, 0.0, math.pi / 2))
-    # 上側直線 (左へ) — 途中にシケイン。両端では sin=0 なので y=5.5 に戻る
-    x = np.linspace(6.0, 2.0, 24)
-    y = 5.5 + 0.35 * np.sin(np.linspace(0, 2 * math.pi, 24))
-    pts.append(np.column_stack([x, y]))
-    # 左上コーナー   → (0.5, 4.0)
-    pts.append(_arc(2.0, 4.0, 1.5, math.pi / 2, math.pi))
-    # 左側直線       → (0.5, 1.5)
-    pts.append(np.column_stack([np.full(12, 0.5), np.linspace(4.0, 1.5, 12)]))
-    # 左下コーナー   → (2.0, 0.0) = 始点
-    pts.append(_arc(2.0, 1.5, 1.5, math.pi, 1.5 * math.pi))
-
-    center = _dedup(np.vstack(pts))
-    # 始点に戻して閉じる
-    center = np.vstack([center, center[0]])
-
-    # 周回進捗上のギミック配置 (試走で実測したら差し替える)
-    gimmicks = [
-        ('TUNNEL', 0.08, 0.16),
-        ('LIGHT_DISTURB', 0.22, 0.30),
-        ('MU_LOW', 0.36, 0.44),
-        ('ROUGH', 0.50, 0.56),
-        ('ARROW_GATE', 0.62, 0.68),
-        ('NARROW', 0.68, 0.76),
-        ('SLOPE', 0.82, 0.88),
-    ]
-    return Course(center, width_m=0.60, gimmicks=gimmicks)
+    # 各ギミックの周回進捗範囲を、代表位置に最も近い中心線点から求める
+    total = course.total_length
+    window = 0.028   # 進捗 ±2.8% (≒ ±0.75m) を区間とする
+    gims = []
+    for name, (fx, fy) in _FEATURES.items():
+        d2 = ((course.center[:, 0] - fx) ** 2 + (course.center[:, 1] - fy) ** 2)
+        i = int(np.argmin(d2))
+        s = course.cum_len[i] / total
+        gims.append((name, max(0.0, s - window), min(1.0, s + window)))
+    gims.sort(key=lambda g: g[1])
+    course.gimmicks = gims
+    course.slots = PARKING_SLOTS
+    return course

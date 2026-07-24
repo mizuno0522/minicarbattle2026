@@ -129,19 +129,41 @@ Jetson 側で `ros2 topic echo /vehicle_status` を見るほうが早い。
 
 ---
 
-## 動作確認 (実車なし)
+## 動作確認 (実車なし / RViz2)
 
-PC でも Jetson でも、ROS さえあればシミュレータで一通り動く。
+PC でも Jetson でも、ROS さえあればシミュレータと RViz2 で一通り動く。
+RViz2 は `ros-humble-desktop` に含まれる（[セットアップ手順1](#1-ros-2-と依存パッケージ)で導入済み）。
 
 ```bash
+# シミュレータ + RViz2 が同時に立ち上がる
 ros2 launch minicar_sim sim.launch.py mode:=qualify
 ```
 
-別ターミナルで:
+別ターミナルでスタート:
 
 ```bash
 ros2 topic pub -1 /run std_msgs/Bool "data: true"
 ```
+
+### RViz2 に表示されるもの
+
+| 表示 | 色 | 意味 |
+|---|---|---|
+| コースの壁 | 茶 | SPF材ウォールの内周・外周 |
+| ギミック区間ラベル | 区間色 | TUNNEL / ARROW_GATE など7区間 |
+| 自車 | 青＋橙＋赤 | **橙のバンパー=前 / 暗赤=後**。黄色の矢印が進行方向 |
+| 前輪タイヤ | 黒 | **舵角ぶん傾く**のでステアリングが見える |
+| 他車 | 赤 | `spawn_opponent:=true` のとき |
+| ToF/超音波の光線 | 緑/橙 | 左右ToF・前方超音波の計測値。無効値は薄く表示 |
+| コリドー中心線 | 紫 | `/lane_info` の目標中心線 |
+| **走行軌跡** | 青→赤 | **通過時の速度**（青=遅い / 緑=中 / 赤=速い） |
+| 状態ラベル | 速度色 | `/behavior/state` ・周回数 ・現在速度 [m/s] |
+
+前後の向き・ステアリングのキレ角・区間ごとの通過速度が、走らせながらひと目で分かる。
+視点は自車追従（真上から）。RViz2 の Views パネルで `WholeCourse` に切り替えると
+コース全体を俯瞰でき、軌跡の色でどこが速く・どこが遅いかが見える。
+
+### 状態遷移の確認
 
 ```bash
 ros2 topic echo /behavior/state
@@ -150,6 +172,16 @@ ros2 topic echo /behavior/state
 区間を進むにつれて
 `LANE_FOLLOW` → `TUNNEL_TOF` → `LIGHT_CAM` → `MU_CHANGE` → `ROUGH`
 → `ARROW_GATE` → `NARROW_CAM` → `SLOPE` → ... と遷移すれば正常。
+
+### シナリオ別
+
+```bash
+# 決勝の他車追い越し (前を走る仮想他車=赤 を1台配置)
+ros2 launch minicar_sim sim.launch.py mode:=final spawn_opponent:=true
+```
+
+RViz2 で赤い他車に近づくと、行動が `OVERTAKE` に切り替わり、
+自車が横にオフセットして抜いていく様子が見える。
 
 ```bash
 # スタック脱出の検証 (20秒後に3秒間スタックさせる)
@@ -160,6 +192,16 @@ ros2 launch minicar_sim sim.launch.py inject_stuck_at_s:=20.0
 # 決勝モード (3分後に駐車フェーズへ)
 ros2 launch minicar_sim sim.launch.py mode:=final
 ```
+
+```bash
+# RViz2 を使わない (SSH 経由・ヘッドレス環境など)
+ros2 launch minicar_sim sim.launch.py rviz:=false
+```
+
+> **RViz2 で何も表示されないとき**: 左の Displays パネルで Fixed Frame が
+> `odom` になっているか確認する。また `ros2 topic hz /sim/markers` で
+> マーカーが流れているか、`ros2 topic echo /tf` で odom→base_link の
+> TF が出ているかを確認する。
 
 ---
 

@@ -16,3 +16,14 @@ vehicle_sim:
     opponent_lead_m: 0.8      # 初期の車間
     opponent_lateral_m: 0.0   # コリドー中心からの横位置
     publish_opponent_info: true   # 真値ベースで /opponent_info を出す
+
+sim_viz:
+  ros__parameters:
+    rate_hz: 10.0             # RViz マーカーの更新レート
+    vehicle_length_m: 0.47    # 車体表示サイズ (レギュレーション上限)
+    vehicle_width_m: 0.22
+    wheelbase_m: 0.257        # TT-02。前輪の位置とタイヤ描画に使う
+    max_steer_rad: 0.42       # 舵角いっぱい。前輪の傾きに反映
+    speed_color_max_mps: 2.5  # 走行軌跡が赤になる速度 (これ以上は赤)
+    trail_max_points: 700     # 軌跡として保持する点数
+    trail_min_dist_m: 0.03    # 何m進むごとに軌跡の点を打つか
