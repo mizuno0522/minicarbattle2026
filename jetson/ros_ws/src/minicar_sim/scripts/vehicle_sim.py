@@ -34,7 +34,7 @@ from geometry_msgs.msg import Quaternion, Point, TransformStamped
 from tf2_ros import TransformBroadcaster
 
 from minicar_msgs.msg import (DriveCommand, VehicleStatus, LaneInfo,
-                              ArrowSign)
+                              ArrowSign, OpponentInfo)
 
 from course import default_course, raycast
 
@@ -56,6 +56,16 @@ class VehicleSim(Node):
         self.declare_parameter('inject_stuck_at_s', -1.0)  # 秒。負なら無効
         self.declare_parameter('stuck_duration_s', 3.0)
 
+        # --- 仮想他車 (決勝の追い越し検証用) ---
+        # spawn_opponent=True で、自車の少し前を低速で走る相手を1台配置する。
+        self.declare_parameter('spawn_opponent', False)
+        self.declare_parameter('opponent_speed_mps', 0.6)
+        self.declare_parameter('opponent_lead_m', 0.8)     # 初期の車間
+        self.declare_parameter('opponent_lateral_m', 0.0)  # コリドー中心からの横位置
+        # 真値ベースで /opponent_info も publish するか
+        # (opponent_detector を使わず BT/制御だけ検証したいとき true)
+        self.declare_parameter('publish_opponent_info', True)
+
         p = self.get_parameter
         self.dt = 1.0 / float(p('rate_hz').value)
         self.L = float(p('wheelbase_m').value)
@@ -66,6 +76,13 @@ class VehicleSim(Node):
         self.low_mu_slip = float(p('low_mu_slip').value)
         self.stuck_at = float(p('inject_stuck_at_s').value)
         self.stuck_dur = float(p('stuck_duration_s').value)
+
+        self.spawn_opp = bool(p('spawn_opponent').value)
+        self.opp_speed = float(p('opponent_speed_mps').value)
+        self.opp_lead = float(p('opponent_lead_m').value)
+        self.opp_lat = float(p('opponent_lateral_m').value)
+        self.pub_opp_info = bool(p('publish_opponent_info').value)
+        self.opp_s = None      # 他車のコース弧長 (spawn 後に初期化)
 
         self.course = default_course()
         self.segs = self.course.wall_segments()
@@ -107,6 +124,7 @@ class VehicleSim(Node):
         self.pub_arrow = self.create_publisher(ArrowSign, '/arrow_sign', 10)
         self.pub_bright = self.create_publisher(Float32, '/camera/brightness', 10)
         self.pub_gs = self.create_publisher(Float32, '/perception/ground_speed', 10)
+        self.pub_opp = self.create_publisher(OpponentInfo, '/opponent_info', 10)
 
         self.tf = TransformBroadcaster(self)
 
@@ -174,7 +192,52 @@ class VehicleSim(Node):
         self._gimmick = gim
         self._slip = slip
 
+        self._update_opponent()
+
         self.publish_odom()
+
+    # -----------------------------------------------------------------
+    def _update_opponent(self):
+        """仮想他車をコースに沿って前進させ、真値ベースの相対量を更新する。"""
+        self._opp_rel = None
+        if not self.spawn_opp:
+            return
+
+        own_s, _, _ = self.course.nearest(self.x, self.y)
+        total = self.course.total_length
+        if self.opp_s is None:
+            self.opp_s = (own_s + self.opp_lead) % total
+
+        # 他車を弧長方向へ前進
+        self.opp_s = (self.opp_s + self.opp_speed * self.dt) % total
+
+        # 車間 (弧長差, 周回ラップを考慮)
+        gap = (self.opp_s - own_s) % total
+        if gap > total / 2.0:
+            gap -= total   # 後方にいる場合は負
+
+        # 他車のワールド座標 (コース中心線 + 横オフセット)
+        idx = int(np.searchsorted(self.course.cum_len, self.opp_s % total))
+        idx = min(idx, len(self.course.center) - 1)
+        ox, oy = self.course.center[idx]
+        # 中心線の法線方向に横オフセット
+        i2 = min(idx + 1, len(self.course.center) - 1)
+        tx = self.course.center[i2][0] - self.course.center[idx][0]
+        ty = self.course.center[i2][1] - self.course.center[idx][1]
+        tn = math.hypot(tx, ty) or 1.0
+        nx, ny = -ty / tn, tx / tn
+        ox += self.opp_lat * nx
+        oy += self.opp_lat * ny
+
+        # 自車 base_link 座標へ変換
+        dx, dy = ox - self.x, oy - self.y
+        lx = dx * math.cos(-self.yaw) - dy * math.sin(-self.yaw)
+        ly = dx * math.sin(-self.yaw) + dy * math.cos(-self.yaw)
+
+        self._opp_rel = {
+            'gap': gap, 'lx': lx, 'ly': ly,
+            'ahead': gap > 0.0 and lx > 0.0,
+        }
 
     # =================================================================
     def publish_odom(self):
@@ -218,6 +281,11 @@ class VehicleSim(Node):
         d_r = raycast(self.segs, self.x, self.y, self.yaw - math.pi / 2, 1.3)
         d_f = raycast(self.segs, self.x, self.y, self.yaw, 4.0)
 
+        # 前方の他車を超音波に反映 (壁より近ければ他車が返る)
+        opp = getattr(self, '_opp_rel', None)
+        if opp is not None and opp['ahead'] and abs(opp['ly']) < 0.18:
+            d_f = min(d_f, math.hypot(opp['lx'], opp['ly']))
+
         self._pub_range(self.pub_tof_l, stamp, 'tof_left', d_l, 1.3)
         self._pub_range(self.pub_tof_r, stamp, 'tof_right', d_r, 1.3)
         self._pub_range(self.pub_sonar, stamp, 'sonar_front', d_f, 4.0,
@@ -254,6 +322,48 @@ class VehicleSim(Node):
         if gim == 'LIGHT_DISTURB':
             bright = 130.0 + 60.0 * math.sin(self.sim_time * 6.0)
         self._pub_f(self.pub_bright, bright)
+
+        if self.spawn_opp and self.pub_opp_info:
+            self._publish_opponent_info(stamp)
+
+    def _publish_opponent_info(self, stamp):
+        """真値ベースで /opponent_info を publish (opponent_detector の代替)。"""
+        m = OpponentInfo()
+        m.header.stamp = stamp
+        m.header.frame_id = 'base_link'
+        opp = getattr(self, '_opp_rel', None)
+
+        # コリドー半幅 (中心線からの走行可能幅の半分)
+        half = self.course.half
+        if opp is None or not opp['ahead'] or opp['lx'] > 1.2:
+            m.detected = False
+            m.stable_detected = False
+            self.pub_opp.publish(m)
+            return
+
+        lx, ly = opp['lx'], opp['ly']
+        m.detected = True
+        m.stable_detected = True
+        m.stable_count = 10
+        m.confidence = 0.9
+        m.distance_m = float(math.hypot(lx, ly))
+        m.bearing_rad = float(math.atan2(ly, max(0.05, lx)))
+        m.lateral_offset_m = float(ly)
+        m.opponent_width_m = 0.2
+        # 他車の左右の空き = コリドー半幅から他車の端までの距離。
+        # ly は他車の横位置(+左)。左の空き = 左壁(+half) - 他車左端。
+        m.gap_left_m = float(max(0.0, (half - ly) - 0.1))
+        m.gap_right_m = float(max(0.0, (half + ly) - 0.1))
+        closing = self.v - self.opp_speed
+        m.closing_speed_mps = float(closing)
+        m.rel_speed_mps = float(self.opp_speed)
+        if ly > 0.06:
+            m.rel_position = OpponentInfo.RELPOS_LEFT
+        elif ly < -0.06:
+            m.rel_position = OpponentInfo.RELPOS_RIGHT
+        else:
+            m.rel_position = OpponentInfo.RELPOS_AHEAD
+        self.pub_opp.publish(m)
 
     # =================================================================
     def publish_perception(self):

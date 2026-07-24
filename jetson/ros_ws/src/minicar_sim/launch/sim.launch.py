@@ -38,15 +38,19 @@ def generate_launch_description():
 
     mode = LaunchConfiguration('mode')
     stuck_at = LaunchConfiguration('inject_stuck_at_s')
+    spawn_opponent = LaunchConfiguration('spawn_opponent')
 
     return LaunchDescription([
         DeclareLaunchArgument('mode', default_value='qualify'),
         DeclareLaunchArgument('inject_stuck_at_s', default_value='-1.0',
                               description='指定秒でスタックを注入して脱出動作を検証'),
+        DeclareLaunchArgument('spawn_opponent', default_value='false',
+                              description='前を走る仮想他車を配置して追い越しを検証'),
 
         Node(package='minicar_sim', executable='vehicle_sim.py',
              name='vehicle_sim', output='screen',
-             parameters=[sim_params, {'inject_stuck_at_s': stuck_at}]),
+             parameters=[sim_params, {'inject_stuck_at_s': stuck_at,
+                                      'spawn_opponent': spawn_opponent}]),
 
         # 推定ロジックは本物を動かす
         Node(package='minicar_perception', executable='surface_estimator.py',
@@ -63,6 +67,8 @@ def generate_launch_description():
              name='wall_follow_controller', output='screen', parameters=[ctrl_params]),
         Node(package='minicar_control', executable='recovery_controller.py',
              name='recovery_controller', output='screen', parameters=[ctrl_params]),
+        Node(package='minicar_control', executable='overtake_controller.py',
+             name='overtake_controller', output='screen', parameters=[ctrl_params]),
 
         # 周回カウンタも本物。ただし 1 周長はシミュレータのコースに合わせる
         # (course.py の default_course() の全長 22.7m)

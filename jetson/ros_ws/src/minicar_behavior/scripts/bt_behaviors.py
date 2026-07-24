@@ -58,6 +58,27 @@ class IsParkingPhase(Condition):
         return self.ctx.race_phase == RaceStatus.PHASE_PARKING
 
 
+class IsOpponentAhead(Condition):
+    """
+    決勝ラウンドで前方に他車が安定検出されているか。
+
+    予選 (1台走行) では is_final が False なので常に FALSE になり、
+    追い越し枝は評価されず従来どおりの走行になる。
+    """
+
+    def __init__(self, name, ctx, max_distance_m=1.0):
+        super().__init__(name, ctx)
+        self.max_distance_m = max_distance_m
+
+    def check(self):
+        if not self.ctx.is_final:
+            return False
+        if not self.ctx.opponent_ahead:
+            return False
+        opp = self.ctx.opponent
+        return opp is not None and opp.distance_m <= self.max_distance_m
+
+
 class IsZone(Condition):
     """指定した区間にいるか。"""
 

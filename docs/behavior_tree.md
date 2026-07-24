@@ -28,6 +28,9 @@ RaceRoot (Selector, reactive)
       │
       ├─ Tunnel ────────── IsZone(TUNNEL)        → wall_follow  [TUNNEL_TOF]
       │
+      ├─ OvertakeOrFollow  IsOpponentAhead(決勝) → overtake     [OVERTAKE]
+      │                    予選では常にFALSEで素通り
+      │
       ├─ ArrowGate ─────── IsZone(ARROW_GATE)
       │                    HasArrowDirection
       │                    SetGateDirection      → lane_follow  [ARROW_GATE]
@@ -94,11 +97,17 @@ Selector も Sequence も毎ティック条件を先頭から再評価する。
 | 1 | NotRunning | 安全。人が止めたら必ず止まる |
 | 2 | StuckRecovery | 3秒で救済 + ペナルティ。時間制約が最も厳しい |
 | 3 | ParkingChallenge | +2周。1周あたりの価値が最大 |
-| 4 | RaceDrive | 通常走行 |
+| 4 | RaceDrive | 通常走行。内部で 他車 > 各ギミック の順 |
 
 駐車中でもスタック脱出が優先される (テスト済み)。
 駐車枠付近で他車と絡んで動けなくなったとき、
 駐車ロジックが延々とリトライするより脱出を優先すべきため。
+
+`RaceDrive` の内側では、他車枝 (`OvertakeOrFollow`) を
+トンネルの次・他のギミック枝より上に置いている。他車回避を最優先の
+走行行動として扱うためだが、トンネル(視界喪失)だけは他車枝より上のままにした
+(暗闇では追い越しの空きを見切れないので、まず壁沿いで安全に抜ける)。
+コントローラ優先度は `PRIORITY_OVERTAKE=70` で、wall_follow(60) と parking(90) の間。
 
 ---
 
@@ -115,8 +124,8 @@ python3 jetson/ros_ws/src/minicar_behavior/scripts/test_tree.py
 python3 jetson/ros_ws/src/minicar_behavior/scripts/test_tree.py -v
 ```
 
-21シナリオを検証している (停止条件・スタック優先度・駐車・全ギミック区間・
-カメラ全損時のフォールバック・脱出後の復帰)。
+26シナリオを検証している (停止条件・スタック優先度・駐車・全ギミック区間・
+カメラ全損時のフォールバック・脱出後の復帰・決勝の他車追い越しと予選での素通り)。
 **ツリーを変更したら必ずこれを通してから実車に載せること。**
 
 `test_tree.py` は `minicar_msgs` をスタブに差し替えてから

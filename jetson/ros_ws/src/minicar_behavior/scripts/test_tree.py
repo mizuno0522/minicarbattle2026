@@ -83,9 +83,14 @@ def install_msg_stubs():
     class VehicleStatus:
         pass
 
+    class OpponentInfo:
+        RELPOS_AHEAD = 0
+        RELPOS_LEFT = 1
+        RELPOS_RIGHT = 2
+
     mod = types.ModuleType('minicar_msgs.msg')
     for cls in (ZoneState, RaceStatus, ArrowSign, SurfaceState, DriveCommand,
-                LaneInfo, ParkingTarget, VehicleStatus):
+                LaneInfo, ParkingTarget, VehicleStatus, OpponentInfo):
         setattr(mod, cls.__name__, cls)
 
     pkg = types.ModuleType('minicar_msgs')
@@ -137,7 +142,10 @@ class FakeContext:
         self._lane_valid = True
         self._zone = ZoneState.ZONE_NORMAL
         self._phase = RaceStatus.PHASE_RACING
+        self._mode = RaceStatus.MODE_QUALIFY
         self._arrow = ArrowSign.DIR_UNKNOWN
+        self._opponent_ahead = False
+        self.opponent = None
 
         self.active_controller = ''
         self.gate_direction = 0
@@ -160,6 +168,18 @@ class FakeContext:
     @property
     def arrow_direction(self):
         return self._arrow
+
+    @property
+    def race_mode(self):
+        return self._mode
+
+    @property
+    def is_final(self):
+        return self._mode == RaceStatus.MODE_FINAL
+
+    @property
+    def opponent_ahead(self):
+        return self._opponent_ahead
 
     def begin_tick(self):
         self.active_controller = ''
@@ -238,8 +258,13 @@ def main():
                     ctx._zone = v
                 elif k == 'phase':
                     ctx._phase = v
+                elif k == 'mode':
+                    ctx._mode = v
                 elif k == 'arrow':
                     ctx._arrow = v
+                elif k == 'opponent_ahead':
+                    ctx._opponent_ahead = v
+                    ctx.opponent = types.SimpleNamespace(distance_m=0.6) if v else None
                 elif k == 'lane_valid':
                     ctx._lane_valid = v
                     ctx.lane = types.SimpleNamespace(
@@ -353,6 +378,40 @@ def main():
         s(zone=ZoneState.ZONE_LIGHT_DISTURB, lane_valid=False),
         expect_controller='wall_follow', expect_state='LIGHT_TOF',
         verbose=verbose))
+
+    # --- 決勝の他車回避・追い越し ---
+    results.append(scenario(
+        "決勝・前方に他車 → 追い越し/追走コントローラ",
+        s(mode=RaceStatus.MODE_FINAL, opponent_ahead=True,
+          zone=ZoneState.ZONE_NORMAL),
+        expect_controller='overtake', expect_state='OVERTAKE',
+        verbose=verbose))
+
+    results.append(scenario(
+        "予選・前方に他車が見えても → 通常走行 (他車枝は素通り)",
+        s(mode=RaceStatus.MODE_QUALIFY, opponent_ahead=True,
+          zone=ZoneState.ZONE_NORMAL),
+        expect_controller='lane_follow', expect_state='LANE_FOLLOW',
+        verbose=verbose))
+
+    results.append(scenario(
+        "決勝・他車ありでもスタック → 脱出が優先",
+        s(mode=RaceStatus.MODE_FINAL, opponent_ahead=True, stuck=True,
+          zone=ZoneState.ZONE_NORMAL),
+        expect_controller='recovery', verbose=verbose))
+
+    results.append(scenario(
+        "決勝・トンネル内で他車 → トンネルのToF走行が優先 (視界喪失を優先)",
+        s(mode=RaceStatus.MODE_FINAL, opponent_ahead=True,
+          zone=ZoneState.ZONE_TUNNEL, lane_valid=False),
+        expect_controller='wall_follow', expect_state='TUNNEL_TOF',
+        verbose=verbose))
+
+    results.append(scenario(
+        "決勝・駐車フェーズで他車 → 駐車が優先",
+        s(mode=RaceStatus.MODE_FINAL, opponent_ahead=True,
+          phase=RaceStatus.PHASE_PARKING),
+        expect_controller='parking', verbose=verbose))
 
     # --- 通常路とフォールバック ---
     results.append(scenario(

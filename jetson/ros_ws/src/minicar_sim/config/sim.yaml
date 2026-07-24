@@ -10,3 +10,9 @@ vehicle_sim:
     low_mu_slip: 0.30         # ④ 低μ区間で注入するスリップ率
     inject_stuck_at_s: -1.0   # 正の値にするとその秒数でスタックさせる
     stuck_duration_s: 3.0
+    # 仮想他車 (決勝の追い越し検証)。spawn_opponent:=true で有効化
+    spawn_opponent: false
+    opponent_speed_mps: 0.6   # 前を走る相手の速度 (自車より遅く設定)
+    opponent_lead_m: 0.8      # 初期の車間
+    opponent_lateral_m: 0.0   # コリドー中心からの横位置
+    publish_opponent_info: true   # 真値ベースで /opponent_info を出す

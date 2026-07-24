@@ -22,6 +22,7 @@
    ├─ 3. ParkingChallenge  決勝3分経過 → 駐車 (⑧ +2周)
    └─ 4. RaceDrive (Selector)
         ├─ Tunnel          ①トンネル → ToF 壁沿い走行
+        ├─ OvertakeOrFollow 決勝で前方に他車 → 追い越し/追走 (予選では素通り)
         ├─ ArrowGate       ⑥矢印信号 → 指示側へ進路変更 (+0.5周/回)
         ├─ NarrowRoad      ⑤狭い道  → カメラ優先、ダメなら ToF
         ├─ LowMuZone       ④低μ/高μ路
@@ -38,9 +39,11 @@ from minicar_msgs.msg import ZoneState
 
 from bt_behaviors import (IsRunning, IsStuck, IsParkingPhase, IsParkingDone,
                           IsZone, IsLaneValid, HasArrowDirection,
+                          IsOpponentAhead,
                           ActivateController, SetGateDirection,
                           RunRecovery, RunParking, StopVehicle)
-from controller_names import CTRL_LANE_FOLLOW, CTRL_WALL_FOLLOW
+from controller_names import (CTRL_LANE_FOLLOW, CTRL_WALL_FOLLOW,
+                              CTRL_OVERTAKE)
 
 
 def _seq(name, children):
@@ -117,6 +120,15 @@ def build_tree(ctx, params=None):
     tunnel = _zone_branch("Tunnel", ctx, ZoneState.ZONE_TUNNEL,
                           CTRL_WALL_FOLLOW, 'TUNNEL_TOF')
 
+    # 決勝の他車回避・追い越し。ギミック枝より上に置き、他車を最優先の
+    # 走行行動として扱う (承認済みの方針)。予選では IsOpponentAhead が
+    # 常に False になるため、この枝は素通りされる。
+    overtake = _seq("OvertakeOrFollow", [
+        IsOpponentAhead("IsOpponentAhead", ctx,
+                        max_distance_m=float(params.get('overtake_distance_m', 1.0))),
+        ActivateController("DriveOvertake", ctx, CTRL_OVERTAKE, 'OVERTAKE'),
+    ])
+
     # ⑥ 矢印信号: 指示された側の狭い道へ寄せる (+0.5周/回)
     arrow_gate = _seq("ArrowGate", [
         IsZone("IsArrowGate", ctx, ZoneState.ZONE_ARROW_GATE),
@@ -181,7 +193,7 @@ def build_tree(ctx, params=None):
                                   CTRL_WALL_FOLLOW, 'FALLBACK_TOF')
 
     race_drive = _sel("RaceDrive", [
-        tunnel, arrow_gate, narrow, low_mu, rough, slope, light,
+        tunnel, overtake, arrow_gate, narrow, low_mu, rough, slope, light,
         normal, fallback,
     ])
 

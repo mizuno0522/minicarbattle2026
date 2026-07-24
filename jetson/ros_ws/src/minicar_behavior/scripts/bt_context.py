@@ -26,7 +26,7 @@ from nav_msgs.msg import Odometry
 
 from minicar_msgs.msg import (LaneInfo, ArrowSign, SurfaceState, ZoneState,
                               RaceStatus, ParkingTarget, DriveCommand,
-                              VehicleStatus)
+                              VehicleStatus, OpponentInfo)
 
 
 class BTContext:
@@ -46,6 +46,8 @@ class BTContext:
         d('oscillation_window_s', 2.0)
         d('oscillation_count', 4)              # 前後進の反転回数
         d('data_timeout_s', 0.6)
+        # 他車追走中はスタック発火をこの秒数だけ遅らせる
+        d('opponent_stuck_grace_s', 1.2)
 
         g = node.get_parameter
         self.stuck_speed_th = float(g('stuck_speed_threshold').value)
@@ -56,6 +58,7 @@ class BTContext:
         self.osc_window = float(g('oscillation_window_s').value)
         self.osc_count = int(g('oscillation_count').value)
         self.data_timeout = float(g('data_timeout_s').value)
+        self.opponent_stuck_grace = float(g('opponent_stuck_grace_s').value)
 
         # ---------------- 最新データ ----------------
         self.run = False
@@ -67,6 +70,8 @@ class BTContext:
         self.race = None
         self.parking = None
         self.vehicle = None
+        self.opponent = None
+        self.opponent_time = 0.0
 
         self.speed = 0.0
         self.pos = (0.0, 0.0)
@@ -117,6 +122,8 @@ class BTContext:
                                  self._cb_parking_done, 10)
         node.create_subscription(Float32, '/arbiter/speed_target',
                                  self._cb_speed_target, 10)
+        node.create_subscription(OpponentInfo, '/opponent_info',
+                                 self._cb_opponent, 10)
 
         # ツリーが毎ティック書き換える出力。
         # ティック中は値を溜めるだけにして、ティック後に 1 回だけ publish する。
@@ -177,6 +184,10 @@ class BTContext:
     def _cb_speed_target(self, msg):
         self.commanded_speed = msg.data
 
+    def _cb_opponent(self, msg):
+        self.opponent = msg
+        self.opponent_time = time.monotonic()
+
     def _cb_recovery_done(self, msg):
         self.recovery_done = bool(msg.data)
 
@@ -220,6 +231,19 @@ class BTContext:
             return ArrowSign.DIR_UNKNOWN
         return self.arrow.stable_direction
 
+    @property
+    def opponent_ahead(self):
+        """前方に他車が安定検出されているか (決勝の追い越し判断に使う)。"""
+        if self.opponent is None:
+            return False
+        if time.monotonic() - self.opponent_time > self.data_timeout:
+            return False
+        return bool(self.opponent.stable_detected)
+
+    @property
+    def is_final(self):
+        return self.race_mode == RaceStatus.MODE_FINAL
+
     # =================================================================
     # スタック検出
     # =================================================================
@@ -235,6 +259,12 @@ class BTContext:
         wants_to_move = abs(self.commanded_speed) > self.stuck_cmd_th
         moving = abs(self.speed) > self.stuck_speed_th
 
+        # 前方に他車がいて意図的に低速追走している間は、スタック発火を遅らせる。
+        # 前車が一時的に詰まっているだけの状況で毎回脱出に入ると、
+        # かえって順位を落とすため。ただし長く動けなければ最終的には発火し、
+        # 後退して回り込む (脱出＝実質的な追い越し) に委ねる。
+        grace = self.opponent_stuck_grace if self.opponent_ahead else 0.0
+
         # --- 判定A: 動けと指令しているのに車輪が回っていない ---
         if wants_to_move and not moving:
             if self._not_moving_since is None:
@@ -243,13 +273,13 @@ class BTContext:
             self._not_moving_since = None
 
         stuck_a = (self._not_moving_since is not None
-                   and now - self._not_moving_since > self.stuck_time)
+                   and now - self._not_moving_since > self.stuck_time + grace)
 
         # --- 判定B: 車輪は回っているのに位置が進んでいない (空転/壁押し) ---
         stuck_b = False
         if wants_to_move and len(self._pos_hist) >= 2:
             t0, x0, y0 = self._pos_hist[0]
-            if now - t0 >= self.pos_window * 0.9:
+            if now - t0 >= (self.pos_window + grace) * 0.9:
                 d = math.hypot(self.pos[0] - x0, self.pos[1] - y0)
                 stuck_b = d < self.pos_delta
 

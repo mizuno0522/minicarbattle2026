@@ -30,6 +30,9 @@ cmd_arbiter:
     front_stop_distance_m: 0.18
     front_slow_distance_m: 0.60
     front_min_speed_mps: 0.25
+    # 前方が他車と分かっている場合は完全停止させず追走できる下限を残す
+    opponent_follow_min_speed_mps: 0.30
+    opponent_info_timeout_s: 0.5
 
     max_speed_mps: 3.0
 
@@ -93,6 +96,29 @@ recovery_controller:
     progress_speed_mps: 0.15
     max_heading_deviation_rad: 1.4   # 逆走判定を避けるための回頭制限
     total_timeout_s: 6.0
+
+overtake_controller:
+  ros__parameters:
+    # 舵取りは lane_follow と揃える
+    stanley_k: 1.6
+    stanley_eps: 0.5
+    heading_gain: 0.9
+    max_steer_rad: 0.42
+    steer_norm_per_rad: 2.38
+    # 速度
+    v_pass: 1.8               # ★ 追い越し時の目標速度。v_max より控えめから
+    v_follow_min: 0.35        # 追走時の下限 (止まると救済扱いになるため 0 にしない)
+    follow_gap_m: 0.35        # 追走で保つ車間
+    follow_kp: 1.2
+    # 追い越し判断
+    vehicle_width_m: 0.22
+    pass_clearance_m: 0.10    # 他車の横にこれ+車幅の空きがあれば抜く
+    commit_offset_m: 0.20     # 寄せる横オフセット量
+    offset_slew_mps: 0.6      # オフセットの変化率 (急な横移動を防ぐ)
+    min_closing_for_pass: -0.15   # 相手が速すぎる時は追い越しを諦める閾値
+    return_clear_distance_m: 0.6  # 他車がこれだけ後方に離れたら復帰
+    opponent_timeout_s: 0.5
+    lane_timeout_s: 0.5
 
 parking_controller:
   ros__parameters:

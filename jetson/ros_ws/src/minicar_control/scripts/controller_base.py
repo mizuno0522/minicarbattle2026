@@ -22,6 +22,7 @@ from minicar_msgs.msg import DriveCommand
 PRIORITY_TELEOP = 200      # 手動操作は常に最優先
 PRIORITY_RECOVERY = 120    # スタック脱出
 PRIORITY_PARKING = 90
+PRIORITY_OVERTAKE = 70     # 他車回避・追い越し (決勝の3台同時走行)
 PRIORITY_WALL_FOLLOW = 60
 PRIORITY_LANE_FOLLOW = 50
 PRIORITY_IDLE = 10

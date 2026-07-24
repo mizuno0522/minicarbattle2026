@@ -110,6 +110,11 @@ ros2 launch minicar_sim sim.launch.py mode:=final
 ```
 
 ```bash
+# 決勝の他車追い越しを検証 (前を走る仮想他車を1台配置)
+ros2 launch minicar_sim sim.launch.py mode:=final spawn_opponent:=true
+```
+
+```bash
 # BehaviorTree のロジックだけをテスト (ROS 不要)
 python3 jetson/ros_ws/src/minicar_behavior/scripts/test_tree.py
 ```
@@ -129,6 +134,16 @@ python3 jetson/ros_ws/src/minicar_behavior/scripts/test_tree.py
 | ⑦ | でこぼこ道 | `surface_estimator` | 振動RMSで検出、減速+操舵鈍化 |
 | ⑧ | **ゴール後駐車** | `parking_controller` | P1緑/P2赤/P3青テープ検出 → 進入 → **ESCディスアーム** **(+2周)** |
 | ⑨ | 手動復帰ペナルティ | `recovery_controller` | 0.8秒でスタック検出し自動脱出（救済ラインの3秒より前） |
+
+### 決勝ラウンド（3台同時走行）の他車対応
+
+| 機能 | 担当ノード | 動作 |
+|---|---|---|
+| **他車検出** | `opponent_detector` | 床色モデルでコリドー内の「床でも壁でもない島」を検出し、超音波/ToFで距離を裏取り |
+| **追い越し／追走** | `overtake_controller` → BT | 余地があれば広い側へ横オフセットして抜く。無ければ車間を保って追走（止まらない） |
+| **追突回避** | `cmd_arbiter` | 前方が他車なら壁と別扱いで完全停止させず、追走下限速度を残す |
+
+予選（1台走行）では他車枝は素通りされ、従来どおりの走行になります。
 
 ---
 

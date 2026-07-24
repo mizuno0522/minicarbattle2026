@@ -14,6 +14,7 @@ install(PROGRAMS
   scripts/wall_follow_controller.py
   scripts/recovery_controller.py
   scripts/parking_controller.py
+  scripts/overtake_controller.py
   scripts/controller_base.py
   DESTINATION lib/${PROJECT_NAME}
 )

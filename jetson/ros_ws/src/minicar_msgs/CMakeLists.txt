@@ -19,6 +19,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/VehicleStatus.msg"
   "msg/RaceStatus.msg"
   "msg/ParkingTarget.msg"
+  "msg/OpponentInfo.msg"
   DEPENDENCIES std_msgs geometry_msgs
 )
 

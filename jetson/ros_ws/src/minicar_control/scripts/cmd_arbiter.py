@@ -24,7 +24,8 @@ from rclpy.node import Node
 from std_msgs.msg import Bool, Float32, String
 from sensor_msgs.msg import Range
 
-from minicar_msgs.msg import DriveCommand, SurfaceState, VehicleStatus
+from minicar_msgs.msg import (DriveCommand, SurfaceState, VehicleStatus,
+                              OpponentInfo)
 
 
 class CmdArbiter(Node):
@@ -61,6 +62,12 @@ class CmdArbiter(Node):
         self.declare_parameter('front_slow_distance_m', 0.60)
         self.declare_parameter('front_min_speed_mps', 0.25)
 
+        # 前方が「他車」と分かっている場合、壁のように完全停止させず
+        # 追走できる下限速度を残す。止まると救済扱いになるうえ、
+        # overtake_controller が抜くための最低限の前進を保つため。
+        self.declare_parameter('opponent_follow_min_speed_mps', 0.30)
+        self.declare_parameter('opponent_info_timeout_s', 0.5)
+
         self.declare_parameter('max_speed_mps', 3.0)
 
         p = self.get_parameter
@@ -84,6 +91,8 @@ class CmdArbiter(Node):
         self.front_stop = float(p('front_stop_distance_m').value)
         self.front_slow = float(p('front_slow_distance_m').value)
         self.front_min_speed = float(p('front_min_speed_mps').value)
+        self.opp_follow_min = float(p('opponent_follow_min_speed_mps').value)
+        self.opp_timeout = float(p('opponent_info_timeout_s').value)
         self.max_speed = float(p('max_speed_mps').value)
 
         # --- 状態 ---
@@ -92,6 +101,8 @@ class CmdArbiter(Node):
         self.wheel_speed = 0.0
         self.slip_ratio = 0.0
         self.front_dist = float('inf')
+        self.opponent_ahead = False
+        self.opponent_time = 0.0
 
         self.speed_i = 0.0
         self.out_steer = 0.0
@@ -105,6 +116,7 @@ class CmdArbiter(Node):
         self.create_subscription(VehicleStatus, '/vehicle_status', self.cb_status, 10)
         self.create_subscription(SurfaceState, '/surface_state', self.cb_surface, 10)
         self.create_subscription(Range, '/sensors/sonar_front', self.cb_sonar, 10)
+        self.create_subscription(OpponentInfo, '/opponent_info', self.cb_opponent, 10)
 
         # --- Publisher ---
         self.pub = self.create_publisher(DriveCommand, '/actuator_cmd', 10)
@@ -133,6 +145,16 @@ class CmdArbiter(Node):
 
     def cb_sonar(self, msg: Range):
         self.front_dist = msg.range
+
+    def cb_opponent(self, msg: OpponentInfo):
+        # 前方が「他車」と分かっていれば、壁として完全停止させない
+        self.opponent_ahead = bool(
+            msg.detected and msg.rel_position == OpponentInfo.RELPOS_AHEAD)
+        self.opponent_time = time.monotonic()
+
+    def _opponent_fresh(self):
+        return (self.opponent_ahead
+                and time.monotonic() - self.opponent_time < self.opp_timeout)
 
     # =================================================================
     def _select(self):
@@ -253,13 +275,20 @@ class CmdArbiter(Node):
         d = self.front_dist
         if not (d == d) or d == float('inf'):   # NaN / inf
             return speed_target
+
+        # 前方が他車と分かっている場合は完全停止させず追走下限を残す。
+        # 壁なら止まってよいが、他車で止まると救済扱いになり、
+        # overtake_controller も抜くための前進ができなくなる。
+        floor = self.opp_follow_min if self._opponent_fresh() else 0.0
+
         if d <= self.front_stop:
-            return 0.0
+            return floor
         if d >= self.front_slow:
             return speed_target
         ratio = (d - self.front_stop) / (self.front_slow - self.front_stop)
-        cap = self.front_min_speed + ratio * (speed_target - self.front_min_speed)
-        return min(speed_target, max(0.0, cap))
+        low = max(self.front_min_speed, floor)
+        cap = low + ratio * (speed_target - low)
+        return min(speed_target, max(floor, cap))
 
     def _decay_to_neutral(self, dt):
         self.out_throttle = self._slew(self.out_throttle, 0.0, self.brake_slew * dt)

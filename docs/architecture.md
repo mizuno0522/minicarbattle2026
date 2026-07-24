@@ -11,7 +11,8 @@
                │ /active_controller, /behavior/gate_direction
 ┌──────────────▼───────────────────────────────────────────────┐
 │ 制御層  minicar_control                                        │
-│   lane_follow / wall_follow / recovery / parking  (各30Hz)     │
+│   lane_follow / wall_follow / recovery / parking / overtake    │
+│                                                    (各30Hz)     │
 │                        ↓ /drive_cmd                            │
 │   cmd_arbiter … 調停・速度PI・トラクション制御・スルー制限 (50Hz)│
 └──────────────┬───────────────────────────────────────────────┘
@@ -29,6 +30,7 @@
 │   surface_estimator  (20Hz)      odometry_node    (50Hz)       │
 │   zone_estimator     (20Hz)      lap_counter      (10Hz)       │
 │   parking_detector   (15Hz)                                    │
+│   opponent_detector  (15Hz)  ← 決勝の3台同時走行用             │
 └──────────────────────────────────────────────────────────────┘
 ```
 
@@ -91,6 +93,7 @@ BTが `/active_controller` に名前を publish し、
 | `/surface_state` | `minicar_msgs/SurfaceState` | 路面分類・スリップ率・振動・ピッチ |
 | `/zone_state` | `minicar_msgs/ZoneState` | 現在のギミック区間 |
 | `/parking_target` | `minicar_msgs/ParkingTarget` | 駐車枠の相対位置・姿勢 |
+| `/opponent_info` | `minicar_msgs/OpponentInfo` | 他車の相対位置・距離・接近速度・左右の空き (決勝) |
 
 ### 意思決定 / 制御
 
@@ -146,6 +149,51 @@ IMU実測の横加速度の比から間接的に推定する (信頼度0.45)。
 
 各判定はヒステリシス + 最短滞在距離 (`min_zone_distance_m`) 付き。
 区間が高速で往復すると BT の分岐がバタつき、走行が不安定になるため。
+
+### 他車の検出と追い越し (決勝の3台同時走行)
+
+```
+camera → opponent_detector ┐  「床でも壁でもない島」= 他車候補
+sensors (超音波/左右ToF) ──┤  測距で距離を裏取り (一致時のみ detected)
+odom (自車速) ─────────────┘  距離の時間変化から接近速度を推定
+                            ↓ /opponent_info
+                  ┌─────────┴──────────┬───────────────────┐
+                  ↓                    ↓                   ↓
+        BT (IsOpponentAhead)   overtake_controller    cmd_arbiter
+        決勝のみ他車枝を有効化   FOLLOW/COMMIT/PASSING   他車は壁と別扱いで
+                                /RETURN の状態機械      完全停止させない
+```
+
+**検出**: `lane_detector` と同じ床色モデルで走行可能領域を求め、
+コリドー (走行路の帯) の内側に現れた「床でも壁でもない島」を他車候補とする。
+壁は色で、コース外は BEV 変換外領域で既に除外されるので、
+コリドーの真ん中に穴を空ける塊 = 前を走る車、という素直な理屈になる。
+追加センサは不要。カメラの塊と前方超音波/左右ToFが一致したときだけ
+`detected=true` にして、ギミックの影や照明の誤検出を防ぐ。
+
+**追い越し** (`overtake_controller`, 状態機械):
+
+| 状態 | 動作 |
+|---|---|
+| FOLLOW | 抜く余地なし → 車間を保って追走 (完全停止しない) |
+| COMMIT | 他車の左右に車幅+マージンの空き → 広い側へオフセットして加速 |
+| PASSING | 併走中。オフセット維持、ステア過敏を抑制 |
+| RETURN | 他車が後方へ → 中心へ復帰して枝を抜ける |
+
+横オフセットはスルーレート制限付きで動かし、急な横移動でのスピンを防ぐ。
+接触は避けるが軽微接触は許容する方針 (レギュレーションは車両接触を禁じていない)。
+
+**アービタ側の対応**: 前方が他車と分かっている場合は壁のように完全停止させず、
+追走できる下限速度を残す。止まると救済扱いになるうえ、
+追い越しに必要な前進も止まってしまうため。
+BTのスタック検出も、他車追走中は発火を `opponent_stuck_grace_s` だけ遅らせる
+(前車が一時的に詰まっただけで毎回脱出に入ると順位を落とすため。
+それでも長く動けなければ最終的に脱出＝後退して回り込む、に委ねる)。
+
+**優先順位**: BTの `RaceDrive` セレクタで、他車枝はトンネルの次・
+他のギミック枝より上。他車回避を最優先の走行行動として扱う。
+ただしトンネル(視界喪失)・スタック脱出・駐車は他車枝より上位のまま。
+予選 (1台走行) では `IsOpponentAhead` が常に FALSE になり素通りされる。
 
 ---
 

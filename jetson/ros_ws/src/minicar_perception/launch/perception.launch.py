@@ -17,12 +17,15 @@ def generate_launch_description():
 
     debug = LaunchConfiguration('debug_view')
     use_parking = LaunchConfiguration('use_parking')
+    use_opponent = LaunchConfiguration('use_opponent')
 
     return LaunchDescription([
         DeclareLaunchArgument('debug_view', default_value='false',
                               description='デバッグ画像を publish する'),
         DeclareLaunchArgument('use_parking', default_value='true',
                               description='駐車枠検出を起動する (決勝のみ必要)'),
+        DeclareLaunchArgument('use_opponent', default_value='true',
+                              description='他車検出を起動する (決勝の3台同時走行で必要)'),
 
         Node(package='minicar_perception', executable='lane_detector.py',
              name='lane_detector', output='screen',
@@ -43,5 +46,10 @@ def generate_launch_description():
         Node(package='minicar_perception', executable='parking_detector.py',
              name='parking_detector', output='screen',
              condition=IfCondition(use_parking),
+             parameters=[params, {'debug_view': debug}]),
+
+        Node(package='minicar_perception', executable='opponent_detector.py',
+             name='opponent_detector', output='screen',
+             condition=IfCondition(use_opponent),
              parameters=[params, {'debug_view': debug}]),
     ])

@@ -82,6 +82,36 @@ zone_estimator:
     progress_weight: 0.0
     manage_exposure: false          # パイプライン再構築に 0.3s かかるため既定 off
 
+opponent_detector:
+  ros__parameters:
+    bev_file: bev_homography.yaml
+    bev_near_x_m: 0.15
+    # 床色モデルは lane_detector と揃える (同じコース・同じカメラ)
+    floor_sample_width_m: 0.20
+    floor_sample_depth_m: 0.22
+    floor_ab_threshold: 14.0
+    floor_l_threshold: 55.0
+    floor_model_alpha: 0.25
+    red_hue_lo: 8
+    red_hue_hi: 172
+    red_sat_min: 70
+    white_sat_max: 60
+    white_val_min: 165
+    # 他車候補の条件
+    min_blob_area_px: 180
+    min_blob_width_m: 0.06
+    max_detect_distance_m: 1.2      # これより遠い塊は追わない
+    corridor_margin_m: 0.03         # 壁からこれだけ内側の島だけを他車とみなす
+    # 測距による裏取り
+    range_confirm_tol_m: 0.22
+    require_range_confirm: true      # ★誤検出が多ければ true のまま、取りこぼすなら false
+    # 時間フィルタ
+    vote_window: 6
+    vote_ratio: 0.5
+    distance_lpf_alpha: 0.5
+    debug_view: false
+    process_rate_hz: 15.0
+
 parking_detector:
   ros__parameters:
     bev_file: bev_homography.yaml

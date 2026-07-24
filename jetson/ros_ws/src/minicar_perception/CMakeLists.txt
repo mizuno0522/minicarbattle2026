@@ -15,6 +15,7 @@ install(PROGRAMS
   scripts/surface_estimator.py
   scripts/zone_estimator.py
   scripts/parking_detector.py
+  scripts/opponent_detector.py
   scripts/bev.py
   DESTINATION lib/${PROJECT_NAME}
 )
