@@ -91,13 +91,13 @@ def generate_launch_description():
              name='overtake_controller', output='screen', parameters=[ctrl_params]),
 
         # 周回カウンタも本物。ただし 1 周長はシミュレータのコースに合わせる
-        # (course.py の default_course() の全長 ≒ 36.2m)
+        # (course.py の default_course() の全長 ≒ 38.1m)
         Node(package='minicar_localization', executable='lap_counter.py',
              name='lap_counter', output='screen',
              parameters=[os.path.join(
                  get_package_share_directory('minicar_localization'),
                  'config', 'localization.yaml'),
-                 {'lap_length_m': 36.2}]),
+                 {'lap_length_m': 38.1}]),
 
         # 意思決定は本物
         Node(package='minicar_behavior', executable='race_manager.py',

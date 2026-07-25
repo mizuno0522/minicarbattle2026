@@ -103,15 +103,38 @@ ros2 launch minicar_bringup race.launch.py mode:=final start_lane:=2
 
 ---
 
-## 実車なしでの検証
+## 実車なしでの検証（RViz2）
 
 ```bash
-ros2 launch minicar_sim sim.launch.py mode:=final
+# シミュレータ + RViz2 を起動（コース・自車・センサー光線・コリドーを可視化）
+ros2 launch minicar_sim sim.launch.py mode:=qualify
 ```
 
 ```bash
-# 決勝の他車追い越しを検証 (前を走る仮想他車を1台配置)
+# 別ターミナルでスタート
+ros2 topic pub -1 /run std_msgs/Bool "data: true"
+```
+
+RViz2 に、コースの壁・ギミック区間ラベル・自車・左右ToFと前方超音波の光線・
+コリドー中心線（紫）・走行軌跡・行動状態が表示されます。視点は自車追従（真上から）。
+
+- **自車**：橙のバンパー＝前 / 暗赤＝後、黄色矢印が進行方向
+- **前輪タイヤ**：舵角ぶん傾いてステアリングが見える
+- **走行軌跡**：通過時の速度で色分け（青=遅い → 緑 → 赤=速い）
+
+```bash
+# 決勝の他車追い越しを検証 (前を走る仮想他車=赤 を1台配置)
 ros2 launch minicar_sim sim.launch.py mode:=final spawn_opponent:=true
+```
+
+```bash
+# スタック自動脱出を検証 (20秒後に3秒スタックさせる)
+ros2 launch minicar_sim sim.launch.py inject_stuck_at_s:=20.0
+```
+
+```bash
+# RViz2 なしで動かす (ヘッドレス環境など)
+ros2 launch minicar_sim sim.launch.py rviz:=false
 ```
 
 ```bash

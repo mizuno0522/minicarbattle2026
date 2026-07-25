@@ -193,15 +193,14 @@ class SimViz(Node):
     def _build_static_markers(self):
         arr = []
 
-        # 左右の壁
-        for idx, (wall, name) in enumerate(
-                [(self.course.left_wall, 'wall_l'),
-                 (self.course.right_wall, 'wall_r')]):
-            m = self._base('course', idx, Marker.LINE_STRIP, frame='odom')
-            m.scale.x = 0.02
-            m.color = rgba(0.55, 0.40, 0.25)
-            m.points = [Point(x=float(x), y=float(y), z=0.0) for x, y in wall]
-            arr.append(m)
+        # 壁 (p.24 から抽出した SPF材ボード 1 枚ずつ)
+        m = self._base('course', 0, Marker.LINE_LIST, frame='odom')
+        m.scale.x = 0.035
+        m.color = rgba(0.62, 0.45, 0.28)
+        for x0, y0, x1, y1 in self.course.wall_segments():
+            m.points.append(Point(x=float(x0), y=float(y0), z=0.045))
+            m.points.append(Point(x=float(x1), y=float(y1), z=0.045))
+        arr.append(m)
 
         # スタート/ゴールライン (コース始点)
         sx, sy = self.course.center[0]
