@@ -65,6 +65,8 @@ class VehicleSim(Node):
         # 真値ベースで /opponent_info も publish するか
         # (opponent_detector を使わず BT/制御だけ検証したいとき true)
         self.declare_parameter('publish_opponent_info', True)
+        # 走行ルート: true=②坂道ショートカット経由(③ライトかく乱を通らない)
+        self.declare_parameter('use_shortcut', True)
 
         p = self.get_parameter
         self.dt = 1.0 / float(p('rate_hz').value)
@@ -84,7 +86,8 @@ class VehicleSim(Node):
         self.pub_opp_info = bool(p('publish_opponent_info').value)
         self.opp_s = None      # 他車のコース弧長 (spawn 後に初期化)
 
-        self.course = default_course()
+        self.course = default_course(
+            use_shortcut=bool(self.get_parameter('use_shortcut').value))
         self.segs = self.course.wall_segments()
 
         # --- 車両状態 ---

@@ -45,6 +45,7 @@ def generate_launch_description():
     stuck_at = LaunchConfiguration('inject_stuck_at_s')
     spawn_opponent = LaunchConfiguration('spawn_opponent')
     use_rviz = LaunchConfiguration('rviz')
+    use_shortcut = LaunchConfiguration('use_shortcut')
 
     rviz_cfg = os.path.join(sim_pkg, 'rviz', 'sim.rviz')
 
@@ -56,16 +57,20 @@ def generate_launch_description():
                               description='前を走る仮想他車を配置して追い越しを検証'),
         DeclareLaunchArgument('rviz', default_value='true',
                               description='RViz2 を起動して可視化する'),
+        DeclareLaunchArgument('use_shortcut', default_value='true',
+                              description='true=②坂道ショートカット経由 (③ライトかく乱を通らない, 28.3m) / '
+                                          'false=外周経路 (③を通る, 38.1m)'),
 
         Node(package='minicar_sim', executable='vehicle_sim.py',
              name='vehicle_sim', output='screen',
              parameters=[sim_params, {'inject_stuck_at_s': stuck_at,
-                                      'spawn_opponent': spawn_opponent}]),
+                                      'spawn_opponent': spawn_opponent,
+                                      'use_shortcut': use_shortcut}]),
 
         # RViz2 用の可視化マーカー
         Node(package='minicar_sim', executable='sim_viz.py',
              name='sim_viz', output='screen',
-             parameters=[sim_params]),
+             parameters=[sim_params, {'use_shortcut': use_shortcut}]),
 
         # RViz2 本体 (rviz:=false で無効化)
         Node(package='rviz2', executable='rviz2', name='rviz2',
@@ -91,13 +96,14 @@ def generate_launch_description():
              name='overtake_controller', output='screen', parameters=[ctrl_params]),
 
         # 周回カウンタも本物。ただし 1 周長はシミュレータのコースに合わせる
-        # (course.py の default_course() の全長 ≒ 38.1m)
+        # (既定=ショートカット経路 28.3m。use_shortcut:=false なら 38.1m なので
+        #  そのときは lap_length_m も手で 38.1 に変えること)
         Node(package='minicar_localization', executable='lap_counter.py',
              name='lap_counter', output='screen',
              parameters=[os.path.join(
                  get_package_share_directory('minicar_localization'),
                  'config', 'localization.yaml'),
-                 {'lap_length_m': 38.1}]),
+                 {'lap_length_m': 28.3}]),
 
         # 意思決定は本物
         Node(package='minicar_behavior', executable='race_manager.py',

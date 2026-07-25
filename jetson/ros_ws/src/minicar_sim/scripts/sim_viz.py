@@ -84,6 +84,7 @@ class SimViz(Node):
         self.declare_parameter('rate_hz', 10.0)
         self.declare_parameter('vehicle_length_m', 0.47)
         self.declare_parameter('vehicle_width_m', 0.22)
+        self.declare_parameter('use_shortcut', True)
         self.declare_parameter('wheelbase_m', 0.257)      # TT-02
         self.declare_parameter('max_steer_rad', 0.42)     # 舵角いっぱい
         self.declare_parameter('speed_color_max_mps', 2.5)  # 軌跡が赤になる速度
@@ -98,7 +99,8 @@ class SimViz(Node):
         self.speed_ref = float(p('speed_color_max_mps').value)
         self.trail_min_dist = float(p('trail_min_dist_m').value)
 
-        self.course = default_course()
+        self.course = default_course(
+            use_shortcut=bool(self.get_parameter('use_shortcut').value))
 
         # --- 入力 ---
         self.opp = None
