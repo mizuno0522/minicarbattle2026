@@ -359,31 +359,14 @@ class BTContext:
         # 後退して回り込む (脱出＝実質的な追い越し) に委ねる。
         grace = self.opponent_stuck_grace if self.opponent_ahead else 0.0
 
-        # --- 判定A: 動けと指令しているのに車輪が回っていない ---
-        if wants_to_move and not moving:
-            if self._not_moving_since is None:
-                self._not_moving_since = now
-        else:
-            self._not_moving_since = None
-
-        stuck_a = (self._not_moving_since is not None
-                   and now - self._not_moving_since > self.stuck_time + grace)
-
-        # --- 判定B: 車輪は回っているのに位置が進んでいない (空転/壁押し) ---
-        stuck_b = False
-        if wants_to_move and len(self._pos_hist) >= 2:
-            t0, x0, y0 = self._pos_hist[0]
-            if now - t0 >= (self.pos_window + grace) * 0.9:
-                d = math.hypot(self.pos[0] - x0, self.pos[1] - y0)
-                stuck_b = d < self.pos_delta
-
-        # --- 判定C: 前後進の繰り返し (レギュレーションのスタック定義そのもの) ---
-        stuck_c = len(self._dir_hist) >= self.osc_count
-
-        # --- 判定D: 走行中なのに止まったまま (指令に関係なく) ---
-        # cmd_arbiter は前方が近いと速度上限を 0 まで絞る。壁に鼻先を
-        # 付けてしまうと「指令 0・実速度 0」で判定A〜Cが全て空振りし、
-        # 永久に止まったままになる (実測で確認)。ここで拾って脱出へ回す。
+        # --- 発進したか (判定A〜Dに共通の前提) ---
+        # スタート直後の静止は正常なのに、速度は tau≈0.35s で立ち上がるので
+        # 「指令あり・実速度ゼロ」の窓が必ずできる。ここを抑えないと判定A/Bが
+        # 空振りで発火し、開始 9 秒のあいだに脱出と通常走行が入れ替わり続けて
+        # 救済 8 回 = +40 秒のペナルティになる (実測)。判定Dだけ抑えても、
+        # A/B/C が素通しなら同じことが起きる。
+        # 一度でも動けば以降は通常どおり。動かないまま猶予が切れた場合は
+        # 本当にスタートラインで嵌まっているので、そこからは発火してよい。
         racing = (self.run and self.race is not None
                   and self.race.phase == RaceStatus.PHASE_RACING)
         if not racing:
@@ -393,10 +376,35 @@ class BTContext:
             self._racing_since = now
         if moving:
             self._ever_moved = True
-        # 走り出す前の静止は正常。動き出すか猶予が切れるまで判定Dは持たない。
         started = self._ever_moved or (
             self._racing_since is not None
             and now - self._racing_since > self.deadlock_start_grace)
+
+        # --- 判定A: 動けと指令しているのに車輪が回っていない ---
+        if wants_to_move and not moving:
+            if self._not_moving_since is None:
+                self._not_moving_since = now
+        else:
+            self._not_moving_since = None
+
+        stuck_a = (started and self._not_moving_since is not None
+                   and now - self._not_moving_since > self.stuck_time + grace)
+
+        # --- 判定B: 車輪は回っているのに位置が進んでいない (空転/壁押し) ---
+        stuck_b = False
+        if started and wants_to_move and len(self._pos_hist) >= 2:
+            t0, x0, y0 = self._pos_hist[0]
+            if now - t0 >= (self.pos_window + grace) * 0.9:
+                d = math.hypot(self.pos[0] - x0, self.pos[1] - y0)
+                stuck_b = d < self.pos_delta
+
+        # --- 判定C: 前後進の繰り返し (レギュレーションのスタック定義そのもの) ---
+        stuck_c = started and len(self._dir_hist) >= self.osc_count
+
+        # --- 判定D: 走行中なのに止まったまま (指令に関係なく) ---
+        # cmd_arbiter は前方が近いと速度上限を 0 まで絞る。壁に鼻先を
+        # 付けてしまうと「指令 0・実速度 0」で判定A〜Cが全て空振りし、
+        # 永久に止まったままになる (実測で確認)。ここで拾って脱出へ回す。
         if racing and started and not moving:
             if self._deadlock_since is None:
                 self._deadlock_since = now
