@@ -17,7 +17,10 @@ import math
 import os
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+HERE = os.path.dirname(os.path.realpath(__file__))
+SIM_SCRIPTS = os.path.normpath(
+    os.path.join(HERE, '..', '..', 'minicar_sim', 'scripts'))
+sys.path.insert(0, HERE)
 
 from fusion_ekf import YawEkf, HardIron, mag_heading, blend_speed, wrap_pi
 from local_grid import LocalGrid
@@ -176,7 +179,7 @@ def test_grid_camera_corridor():
 # =====================================================================
 def _sim_scan(walls, pose, n=270, fov=math.radians(270), max_range=20.0):
     """コース壁に対するレイキャストで LiDAR スキャンを合成する。"""
-    sys.path.insert(0, '/home/jetson/ros_ws/src/minicar_sim/scripts')
+    sys.path.insert(0, SIM_SCRIPTS)
     from course import raycast_multi
     import numpy as np
     x, y, th = pose
@@ -192,7 +195,7 @@ def test_scan_match():
     推測航法のドリフトを模して (0.25m, -0.18m, 6度) ずらした初期姿勢を与え、
     真値へ戻せることを確認する。
     """
-    sys.path.insert(0, '/home/jetson/ros_ws/src/minicar_sim/scripts')
+    sys.path.insert(0, SIM_SCRIPTS)
     from course import WALLS_M, default_course
     from scan_match import DistanceField, ScanMatcher, scan_to_points
     import numpy as np
@@ -228,7 +231,7 @@ def test_scan_match():
 
 def test_scan_match_rejects_bad():
     """全く違う場所のスキャンには低い適合度を返すこと (誤補正の防止)。"""
-    sys.path.insert(0, '/home/jetson/ros_ws/src/minicar_sim/scripts')
+    sys.path.insert(0, SIM_SCRIPTS)
     from course import WALLS_M, default_course
     from scan_match import DistanceField, ScanMatcher, scan_to_points
     course = default_course(True)

@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+.DS_Store
+
+# colcon の生成物 (jetson/ros_ws はソースだけを管理する)
+build/
+install/
+log/

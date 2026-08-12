@@ -20,9 +20,11 @@ import math
 import os
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, '/home/jetson/ros_ws/src/minicar_fusion/scripts')
-sys.path.insert(0, '/home/jetson/ros_ws/src/minicar_control/scripts')
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)
+for _pkg in ('minicar_fusion', 'minicar_control'):
+    sys.path.insert(0, os.path.normpath(
+        os.path.join(HERE, '..', '..', _pkg, 'scripts')))
 
 from path_search import (plan, make_candidate, target_speed,
                          pure_pursuit_steer, plan_arcs, make_arc)

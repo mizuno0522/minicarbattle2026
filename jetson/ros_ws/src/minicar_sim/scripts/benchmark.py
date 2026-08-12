@@ -30,8 +30,9 @@ import time
 
 import yaml
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-WS = '/home/jetson/ros_ws'
+HERE = os.path.dirname(os.path.realpath(__file__))
+# src/minicar_sim/scripts → ワークスペース直下
+WS = os.path.normpath(os.path.join(HERE, '..', '..', '..'))
 SCEN = os.path.join(HERE, '..', 'config', 'scenarios.yaml')
 BASELINE = os.path.join(WS, 'scratchpad', 'bench_baseline.json')
 RESULTS = os.path.join(WS, 'scratchpad', 'bench_results.json')

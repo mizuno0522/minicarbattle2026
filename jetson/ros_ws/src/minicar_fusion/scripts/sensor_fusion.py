@@ -58,6 +58,32 @@ from local_grid import LocalGrid
 from scan_match import DistanceField, ScanMatcher, scan_to_points
 
 
+def sim_scripts_dir():
+    """コース定義 (minicar_sim の course.py) がある場所を返す。無ければ None。
+
+    ここを絶対パス直書きにすると、ワークスペースを別の場所に clone した
+    瞬間に読み込みが失敗する。しかも失敗は下の except で握られてスキャン
+    マッチと進入回避が **黙って無効になる** ため、走行中は「なぜか自己位置
+    が流れる」としか見えない。install ツリーを ament index で引き、
+    駄目ならソースツリーを自分の位置から相対で辿る。
+    """
+    cands = []
+    try:
+        from ament_index_python.packages import get_package_prefix
+        cands.append(os.path.join(
+            get_package_prefix('minicar_sim'), 'lib', 'minicar_sim'))
+    except Exception:       # noqa: BLE001  minicar_sim 未ビルドなら次を見る
+        pass
+    # symlink-install だと __file__ は install 側なので realpath で src へ戻す。
+    here = os.path.dirname(os.path.realpath(__file__))
+    cands.append(os.path.normpath(
+        os.path.join(here, '..', '..', 'minicar_sim', 'scripts')))
+    for c in cands:
+        if os.path.isfile(os.path.join(c, 'course.py')):
+            return c
+    return None
+
+
 def yaw_to_quat(yaw):
     return Quaternion(w=math.cos(yaw * 0.5), x=0.0, y=0.0, z=math.sin(yaw * 0.5))
 
@@ -164,15 +190,18 @@ class SensorFusion(Node):
         self.keepout_areas = []
         if self.use_keepout:
             try:
-                import sys as _s2
-                _s2.path.insert(0, '/home/jetson/ros_ws/src/minicar_sim/scripts')
+                _d = sim_scripts_dir()
+                if _d is None:
+                    raise RuntimeError('minicar_sim の course.py が見つからない')
+                sys.path.insert(0, _d)
                 from course import GIMMICK_AREAS
                 self.keepout_areas = [a for a in GIMMICK_AREAS
                                       if a[0] in self.keepout_names]
                 self.get_logger().info(
                     f"進入回避領域: {[a[0] for a in self.keepout_areas]}")
             except Exception as e:      # noqa: BLE001
-                self.get_logger().warn(f"回避領域を読めません: {e}")
+                # 明示的に有効化されたものが落ちるので warn ではなく error。
+                self.get_logger().error(f"回避領域を読めません (回避なしで走る): {e}")
         self.matcher = None
         self._t_match = 0.0
         self.match_fit = 0.0
@@ -180,14 +209,16 @@ class SensorFusion(Node):
         self.n_match_ng = 0
         if self.use_match:
             try:
-                import sys as _sys
-                _sys.path.insert(0, '/home/jetson/ros_ws/src/minicar_sim/scripts')
+                _d = sim_scripts_dir()
+                if _d is None:
+                    raise RuntimeError('minicar_sim の course.py が見つからない')
+                sys.path.insert(0, _d)
                 from course import WALLS_M
                 self.matcher = ScanMatcher(DistanceField(WALLS_M, res=0.02))
                 self.get_logger().info(
                     f"スキャンマッチ有効 (壁 {len(WALLS_M)} 枚の地図)")
             except Exception as e:      # noqa: BLE001
-                self.get_logger().warn(f"地図を読めないのでスキャンマッチ無効: {e}")
+                self.get_logger().error(f"地図を読めないのでスキャンマッチ無効: {e}")
                 self.use_match = False
 
         self.ekf = YawEkf(q_yaw=float(p('gyro_process_noise').value),

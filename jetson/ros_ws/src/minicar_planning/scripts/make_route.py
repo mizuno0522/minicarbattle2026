@@ -28,10 +28,13 @@ import sys
 import numpy as np
 import yaml
 
-sys.path.insert(0, '/home/jetson/ros_ws/src/minicar_sim/scripts')
+HERE = os.path.dirname(os.path.realpath(__file__))
+SIM_SCRIPTS = os.path.normpath(
+    os.path.join(HERE, '..', '..', 'minicar_sim', 'scripts'))
+
+sys.path.insert(0, SIM_SCRIPTS)
 from course import default_course, WALLS_M
 
-HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, '..', 'config', 'route.yaml')
 
 # --- 図面から実測したギミック領域 (x0, y0, x1, y1) ---
@@ -287,8 +290,7 @@ def main():
                                ('rough', ROUGH, (230, 220, 140)),
                                ('slope', SLOPE, (150, 200, 240))):
             cv2.rectangle(img, px(box[0], box[1]), px(box[2], box[3]), col, -1)
-        import sys as _s
-        _s.path.insert(0, '/home/jetson/ros_ws/src/minicar_sim/scripts')
+        sys.path.insert(0, SIM_SCRIPTS)
         from course import WALL_COLORS
         for i, (x0, y0, x1, y1) in enumerate(WALLS_M):
             c = (40, 40, 200) if WALL_COLORS[i] == 'red' else (90, 90, 90)
