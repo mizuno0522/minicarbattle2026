@@ -92,9 +92,15 @@ class LocalGrid:
         self._dist = None
 
     def add_scan(self, angles, ranges, max_range, hit_radius=0.03,
-                 stride=1):
-        """LiDAR スキャンをまとめて入れる (numpy 前提で高速に)。"""
-        angles = np.asarray(angles, float)[::stride]
+                 stride=1, origin_x=0.0, origin_y=0.0, mount_yaw=0.0):
+        """
+        LiDAR スキャンをまとめて入れる (numpy 前提で高速に)。
+
+        origin_* / mount_yaw は LiDAR の取付位置 (base_link 基準)。実機は
+        車体前方マウントなので、ビームの起点も当たった点もこのぶん平行移動
+        させないと格子が前後にずれる (既定 0 = 車体中心マウント)。
+        """
+        angles = np.asarray(angles, float)[::stride] + mount_yaw
         ranges = np.asarray(ranges, float)[::stride]
         good = np.isfinite(ranges) & (ranges > 0.02)
         angles, ranges = angles[good], ranges[good]
@@ -105,12 +111,12 @@ class LocalGrid:
         steps = np.arange(0.5, 60.0)  # セル半分刻みで最大 3m 相当
         rr = steps[None, :] * self.res
         mask = rr <= ranges[:, None]
-        xs = (rr * np.cos(angles)[:, None])[mask]
-        ys = (rr * np.sin(angles)[:, None])[mask]
+        xs = (origin_x + rr * np.cos(angles)[:, None])[mask]
+        ys = (origin_y + rr * np.sin(angles)[:, None])[mask]
         self._mark(xs, ys, occupied=False)
         # --- 当たった点 ---
-        hx = (ranges[hit] * np.cos(angles[hit]))
-        hy = (ranges[hit] * np.sin(angles[hit]))
+        hx = origin_x + (ranges[hit] * np.cos(angles[hit]))
+        hy = origin_y + (ranges[hit] * np.sin(angles[hit]))
         self._mark(hx, hy, occupied=True, radius=hit_radius)
 
     def _mark(self, xs, ys, occupied, radius=0.0):

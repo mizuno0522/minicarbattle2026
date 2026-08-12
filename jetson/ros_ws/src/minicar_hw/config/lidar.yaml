@@ -1,0 +1,30 @@
+# 北陽 UST-20LX (無制限部門) の urg_node 設定。
+#
+# UST-20LX は Ethernet 接続 (工場出荷の既定 IP は 192.168.0.10:10940)。
+# Jetson 側の有線 NIC を同じサブネット (例 192.168.0.15/24) に固定すること。
+# 接続確認は docs/setup.md を参照。
+
+urg_node:
+  ros__parameters:
+    # --- 接続 ---
+    ip_address: "192.168.0.10"    # ★ センサ本体の設定と合わせる
+    ip_port: 10940
+    serial_port: ""               # Ethernet 機なのでシリアルは使わない
+    serial_baud: 115200
+
+    # --- スキャン ---
+    # UST-20LX: 270度 / 0.25度 / 1081点 / 40Hz。
+    # 後方 90 度は測れないので、その範囲は後方 ToF x2 + 超音波で埋める。
+    laser_frame_id: laser
+    angle_min: -2.356194          # -135 度
+    angle_max: 2.356194           # +135 度
+    publish_intensity: false      # 走行では使わない (帯域と CPU の節約)
+    publish_multiecho: false
+    calibrate_time: false         # 起動を速くする。時刻同期は stamp で足りる
+    default_user_latency: 0
+    diagnostics_tolerance: 0.05
+    diagnostics_window_time: 5.0
+    error_limit: 4
+    get_detailed_status: false
+    cluster: 1                    # 間引きは融合側の lidar_stride で行う
+    skip: 0

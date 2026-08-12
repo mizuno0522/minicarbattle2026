@@ -26,6 +26,21 @@ sudo apt install -y python3-serial python3-smbus2 python3-yaml i2c-tools
 ```
 
 ```bash
+# 無制限部門: 北陽 LiDAR (UST-20LX) のドライバ
+sudo apt install -y ros-humble-urg-node
+```
+
+> **`python3-serial` / `python3-smbus2` / `ros-humble-urg-node` は
+> 入れ忘れると起動時に初めて気付く**。前 2 つが無いと `arduino_bridge` と
+> `mpu9250_node` が `ModuleNotFoundError` で即死し、車は一切動かない。
+> 導入済みかは次で確認できる:
+>
+> ```bash
+> python3 -c "import serial, smbus2; print('OK')"
+> ros2 pkg prefix urg_node
+> ```
+
+```bash
 # BehaviorTree の GUI ビューア (任意)
 sudo apt install -y ros-humble-py-trees-ros-viewer
 ```
@@ -93,6 +108,49 @@ sudo nvpmodel -m 0        # MAXN
 sudo jetson_clocks
 ```
 
+```bash
+# 現在のモードを確認 (MAXN_SUPER が出れば OK)
+sudo nvpmodel -q
+```
+
+### 5. LiDAR (北陽 UST-20LX) — 無制限部門のみ
+
+UST-20LX は **Ethernet 接続**。工場出荷の既定は `192.168.0.10:10940`。
+Jetson の有線 NIC を同じサブネットの固定 IP にする。
+
+```bash
+# インタフェース名を確認 (Orin Nano の内蔵有線は enP8p1s0 等)
+ip -br addr
+```
+
+```bash
+# 固定 IP を割り当てる (インタフェース名は上で確認したものに置き換える)
+sudo nmcli con add type ethernet ifname enP8p1s0 con-name lidar \
+     ip4 192.168.0.15/24
+sudo nmcli con up lidar
+```
+
+```bash
+# 疎通確認
+ping -c 3 192.168.0.10
+```
+
+```bash
+# ドライバ単体で動かして /scan が出るか見る
+ros2 launch minicar_hw lidar.launch.py
+# 別ターミナルで
+ros2 topic hz /scan          # 40Hz 前後
+ros2 topic echo /scan --once | head -20
+```
+
+センサ側の IP を変えている場合は `minicar_hw/config/lidar.yaml` の
+`ip_address` を直すか、起動時に `lidar_ip:=<アドレス>` を渡す。
+
+> **★ 取付位置を実測すること。** `minicar_fusion/config/fusion.yaml` の
+> `lidar_mount_x_m` / `lidar_mount_y_m` は base_link (車体中心) から見た
+> LiDAR の位置。ここがずれると占有格子と地図照合が丸ごと前後にずれる。
+> **sim 側 (`minicar_sim/config/sim.yaml`) と必ず同じ値にすること。**
+
 ---
 
 ## Arduino Nano V3.0
@@ -103,7 +161,39 @@ Arduino IDE のライブラリマネージャで以下を導入:
 
 - **VL53L1X** (作者: Pololu)
 
-`Servo` と `Wire` は標準で入っている。
+IDE では `Servo` と `Wire` は標準で入っている。
+
+### 1b. GUI なしでビルド確認する (arduino-cli)
+
+書き込みは IDE でよいが、**コンパイルが通るかだけを Jetson 上で確かめたい**
+ときは arduino-cli が早い。sudo は要らない。
+
+```bash
+# 導入 (~/bin に置くだけ)
+mkdir -p ~/bin && cd /tmp
+curl -fsSLO https://downloads.arduino.cc/arduino-cli/arduino-cli_latest_Linux_ARM64.tar.gz
+tar xzf arduino-cli_latest_Linux_ARM64.tar.gz arduino-cli && mv arduino-cli ~/bin/
+export PATH=$HOME/bin:$PATH
+```
+
+```bash
+arduino-cli config init
+arduino-cli core update-index
+arduino-cli core install arduino:avr
+arduino-cli lib install VL53L1X Servo    # ★ cli では Servo も明示的に要る
+```
+
+```bash
+arduino-cli compile --fqbn arduino:avr:nano:cpu=atmega328old \
+  ~/minicarbattle2026/arduino/minicar_fw_2026
+```
+
+v3.0 の実測 (2026-08-13 時点): **Flash 11,854 / 30,720 B (38%)、
+グローバル変数 787 / 2,048 B (38%)**。ToF を 6 本に増やしても
+ATmega328P の SRAM にはまだ余裕がある。
+
+> 書き込みまで cli でやる場合: `arduino-cli upload -p /dev/ttyUSB0
+> --fqbn arduino:avr:nano:cpu=atmega328old <スケッチのディレクトリ>`
 
 ### 2. 書き込み
 

@@ -97,6 +97,12 @@ class SensorFusion(Node):
         d('sonar_hit_radius_m', 0.10)      # 超音波はビームが広い
         d('lidar_hit_radius_m', 0.03)
         d('lidar_stride', 3)
+        # LiDAR の取付位置 (base_link 基準)。実機は車体前方マウントなので、
+        # /scan をそのまま車体中心の点群として扱うと格子も地図照合も
+        # このぶん前後にずれる。sim は車体中心から射出しているので 0。
+        d('lidar_mount_x_m', 0.0)
+        d('lidar_mount_y_m', 0.0)
+        d('lidar_mount_yaw_rad', 0.0)
         d('opponent_radius_m', 0.14)
         d('use_camera_corridor', True)
         d('publish_grid', True)
@@ -141,6 +147,9 @@ class SensorFusion(Node):
         self.sonar_r = float(p('sonar_hit_radius_m').value)
         self.lidar_r = float(p('lidar_hit_radius_m').value)
         self.lidar_stride = int(p('lidar_stride').value)
+        self.lidar_mx = float(p('lidar_mount_x_m').value)
+        self.lidar_my = float(p('lidar_mount_y_m').value)
+        self.lidar_myaw = float(p('lidar_mount_yaw_rad').value)
         self.opp_r = float(p('opponent_radius_m').value)
         self.use_corridor = bool(p('use_camera_corridor').value)
         self.pub_grid_on = bool(p('publish_grid').value)
@@ -408,7 +417,8 @@ class SensorFusion(Node):
             s = self.scan
             angles = s.angle_min + np.arange(len(s.ranges)) * s.angle_increment
             self.grid.add_scan(angles, np.asarray(s.ranges, float),
-                               s.range_max, self.lidar_r, self.lidar_stride)
+                               s.range_max, self.lidar_r, self.lidar_stride,
+                               self.lidar_mx, self.lidar_my, self.lidar_myaw)
             n_sources += 1
         if ok_tof:
             for name, (ang, dist, mx) in self.ranges.items():
@@ -551,7 +561,9 @@ class SensorFusion(Node):
         s = self.scan
         angles = s.angle_min + np.arange(len(s.ranges)) * s.angle_increment
         pts = scan_to_points(angles, np.asarray(s.ranges, float),
-                             s.range_max, stride=4)
+                             s.range_max, stride=4,
+                             origin_x=self.lidar_mx, origin_y=self.lidar_my,
+                             mount_yaw=self.lidar_myaw)
         pose0 = (self.x, self.y, self.ekf.yaw)
         pose, cost, fit = self.matcher.search(pose0, pts)
         self.match_fit = float(fit)

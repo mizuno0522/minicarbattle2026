@@ -135,10 +135,18 @@ class ScanMatcher:
         return p, c, fit
 
 
-def scan_to_points(angles, ranges, range_max, min_range=0.05, stride=4):
-    """LaserScan → 車体座標の点群 (無効値と最大距離を落とす)。"""
+def scan_to_points(angles, ranges, range_max, min_range=0.05, stride=4,
+                   origin_x=0.0, origin_y=0.0, mount_yaw=0.0):
+    """
+    LaserScan → 車体座標 (base_link) の点群 (無効値と最大距離を落とす)。
+
+    LiDAR は実機では車体前方にマウントするので、センサ座標のままだと
+    地図との照合が取付オフセットぶんずれる。origin_* / mount_yaw で
+    base_link へ剛体変換してから返す (既定 0 = 車体中心マウント)。
+    """
     a = np.asarray(angles, dtype=float)[::stride]
     r = np.asarray(ranges, dtype=float)[::stride]
     ok = np.isfinite(r) & (r > min_range) & (r < range_max - 1e-3)
-    a, r = a[ok], r[ok]
-    return np.stack([r * np.cos(a), r * np.sin(a)], axis=1)
+    a, r = a[ok] + mount_yaw, r[ok]
+    return np.stack([origin_x + r * np.cos(a),
+                     origin_y + r * np.sin(a)], axis=1)

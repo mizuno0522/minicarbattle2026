@@ -54,6 +54,10 @@ vehicle_sim:
     # 実機の UST-20LX は 40Hz だが、検証では 20Hz / 0.5度 で十分。
     lidar_rate_hz: 20.0
     lidar_res_deg: 0.5
+    # 取付位置。minicar_fusion/config/fusion.yaml の lidar_mount_* と
+    # 必ず同じ値にすること (食い違うと融合側の格子が前後にずれる)。
+    lidar_mount_x_m: 0.0
+    lidar_mount_y_m: 0.0
     # --- 合成カメラ (use_camera:=true のとき) ---
     # ここが幾何の唯一の定義元。sim.launch.py が focal_px を、
     # scripts/make_bev_sim.py が BEV ホモグラフィをこの値から導く。

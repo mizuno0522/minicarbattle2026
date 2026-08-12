@@ -11,6 +11,7 @@
                │ /active_controller, /behavior/gate_direction
 ┌──────────────▼───────────────────────────────────────────────┐
 │ 制御層  minicar_control                                        │
+│   path_follow … プランナの経路を追従 (通常走行の主役)          │
 │   lane_follow / wall_follow / recovery / parking / overtake    │
 │                                                    (各30Hz)     │
 │                        ↓ /drive_cmd                            │
@@ -21,8 +22,9 @@
 │ ハードウェア層  minicar_hw                                      │
 │   arduino_bridge (100Hz) ─USB─ Arduino Nano V3 ─PWM─ ESC/サーボ│
 │   camera_node (30Hz)     ─CSI─ IMX219-120deg                   │
+│   urg_node (40Hz)        ─LAN─ 北陽 UST-20LX  ← 無制限部門      │
 └──────────────┬───────────────────────────────────────────────┘
-               │ /camera/image_raw, /sensors/*
+               │ /camera/image_raw, /sensors/*, /scan
 ┌──────────────▼───────────────────────────────────────────────┐
 │ 知覚層  minicar_perception     自己位置層  minicar_localization │
 │   lane_detector      (20Hz)      mpu9250_node     (100Hz)      │
@@ -31,8 +33,22 @@
 │   zone_estimator     (20Hz)      lap_counter      (10Hz)       │
 │   parking_detector   (15Hz)                                    │
 │   opponent_detector  (15Hz)  ← 決勝の3台同時走行用             │
-└──────────────────────────────────────────────────────────────┘
+└──────────────┬───────────────────────────────────────────────┘
+               │ /lane_info, /surface_state, /zone_state, /odom …
+┌──────────────▼───────────────────────────────────────────────┐
+│ 融合層  minicar_fusion          計画層  minicar_planning       │
+│   sensor_fusion    (15Hz)         route_guide    (20Hz)       │
+│     姿勢EKF (RPM+IMU+地磁気)        大域走路の参照ラインを配信  │
+│     ローカル占有格子                local_planner  (15Hz)      │
+│     地図スキャンマッチング(LiDAR)     格子の上で円弧経路を選ぶ   │
+│              → /fusion/local_map, /fusion/state → /plan       │
+└───────────────────────────────────┬──────────────────────────┘
+                                    └→ 制御層 path_follow へ
 ```
+
+> 融合層・計画層は `use_fusion:=false` で丸ごと止められる。そのときは
+> BT も `path_follow` を選ばなくなり、反応制御 (lane/wall follow) だけの
+> 従来構成に戻る。不具合の切り分け用の逃げ道として残してある。
 
 ### 設計の考え方
 
@@ -62,8 +78,12 @@ BTが `/active_controller` に名前を publish し、
 | `/camera/image_raw` | `sensor_msgs/Image` | camera_node | bgr8, 既定 640×360 @30Hz (BestEffort) |
 | `/camera/brightness` | `Float32` | camera_node | 平均輝度 0-255。トンネル判定用 |
 | `/camera/exposure_profile` | `String` | zone_estimator | `normal`/`tunnel`/`bright` |
-| `/sensors/tof_left` `/tof_right` | `sensor_msgs/Range` | arduino_bridge | VL53L1X。無効値は `+inf` |
-| `/sensors/sonar_front` | `sensor_msgs/Range` | arduino_bridge | HC-SR04 |
+| `/sensors/tof_left` `/tof_right` | `sensor_msgs/Range` | arduino_bridge | VL53L1X 真横90度。無効値は `+inf` |
+| `/sensors/tof_fl` `/tof_fr` | `sensor_msgs/Range` | arduino_bridge | VL53L1X 前方45度 (ヘアピンの先読み) |
+| `/sensors/tof_rl` `/tof_rr` | `sensor_msgs/Range` | arduino_bridge | VL53L1X 後方45度 (脱出の後退判定) |
+| `/sensors/sonar_front` | `sensor_msgs/Range` | arduino_bridge | HC-SR04 前方 |
+| `/sensors/sonar_rear` | `sensor_msgs/Range` | arduino_bridge | HC-SR04 後方 |
+| `/scan` | `sensor_msgs/LaserScan` | urg_node | 北陽 UST-20LX。270度/0.25度/40Hz (無制限部門) |
 | `/sensors/wheel_distance` | `Float32` | arduino_bridge | 区間走行距離 [m] |
 | `/vehicle_status` | `minicar_msgs/VehicleStatus` | arduino_bridge | アーム状態・リンクレート等 |
 
@@ -94,6 +114,18 @@ BTが `/active_controller` に名前を publish し、
 | `/zone_state` | `minicar_msgs/ZoneState` | 現在のギミック区間 |
 | `/parking_target` | `minicar_msgs/ParkingTarget` | 駐車枠の相対位置・姿勢 |
 | `/opponent_info` | `minicar_msgs/OpponentInfo` | 他車の相対位置・距離・接近速度・左右の空き (決勝) |
+
+### 融合層 / 計画層
+
+| トピック | 型 | 発行元 | 説明 |
+|---|---|---|---|
+| `/fusion/state` | `minicar_msgs/FusionState` | sensor_fusion | 融合姿勢・速度・前方空き・左右クリアランス・データ鮮度 |
+| `/fusion/odom` | `Odometry` | sensor_fusion | 融合自己位置 (スキャンマッチング補正込み) |
+| `/fusion/local_map` | `OccupancyGrid` | sensor_fusion | ローカル占有格子 (測距 + カメラ + 仮想の壁) |
+| `/route/reference` | `Path` | route_guide | 大域走路のうち前方 `preview_m` 分 |
+| `/route/status` | `minicar_msgs/PlanStatus` | route_guide | ルート上の弧長・逸脱・有効性 (型は local_planner と共用) |
+| `/plan` | `Path` | local_planner | 選ばれた円弧経路 (車体座標) |
+| `/plan/status` | `minicar_msgs/PlanStatus` | local_planner | 目標速度・クリアランス・採否理由 |
 
 ### 意思決定 / 制御
 

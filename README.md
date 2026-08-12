@@ -21,6 +21,8 @@ minicarbattle2026/
 │       ├── minicar_hw/            Arduinoブリッジ / IMX219カメラ
 │       ├── minicar_localization/  IMU / オドメトリ / 周回カウンタ
 │       ├── minicar_perception/    コリドー検出 / 矢印 / 路面 / 区間 / 駐車枠
+│       ├── minicar_fusion/        センサ融合 (姿勢EKF / 占有格子 / 自己位置)
+│       ├── minicar_planning/      大域走路の参照 / ローカル経路計画
 │       ├── minicar_control/       指令調停 / 各コントローラ
 │       ├── minicar_behavior/      BehaviorTree / レース進行管理
 │       ├── minicar_teleop/        手動操作 (調整用・本番禁止)
@@ -38,10 +40,11 @@ minicarbattle2026/
 |---|---|---|
 | メインCPU | Jetson Orin Nano | — |
 | 低レベル制御 | Arduino Nano V3.0 (FTDI ATmega328P) | USB (`/dev/ttyUSB0`) |
-| シャーシ | タミヤ 1/10 (TT-02系) | — |
-| メインセンサ | IMX219-120 Degree 魚眼RGBカメラ | Jetson CSI |
-| 前方測距 | HC-SR04 超音波 | Arduino D7/D8 |
-| 左右測距 | VL53L1X × 2 | Arduino I2C (0x30 / 0x31) |
+| シャーシ | タミヤ 1/10 **M-05** (前輪駆動) | ホイールベース 210mm |
+| 広域測距 | **北陽 UST-20LX** (無制限部門) | **Jetson Ethernet** (192.168.0.10) |
+| カメラ | IMX219-120 Degree 魚眼RGBカメラ | Jetson CSI |
+| 前後測距 | HC-SR04 超音波 × 2 | Arduino 前 D7/D8・後 A0/D10 |
+| 近接測距 | VL53L1X × 6 (前45°/横90°/後45°) | Arduino I2C (0x30〜0x35) |
 | 姿勢 | MPU-9250 | **Jetson I2C** (0x68) |
 | 車輪速 | RPMセンサ | Arduino D11 |
 
@@ -57,7 +60,13 @@ minicarbattle2026/
 # 1. 依存パッケージ (Jetson / ROS 2 Humble)
 sudo apt install ros-humble-py-trees ros-humble-py-trees-ros \
                  ros-humble-cv-bridge ros-humble-tf2-ros \
+                 ros-humble-urg-node \
                  python3-serial python3-smbus2 i2c-tools
+```
+
+```bash
+# 入っているか確認 (欠けていると起動時に初めて落ちる)
+./jetson/scripts/check_hw.sh
 ```
 
 ```bash
@@ -87,6 +96,19 @@ ros2 launch minicar_bringup race.launch.py mode:=qualify
 # 決勝ラウンド (3分レース + 駐車チャレンジ)。start_lane は駐車枠 P1/P2/P3 に対応
 ros2 launch minicar_bringup race.launch.py mode:=final start_lane:=2
 ```
+
+主な起動引数:
+
+| 引数 | 既定 | 用途 |
+|---|---|---|
+| `use_lidar` | `true` | LiDAR を積まない/壊れたときに `false`。ToF×6+超音波+カメラで走る |
+| `use_fusion` | `true` | `false` で融合・経路計画を止め、反応制御だけの構成に戻す (切り分け用) |
+| `route_name` | `shortcut` | `outer` で外周経路 (③ライトかく乱を通る 38.1m) |
+| `lidar_ip` | `192.168.0.10` | UST-20LX の IP を変えている場合 |
+
+> ノード構成は `minicar_sim/launch/sim.launch.py` と対応させてある。
+> **sim で検証した構成をそのまま実車で動かす**ため、どちらかにノードを
+> 足したらもう一方にも足すこと。
 
 ```bash
 # スタート (1回だけ実行)

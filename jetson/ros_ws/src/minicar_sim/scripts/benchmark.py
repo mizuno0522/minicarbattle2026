@@ -38,8 +38,24 @@ RESULTS = os.path.join(WS, 'scratchpad', 'bench_results.json')
 
 
 def kill_stack():
+    """
+    前回の残骸を必ず殺してから測る。
+
+    ★ install 経由 (lib/minicar_*) だけでなく、src/minicar_*/scripts を
+    直接叩いて起動したノードも拾うこと。手で `python3 src/minicar_sim/
+    scripts/vehicle_sim.py` を動かした残骸が生き残っていると、CPU を
+    食い続けて**全シナリオの計測が静かに悪化する**
+    (実際に 1 時間半生き残った vehicle_sim が全結果を汚した)。
+    sim は実時間追従なので、CPU が足りないと制御周期が延びてラップが伸びる。
+    """
+    # 自分自身 (src/minicar_sim/scripts/benchmark.py) も 3 番目のパターンに
+    # 一致してしまうので、自 PID とその親は必ず除外する。
     subprocess.run(
-        "pids=$(pgrep -f 'lib/[m]inicar'; pgrep -f 'bin/ros2 launch [m]inicar'); "
+        "pids=$(pgrep -f 'lib/[m]inicar'; "
+        "pgrep -f 'bin/ros2 launch [m]inicar'; "
+        "pgrep -f '[s]rc/minicar_[a-z]*/scripts/.*\\.py'); "
+        f"pids=$(echo \"$pids\" | grep -v -e '^{os.getpid()}$' "
+        f"-e '^{os.getppid()}$'); "
         "[ -n \"$pids\" ] && kill -9 $pids; exit 0",
         shell=True, capture_output=True)
     time.sleep(2.0)

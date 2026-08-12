@@ -10,6 +10,7 @@
 ## チェックリスト
 
 - [ ] 0. 接続確認
+- [ ] 0b. **センサ取付位置の実測 (LiDAR / ToF / 超音波)** ← 実走前に必須
 - [ ] 1. PWM 較正 (ステアリング / スロットル)
 - [ ] 2. 車輪速較正 (ドライブトレイン定数)
 - [ ] 3. IMU バイアス確認
@@ -45,7 +46,51 @@ ros2 topic echo /vehicle_status
 ```
 
 `tof_left_ok`, `tof_right_ok`, `sonar_ok`, `rpm_ok` がすべて `true` で、
-`link_hz` が 60 前後であること。
+`link_hz` が 60 前後であること。FW v3.0 では前後 45 度 ToF と後方超音波の
+ビット (bit7〜11) も見ること。
+
+---
+
+## 0b. センサ取付位置の実測 ★初回の実走前に必須★
+
+**測らないと、走行できても全部ずれる。** 占有格子・地図照合・後退判定の
+すべてが「センサが車体のどこに付いているか」を前提にしている。
+
+### LiDAR (北陽 UST-20LX)
+
+`minicar_fusion/config/fusion.yaml`:
+
+| パラメータ | 測り方 |
+|---|---|
+| `lidar_mount_x_m` | 車体中心 (base_link) から LiDAR 回転中心までの**前後距離** [m]。前が正 |
+| `lidar_mount_y_m` | 同じく**左右距離**。左が正。車体中心線上に載せたなら 0 |
+| `lidar_mount_yaw_rad` | 車体前方に対するセンサの向きのずれ。真っ直ぐ付けたなら 0 |
+
+**base_link は車体中心** (前後輪の中間、車幅の中心) であることに注意。
+前バンパー基準ではない。
+
+> **初期値は 0.0 が入っている = 「車体中心にある」という意味**であって、
+> 「未設定」ではない。前方に載せたまま 0.0 で走らせると、壁を実際より
+> **取付距離ぶん遠くに** 認識する (危険側の誤り)。
+>
+> **sim (`minicar_sim/config/sim.yaml` の `lidar_mount_x_m`) にも同じ値を
+> 入れること。** 食い違うと sim で検証した挙動と実車が一致しなくなる。
+
+確認方法: 車体を壁から既知の距離 (例 1.00m) に正対して置き、
+
+```bash
+ros2 topic echo /fusion/state --once   # free_ahead_m を見る
+```
+
+`free_ahead_m` が実測距離とほぼ一致すること。ずれた量がそのまま
+`lidar_mount_x_m` の誤差になる。
+
+### ToF / 超音波
+
+`minicar_hw/config/hw_params.yaml` の `tof_side_offset_m`,
+`sonar_forward_offset_m`, `sonar_rear_offset_m`, `tof_rear_offset_m`。
+後方の 2 つは脱出時の後退で「ぶつかる前に止まれるか」を決めるので、
+特に実測すること。
 
 ---
 

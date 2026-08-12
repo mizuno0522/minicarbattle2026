@@ -141,6 +141,11 @@ class VehicleSim(Node):
         self.declare_parameter('lidar_rate_hz', 40.0)      # 40Hz(25ms/scan)
         self.declare_parameter('lidar_max_range_m', 20.0)
         self.declare_parameter('lidar_min_range_m', 0.06)
+        # 取付位置 (base_link 基準)。実機は車体前方に載せるので、
+        # sim もそこから射出しないと融合側の格子と食い違う。
+        # ★ minicar_fusion/config/fusion.yaml の lidar_mount_* と必ず同じ値にすること。
+        self.declare_parameter('lidar_mount_x_m', 0.0)
+        self.declare_parameter('lidar_mount_y_m', 0.0)
         self.declare_parameter('lidar_sector_deg', 30.0)   # 仮想ToF切り出し窓(全幅)
 
         # --- 合成カメラ (非魚眼・ピンホール) ---
@@ -256,6 +261,8 @@ class VehicleSim(Node):
         self.lidar_rate = float(p('lidar_rate_hz').value)
         self.lidar_max = float(p('lidar_max_range_m').value)
         self.lidar_min = float(p('lidar_min_range_m').value)
+        self.lidar_mx = float(p('lidar_mount_x_m').value)
+        self.lidar_my = float(p('lidar_mount_y_m').value)
         self.lidar_sector = math.radians(float(p('lidar_sector_deg').value))
         # 車体前方を中心とした 270° のビーム角 (車体座標)
         n_beams = int(round(self.lidar_fov / self.lidar_res)) + 1
@@ -1374,7 +1381,11 @@ class VehicleSim(Node):
         両側センタリングが効き、外壁への吸い込みが起きにくい。
         """
         stamp = self.get_clock().now().to_msg()
-        ranges = raycast_multi(self.segs, self.x, self.y,
+        # 射出点は車体中心ではなく LiDAR の取付位置 (前方マウント)。
+        c, s = math.cos(self.yaw), math.sin(self.yaw)
+        sx = self.x + self.lidar_mx * c - self.lidar_my * s
+        sy = self.y + self.lidar_mx * s + self.lidar_my * c
+        ranges = raycast_multi(self.segs, sx, sy,
                                self.yaw + self.lidar_angles, self.lidar_max)
 
         # --- /scan (可視化・将来のフルスキャン利用向け) ---

@@ -25,6 +25,16 @@ sensor_fusion:
     sonar_hit_radius_m: 0.10      # 超音波はビーム幅が広いので安全側に太らせる
     lidar_hit_radius_m: 0.03
     lidar_stride: 6               # 1081点/スキャンは過剰なので間引く (負荷対策)
+    # ★★ LiDAR の取付位置 (base_link=車体中心 基準)。
+    #    **実車にマウントしたら必ず実測して入れること。初回の実走前に必須。**
+    #    0.0 のまま前方マウントの実車を走らせると、占有格子も地図照合も
+    #    取付距離ぶん丸ごと前へずれる = 壁を実際より遠くに置く危険側の誤り。
+    #    いまが 0.0 なのは「sim のチューニングが車体中心射出で取られており、
+    #    未実測の推定値を入れると検証済みの挙動を根拠なく変えてしまう」ため。
+    #    sim 側 (minicar_sim/config/sim.yaml の lidar_mount_x_m) と必ず同じ値にする。
+    lidar_mount_x_m: 0.0
+    lidar_mount_y_m: 0.0
+    lidar_mount_yaw_rad: 0.0      # 前向きに真っ直ぐ付ける前提
     opponent_radius_m: 0.14       # 他車を包む半径 (車幅 0.22 + 余裕)
     use_camera_corridor: true     # 測距が届かない遠方をカメラのコリドーで埋める
     publish_grid: true
