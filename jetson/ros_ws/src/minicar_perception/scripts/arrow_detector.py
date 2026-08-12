@@ -1,22 +1,26 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-矢印信号 (⑥) の左右判定。
+矢印信号 (⑥) の方向判定。
 
-大会仕様:
-  - LED 電光掲示板 93cm x 19cm (アスペクト比 約4.9:1)
-  - 黒プラダンの背面板にタイラップ固定、地上高およそ 65cm
-  - 表示色は「最も薄い色」= 発光が弱い
-  - 予選: 進行方向の矢印のみ / 試走会・決勝: ランダムで左右
-  - 指示された側の狭い道(⑤)を通過すると +0.5周/回 のボーナス
+大会仕様 (parking-signal 資料):
+  - LED 電光掲示板 93cm x 19cm、地上高およそ 65cm、黒プラダン背面
+  - 方向は「色」で符号化される:
+        左  = シアン  (Cyan)     / 矢頭は左向き
+        右  = マゼンタ(Magenta)  / 矢頭は右向き
+        中  = イエロー(Yellow)   / 上向き三角 (直進)
+  - 濃淡は可変 (「最も薄い色」〜「最も濃い色」) だが【色相 (Hue)】は不変。
+  - 予選: 進行方向の矢印のみ / 試走・決勝: ランダムで左右
+  - 指示された側の狭い道(⑤)を通過すると +0.5周/回 (決勝のみ)
 
-発光が弱く色も一定でないため、固定の色閾値ではなく
-「暗い背景の中で相対的に明るい細長い領域」として検出する。
+判定方針:
+  1. 暗背景の中で相対的に明るい細長い領域として LED 標識を locate する。
+  2. その領域の【色相】で方向を決める (明るさに不変で最も堅牢)。
+  3. 矢頭の形状 (左右どちらに尖るか) で裏取りし confidence を補正する。
 
-左右判定は色ではなく形状で行う。矢印は
-    シャフト(細い) + 矢頭(縦に高い三角)
-という構造なので、列ごとの点灯画素数プロファイルのピーク位置が
-矢頭 = 進行方向側になる。学習データ不要で照明色にも依存しない。
+ArrowSign.msg は UNKNOWN/LEFT/RIGHT のみ。イエロー(中/直進)は内部コード
+D_CENTER=3 として publish する (uint8 なので値は載る)。BT の SetGateDirection は
+LEFT/RIGHT 以外を offset=0=直進として扱うため、msg 定数の追加は必須ではない。
 
 Publish:
   /arrow_sign         minicar_msgs/ArrowSign
@@ -38,37 +42,118 @@ from sensor_msgs.msg import Image
 from minicar_msgs.msg import ArrowSign
 
 
+# 方向コード。UNKNOWN/LEFT/RIGHT は ArrowSign と一致。
+# CENTER(直進=イエロー) は将来 ArrowSign に DIR_CENTER=3 を足すまで内部コード。
+D_UNKNOWN, D_LEFT, D_RIGHT, D_CENTER = 0, 1, 2, 3
+
+# 色相帯 (OpenCV HSV, H:0-179)。左=シアン / 右=マゼンタ / 中=イエロー。
+# 60°(=H30)間隔で十分離れており、赤(H0/179)緑(H60)青(H120)と混同しにくい。
+DEFAULT_HUE_BANDS = {
+    'yellow':  (18, 40),    # → CENTER (直進)
+    'cyan':    (82, 102),   # → LEFT
+    'magenta': (138, 166),  # → RIGHT
+}
+_COLOR_TO_DIR = {'cyan': D_LEFT, 'magenta': D_RIGHT, 'yellow': D_CENTER}
+_DIR_NAME = {D_UNKNOWN: '-', D_LEFT: 'LEFT', D_RIGHT: 'RIGHT', D_CENTER: 'CENTER'}
+
+
+def classify_arrow_color(color_bgr, lit_mask=None,
+                         sat_min=70, val_min=70, min_lit=40, margin=0.45,
+                         hue_bands=DEFAULT_HUE_BANDS):
+    """
+    矢印LED標識の【色相】から方向を判定する純関数 (ROS 非依存・単体テスト可)。
+
+    color_bgr : 標識領域の BGR 画像
+    lit_mask  : 点灯画素マスク (省略時は彩度・明度で自動)
+    戻り値    : (direction, confidence, counts)
+    """
+    hsv = cv2.cvtColor(color_bgr, cv2.COLOR_BGR2HSV)
+    H, S, V = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
+
+    lit = (S >= sat_min) & (V >= val_min)
+    if lit_mask is not None:
+        lit &= (lit_mask > 0)
+
+    counts = {}
+    for name, (lo, hi) in hue_bands.items():
+        counts[name] = int(np.count_nonzero(lit & (H >= lo) & (H <= hi)))
+
+    total = sum(counts.values())
+    if total < min_lit:
+        return D_UNKNOWN, 0.0, counts
+
+    winner = max(counts, key=counts.get)
+    frac = counts[winner] / float(total)
+    if frac < margin:
+        # 複数色が拮抗 → 判定保留
+        return D_UNKNOWN, float(frac), counts
+    return _COLOR_TO_DIR[winner], float(frac), counts
+
+
+def arrow_shape_side(lit_mask):
+    """
+    点灯マスクから矢頭の左右を推定 (色判定の裏取り用)。
+    列ごとの点灯高さのピークが右寄りなら右、左寄りなら左。
+    戻り値: D_LEFT / D_RIGHT / D_UNKNOWN と正規化スコア。
+    """
+    h, w = lit_mask.shape[:2]
+    profile = (lit_mask > 0).sum(axis=0).astype(np.float32)
+    if profile.sum() < 1e-3 or w < 4:
+        return D_UNKNOWN, 0.0
+    kernel = max(3, (w // 20) | 1)
+    profile = cv2.GaussianBlur(profile.reshape(1, -1), (kernel, 1), 0).ravel()
+    center = (w - 1) / 2.0
+    peak = float(np.argmax(profile))
+    peak_off = (peak - center) / w
+    half = w // 2
+    mass_off = (profile[w - half:].sum() - profile[:half].sum()) / (profile.sum())
+    score = 0.65 * peak_off + 0.35 * float(mass_off)
+    if score > 0.05:
+        return D_RIGHT, score
+    if score < -0.05:
+        return D_LEFT, score
+    return D_UNKNOWN, score
+
+
 class ArrowDetector(Node):
 
     def __init__(self):
         super().__init__('arrow_detector')
 
         # ---- 探索 ROI (画像全体に対する割合) ----
-        # 標識は地上高 65cm 付近にあるので画像の上〜中央付近に写る
-        self.declare_parameter('roi_top', 0.10)
+        # 標識は地上高65cm、カメラは低いので画面のかなり上に写る → 上端は0
+        self.declare_parameter('roi_top', 0.0)
         self.declare_parameter('roi_bottom', 0.70)
 
         # ---- 候補領域のフィルタ ----
-        self.declare_parameter('min_aspect', 2.2)      # 93/19=4.9 だが斜めから見ると縮む
+        self.declare_parameter('min_aspect', 2.2)      # 93/19=4.9、斜めから見ると縮む
         self.declare_parameter('max_aspect', 9.0)
         self.declare_parameter('min_width_px', 26)
         self.declare_parameter('max_width_ratio', 0.85)
-        self.declare_parameter('min_fill_ratio', 0.06)
-        self.declare_parameter('max_fill_ratio', 0.75)
+        self.declare_parameter('min_fill_ratio', 0.05)
+        self.declare_parameter('max_fill_ratio', 0.80)
 
-        # ---- 明るさ閾値 (背景に対する相対値) ----
-        self.declare_parameter('bright_offset', 28.0)  # 背景中央値 + これ
+        # ---- 点灯画素の抽出 (背景に対する相対値) ----
+        self.declare_parameter('bright_offset', 28.0)
+        # 標識候補に要求する彩度と明度。白いウォールを除くための条件。
+        self.declare_parameter('sign_sat_min', 90)
+        self.declare_parameter('sign_val_min', 90)
         self.declare_parameter('bright_min_abs', 55.0)
-        self.declare_parameter('sat_boost', True)      # 彩度も手がかりに使う
 
-        # ---- 左右判定 ----
-        self.declare_parameter('peak_margin', 0.06)    # 中心からのオフセット閾値
-        self.declare_parameter('vote_window', 9)
-        self.declare_parameter('vote_ratio', 0.6)
+        # ---- 色相判定 ----
+        self.declare_parameter('color_sat_min', 70)
+        self.declare_parameter('color_val_min', 70)
+        self.declare_parameter('color_min_lit', 40)
+        self.declare_parameter('color_margin', 0.45)   # 勝ち色が占める最低割合
+        self.declare_parameter('shape_agree_bonus', 0.15)
 
-        # ---- 標識の実寸から距離を推定 ----
+        # ---- 安定化 ----
+        self.declare_parameter('vote_window', 7)
+        self.declare_parameter('vote_ratio', 0.55)
+
+        # ---- 距離推定 (標識実寸から) ----
         self.declare_parameter('sign_width_m', 0.93)
-        self.declare_parameter('focal_px', 530.0)      # camera_info があればそちら優先
+        self.declare_parameter('focal_px', 530.0)
 
         self.declare_parameter('debug_view', False)
         self.declare_parameter('process_rate_hz', 15.0)
@@ -83,16 +168,21 @@ class ArrowDetector(Node):
         self.min_fill = float(p('min_fill_ratio').value)
         self.max_fill = float(p('max_fill_ratio').value)
         self.bright_offset = float(p('bright_offset').value)
+        self.sign_sat_min = int(p('sign_sat_min').value)
+        self.sign_val_min = int(p('sign_val_min').value)
         self.bright_min = float(p('bright_min_abs').value)
-        self.sat_boost = bool(p('sat_boost').value)
-        self.peak_margin = float(p('peak_margin').value)
+        self.sat_min = int(p('color_sat_min').value)
+        self.val_min = int(p('color_val_min').value)
+        self.min_lit = int(p('color_min_lit').value)
+        self.color_margin = float(p('color_margin').value)
+        self.shape_bonus = float(p('shape_agree_bonus').value)
         self.vote_ratio = float(p('vote_ratio').value)
         self.sign_w_m = float(p('sign_width_m').value)
         self.focal = float(p('focal_px').value)
         self.debug_view = bool(p('debug_view').value)
 
         self.votes = deque(maxlen=int(p('vote_window').value))
-        self.stable_dir = ArrowSign.DIR_UNKNOWN
+        self.stable_dir = D_UNKNOWN
         self.stable_count = 0
 
         self.bridge = CvBridge()
@@ -106,7 +196,7 @@ class ArrowDetector(Node):
         self.pub_debug = self.create_publisher(Image, '/arrow/debug_image', 1)
 
         self.create_timer(1.0 / float(p('process_rate_hz').value), self.process)
-        self.get_logger().info("ArrowDetector started.")
+        self.get_logger().info("ArrowDetector started (color-based).")
 
     # =================================================================
     def cb_image(self, msg: Image):
@@ -136,25 +226,37 @@ class ArrowDetector(Node):
         out = ArrowSign()
         out.header = msg.header
 
+        direction = D_UNKNOWN
         if cand is None:
-            self.votes.append(ArrowSign.DIR_UNKNOWN)
             out.detected = False
-            out.direction = ArrowSign.DIR_UNKNOWN
+            out.direction = D_UNKNOWN
             out.confidence = 0.0
         else:
-            x, y, bw, bh, sub = cand
-            direction, conf = self._classify_direction(sub)
+            x, y, bw, bh, sub_mask = cand
+            color_sub = roi[y:y + bh, x:x + bw]
+            direction, conf, _ = classify_arrow_color(
+                color_sub, sub_mask,
+                sat_min=self.sat_min, val_min=self.val_min,
+                min_lit=self.min_lit, margin=self.color_margin)
 
-            self.votes.append(direction)
+            # 形状で裏取り (左右のみ)。一致で加点、矛盾で減点。
+            if direction in (D_LEFT, D_RIGHT):
+                shape_dir, _ = arrow_shape_side(sub_mask)
+                if shape_dir == direction:
+                    conf = min(1.0, conf + self.shape_bonus)
+                elif shape_dir != D_UNKNOWN:
+                    conf = max(0.0, conf - self.shape_bonus)
+
             out.detected = True
-            out.direction = direction
+            out.direction = int(direction)
             out.confidence = float(conf)
             out.distance_m = float(self.sign_w_m * self.focal / max(1.0, bw))
             cx = x + bw / 2.0
             out.bearing_rad = float(np.arctan2((w / 2.0 - cx), self.focal))
 
+        self.votes.append(direction)
         self._update_stable()
-        out.stable_direction = self.stable_dir
+        out.stable_direction = int(self.stable_dir)
         out.stable_count = int(self.stable_count)
         self.pub.publish(out)
 
@@ -163,24 +265,32 @@ class ArrowDetector(Node):
 
     # =================================================================
     def _luminous_mask(self, roi):
-        """暗い背景の中で相対的に明るい (または彩度が高い) 画素を抽出する。"""
-        hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
-        V = hsv[:, :, 2]
-        S = hsv[:, :, 1]
+        """
+        標識候補の画素を抽出する。
 
-        # 背景の代表輝度。標識は画面のごく一部なので中央値でよく近似できる。
+        「明るい画素」だけで探すと、コースの **白いウォール** を拾ってしまう
+        (実際に取り違えた)。標識は色相で方向を符号化した LED なので、
+        候補は「発光していて、かつ指定の色相帯にある彩度の高い画素」に絞る。
+        白 (彩度が低い) はここで落ちる。
+        色相帯から外れた発光体だけは、形で拾えるよう弱い明るさ条件も残す
+        (実機の照明ムラで彩度が落ちた場合の保険)。
+        """
+        hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+        Hh = hsv[:, :, 0]
+        S = hsv[:, :, 1]
+        V = hsv[:, :, 2]
         bg = float(np.median(V))
         th = max(self.bright_min, bg + self.bright_offset)
-        mask = (V > th).astype(np.uint8) * 255
 
-        if self.sat_boost:
-            # 「最も薄い色」でも周囲の黒プラダンより彩度は高い
-            sat_mask = ((S > 60) & (V > bg + self.bright_offset * 0.6))
-            mask = cv2.bitwise_or(mask, sat_mask.astype(np.uint8) * 255)
+        in_band = np.zeros(Hh.shape, bool)
+        for lo, hi in DEFAULT_HUE_BANDS.values():
+            in_band |= (Hh >= lo) & (Hh <= hi)
+        colored = in_band & (S >= self.sign_sat_min) & (V >= self.sign_val_min)
+        bright_only = (V > th) & (S >= self.sign_sat_min * 0.6)
+        mask = (colored | bright_only).astype(np.uint8) * 255
 
         k = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, k)
-        # LED マトリクスはドットの集合なので、横につなげて 1 塊にする
         kx = cv2.getStructuringElement(cv2.MORPH_RECT, (9, 3))
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kx)
         return mask
@@ -190,7 +300,6 @@ class ArrowDetector(Node):
         n, labels, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
         best = None
         best_score = 0.0
-
         for i in range(1, n):
             x, y, bw, bh, area = stats[i]
             if bw < self.min_w or bh < 4:
@@ -203,77 +312,31 @@ class ArrowDetector(Node):
             fill = area / float(bw * bh)
             if not (self.min_fill <= fill <= self.max_fill):
                 continue
-
-            # 実寸 93x19 のアスペクトに近いほど高得点
             aspect_score = np.exp(-abs(aspect - 4.9) / 3.0)
             size_score = min(1.0, bw / (img_w * 0.35))
             score = aspect_score * (0.5 + 0.5 * size_score)
-
             if score > best_score:
                 sub = (labels[y:y + bh, x:x + bw] == i).astype(np.uint8) * 255
                 best = (x, y, bw, bh, sub)
                 best_score = score
-
         return best
-
-    # =================================================================
-    def _classify_direction(self, sub):
-        """
-        列ごとの点灯画素数プロファイルから矢頭の位置を求める。
-
-        「→」なら右側に矢頭 (縦に高い) が来るのでプロファイルのピークは右寄り、
-        「←」なら左寄りになる。色や輝度に一切依存しない。
-        """
-        h, w = sub.shape
-        profile = (sub > 0).sum(axis=0).astype(np.float32)
-        if profile.sum() < 1e-3:
-            return ArrowSign.DIR_UNKNOWN, 0.0
-
-        # 平滑化してドット抜けの影響を除く
-        kernel = max(3, (w // 20) | 1)
-        profile = cv2.GaussianBlur(profile.reshape(1, -1), (kernel, 1), 0).ravel()
-
-        idx = np.arange(w, dtype=np.float32)
-        center = (w - 1) / 2.0
-
-        # ピーク位置 (矢頭)
-        peak = float(idx[int(np.argmax(profile))])
-        peak_off = (peak - center) / w
-
-        # 左右半分の質量差 (矢頭側のほうが画素が多い)
-        half = w // 2
-        left_mass = float(profile[:half].sum())
-        right_mass = float(profile[w - half:].sum())
-        total = left_mass + right_mass
-        mass_off = (right_mass - left_mass) / total if total > 1e-3 else 0.0
-
-        # 2 つの手がかりを統合。ピーク位置を重く見る。
-        score = 0.65 * peak_off + 0.35 * mass_off
-
-        if score > self.peak_margin:
-            return ArrowSign.DIR_RIGHT, min(1.0, abs(score) / 0.25)
-        if score < -self.peak_margin:
-            return ArrowSign.DIR_LEFT, min(1.0, abs(score) / 0.25)
-        return ArrowSign.DIR_UNKNOWN, 0.0
 
     # =================================================================
     def _update_stable(self):
         """直近ウィンドウの多数決。誤検出 1 フレームで進路を変えないため。"""
         if len(self.votes) < self.votes.maxlen:
             return
-        for d in (ArrowSign.DIR_LEFT, ArrowSign.DIR_RIGHT):
+        for d in (D_LEFT, D_RIGHT, D_CENTER):
             cnt = sum(1 for v in self.votes if v == d)
             if cnt >= self.vote_ratio * len(self.votes):
                 if self.stable_dir != d:
                     self.get_logger().info(
-                        f"矢印確定: {'LEFT' if d == ArrowSign.DIR_LEFT else 'RIGHT'} "
-                        f"({cnt}/{len(self.votes)})"
-                    )
+                        f"矢印確定: {_DIR_NAME[d]} ({cnt}/{len(self.votes)})")
                     self.stable_count = 0
                 self.stable_dir = d
                 self.stable_count += 1
                 return
-        self.stable_dir = ArrowSign.DIR_UNKNOWN
+        self.stable_dir = D_UNKNOWN
 
     # =================================================================
     def _publish_debug(self, frame, mask, cand, y0, out):
@@ -281,17 +344,14 @@ class ArrowDetector(Node):
         m = cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR)
         dbg[y0:y0 + mask.shape[0]] = cv2.addWeighted(
             dbg[y0:y0 + mask.shape[0]], 0.7, m, 0.3, 0)
-
         if cand is not None:
             x, y, bw, bh, _ = cand
             cv2.rectangle(dbg, (x, y0 + y), (x + bw, y0 + y + bh),
                           (0, 255, 255), 2)
-
-        label = {ArrowSign.DIR_LEFT: 'LEFT',
-                 ArrowSign.DIR_RIGHT: 'RIGHT'}.get(out.stable_direction, '-')
-        cv2.putText(dbg, f"arrow={label} conf={out.confidence:.2f}",
+        cv2.putText(dbg,
+                    f"arrow={_DIR_NAME.get(out.stable_direction, '?')} "
+                    f"conf={out.confidence:.2f}",
                     (8, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
-
         img = self.bridge.cv2_to_imgmsg(dbg, 'bgr8')
         img.header = out.header
         self.pub_debug.publish(img)

@@ -1,0 +1,47 @@
+sensor_fusion:
+  ros__parameters:
+    rate_hz: 15.0                 # Jetson の負荷を見て 20→15Hz (制御は 30Hz なので十分)
+    data_timeout_s: 0.5
+
+    # --- 姿勢 (RPM + IMU + 地磁気) ---
+    use_magnetometer: true
+    mag_nominal_ut: 46.0          # ★ 会場で実測して合わせる (静止時の水平磁場)
+    mag_magnitude_tol: 0.45       # 期待値からこれ以上ずれたら鉄骨等の擾乱とみなす
+    mag_max_innovation_deg: 35.0  # 残差がこれを超える更新は棄却
+    mag_declination_deg: 0.0      # 磁北とコース座標のずれ (試走で合わせる)
+    auto_hard_iron: true          # 走行中に円フィットでオフセット推定
+    gyro_process_noise: 0.004
+    bias_process_noise: 2.0e-6
+    mag_sigma_deg: 17.0           # 地磁気方位の 1σ。会場が汚いので大きめ
+    publish_tf: false             # TF は odometry_node が出す
+
+    # --- ローカル占有格子 ---
+    grid_x_min: -0.30
+    grid_x_max: 2.50
+    grid_y_min: -1.20
+    grid_y_max: 1.20
+    grid_res: 0.05
+    tof_hit_radius_m: 0.04
+    sonar_hit_radius_m: 0.10      # 超音波はビーム幅が広いので安全側に太らせる
+    lidar_hit_radius_m: 0.03
+    lidar_stride: 6               # 1081点/スキャンは過剰なので間引く (負荷対策)
+    opponent_radius_m: 0.14       # 他車を包む半径 (車幅 0.22 + 余裕)
+    use_camera_corridor: true     # 測距が届かない遠方をカメラのコリドーで埋める
+    publish_grid: true
+
+    # --- 地図スキャンマッチングによる自己位置補正 ---
+    # 壁の位置は図面で既知。LiDAR をその地図に合わせて推測航法のドリフトを
+    # 締める (外部測位ではなく、車載センサ + 事前に持っている地図)。
+    use_scan_matching: true
+    match_rate_hz: 5.0            # 毎周期やる必要はない (負荷対策)
+    match_min_fit: 0.55           # 適合度がこれ未満なら採用しない
+    match_alpha: 0.5              # 補正の適用率 (急に飛ばさない)
+    match_max_correction_m: 0.6   # 1 回で動かす上限
+
+    # --- 進入したくない路面 (仮想の壁) ---
+    # ④滑り板(低μ)と⑦でこぼこ道は「通れるが通りたくない」。地図と自己位置から
+    # 境界を占有格子に置き、プランナに能動的に避けさせる。
+    # 自己位置が怪しい (スキャンマッチ適合度 < keepout_min_fit) ときは置かない。
+    use_keepout_areas: true
+    keepout_names: ['MU_LOW', 'ROUGH']
+    keepout_min_fit: 0.5

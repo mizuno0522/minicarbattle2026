@@ -103,6 +103,38 @@ class IsLaneValid(Condition):
         return self.ctx.lane.confidence >= self.min_confidence
 
 
+class IsPlanValid(Condition):
+    """
+    ローカル経路計画を使ってよいか。
+
+    判定そのもの (鮮度・クリアランス・ヒステリシス) は BTContext が
+    1 ティックに 1 回だけ更新する。ツリーの複数の枝 (通常路/トンネル/
+    狭い道/矢印ゲート) が同じ判定を見る必要があるため、状態を
+    条件ノード側に持たせると枝ごとにずれてしまう。
+    """
+
+    def check(self):
+        return bool(self.ctx.plan_usable)
+
+
+class IsFusionHealthy(Condition):
+    """
+    フュージョンが測距を持っているか (格子が空でないか)。
+
+    センサが全滅していると格子は「全部空き」になり、経路計画は
+    どこでも通れると答えてしまう。寄与したセンサ数で歯止めをかける。
+    """
+
+    def __init__(self, name, ctx, min_sources=1):
+        super().__init__(name, ctx)
+        self.min_sources = int(min_sources)
+
+    def check(self):
+        if not self.ctx.fusion_fresh:
+            return False
+        return self.ctx.fusion.range_sources >= self.min_sources
+
+
 class HasArrowDirection(Condition):
     """矢印信号の左右が確定しているか。"""
 
@@ -173,9 +205,8 @@ class SetGateDirection(py_trees.behaviour.Behaviour):
             value = 0
 
         if value != self._last:
-            self.ctx.node.get_logger().info(
-                f"矢印ゲート: {'左' if value > 0 else '右' if value < 0 else '不明'}へ進路を寄せます"
-            )
+            where = '左' if value > 0 else '右' if value < 0 else '直進(中央)'
+            self.ctx.node.get_logger().info(f"矢印ゲート: {where}へ進路を決定")
             self._last = value
 
         self.ctx.set_gate_direction(value)

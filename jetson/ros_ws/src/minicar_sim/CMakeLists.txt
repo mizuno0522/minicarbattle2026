@@ -15,6 +15,9 @@ install(PROGRAMS
   scripts/vehicle_sim.py
   scripts/sim_viz.py
   scripts/course.py
+  scripts/make_bev_sim.py
+  scripts/bench_eval.py
+  scripts/benchmark.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

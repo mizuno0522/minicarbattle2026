@@ -47,6 +47,9 @@ class LaneFollowController(ControllerBase):
         self.declare_parameter('v_max', 2.2)
         self.declare_parameter('v_min', 0.5)
         self.declare_parameter('lateral_accel_limit', 4.0)   # [m/s^2]
+        # 見通し距離 → 速度上限の係数。free_distance_m にこれを掛ける。
+        # 大きいほど直線を攻められるが前方余裕は減る。
+        self.declare_parameter('sight_speed_gain', 2.0)
         self.declare_parameter('v_start', 0.8)
         self.declare_parameter('start_ramp_s', 0.6)
 
@@ -75,6 +78,7 @@ class LaneFollowController(ControllerBase):
         self.v_max = float(p('v_max').value)
         self.v_min = float(p('v_min').value)
         self.ay_limit = float(p('lateral_accel_limit').value)
+        self.sight_gain = float(p('sight_speed_gain').value)
         self.v_start = float(p('v_start').value)
         self.start_ramp = float(p('start_ramp_s').value)
         self.f_low_mu = float(p('speed_factor_low_mu').value)
@@ -144,8 +148,12 @@ class LaneFollowController(ControllerBase):
         he = self.lane.heading_error_rad
 
         # --- 矢印ゲート: 指示された側へ寄せる ---
+        # cte は「コリドー中心が車から見てどちら側にあるか」(+左, lane_detector も
+        # sim も y_lookahead をそのまま入れる)。左へ寄りたいときは中心がさらに
+        # 左にあるように見せかければ、Stanley がその分だけ左へ寄っていく。
+        # 符号を逆にすると指示と反対側の狭い道に入ってしまう。
         if self.gate_dir != 0:
-            cte -= self.gate_dir * self.gate_offset
+            cte += self.gate_dir * self.gate_offset
 
         # --- Stanley ---
         v = max(abs(self.speed), 0.15)
@@ -173,7 +181,7 @@ class LaneFollowController(ControllerBase):
             v_curve = self.v_max
 
         # 見通し距離でも制限する (壁が近いのに突っ込まない)
-        v_sight = max(self.v_min, 1.6 * self.lane.free_distance_m)
+        v_sight = max(self.v_min, self.sight_gain * self.lane.free_distance_m)
 
         v = min(self.v_max, v_curve, v_sight)
         v *= self._speed_factor()

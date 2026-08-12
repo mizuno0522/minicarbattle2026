@@ -10,10 +10,21 @@
 3 秒に達する前に自力で抜けきる必要がある。
 
 脱出シーケンス:
-  BACK  : 逆ハンドルを当てながら後退し、引っかかりを外す
+  PRESET: 舵を先に切り切る (アクチュエータ遅れの吸収。ここでは動かない)
+  BACK  : 壁側へ舵を切ったまま後退し、ノーズを壁から引き剥がす
   TURN  : 空いている側へ舵を切って前進
   VERIFY: 前方が開けていて実際に進んでいるか確認
-  失敗したら BACK へ戻り、逆方向で再試行する (最大 max_attempts 回)
+  失敗したら PRESET へ戻り、逆方向で再試行する (最大 max_attempts 回)
+
+後退の切り上げ条件 (時間だけに頼らない):
+  ① 前方が clear_distance_m 以上空いた
+  ② 進入時からのヨー変化が target_yaw_change_rad 以上になった
+  ③ 幾何学的な最小後退量 S_min に達した
+     S_min ≒ R_min * asin(車幅 / R_min),  R_min = ホイールベース / tan(最大舵角)
+     「壁からノーズを外すのに物理的に必要な最小距離」。これに達した瞬間に
+     前進へ移ることで、無駄な後退時間を削る。
+  ④ 後方が塞がった (LiDAR がある場合のみ判定)
+  いずれも満たさなくても back_time_s で打ち切る (安全側)。
 
 逆走に注意する:
   「マシンが逆走した時」も救済対象なので、脱出中に 180 度回ってしまうと
@@ -23,22 +34,25 @@
 
 import math
 
+from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy
 from std_msgs.msg import Bool, String
 from sensor_msgs.msg import Range
 from nav_msgs.msg import Odometry
 
-from minicar_msgs.msg import LaneInfo
+from minicar_msgs.msg import LaneInfo, ZoneState
 
 from controller_base import (ControllerBase, make_cmd, spin_controller,
                              PRIORITY_RECOVERY)
 
 
+ST_PRESET = 4
 ST_BACK = 0
 ST_TURN = 1
 ST_VERIFY = 2
 ST_DONE = 3
 
-ST_NAMES = {ST_BACK: 'BACK', ST_TURN: 'TURN', ST_VERIFY: 'VERIFY', ST_DONE: 'DONE'}
+ST_NAMES = {ST_PRESET: 'PRESET', ST_BACK: 'BACK', ST_TURN: 'TURN',
+            ST_VERIFY: 'VERIFY', ST_DONE: 'DONE'}
 
 
 def wrap_pi(a):
@@ -62,6 +76,17 @@ class RecoveryController(ControllerBase):
         self.declare_parameter('progress_speed_mps', 0.15)
         self.declare_parameter('max_heading_deviation_rad', 1.4)   # 約80度
         self.declare_parameter('total_timeout_s', 6.0)
+        # トンネル等でカメラ(lane)が使えない場面の脱出成功判定に使う、
+        # 「どちらの壁にも張り付いていない」とみなす左右 ToF の最小クリアランス。
+        self.declare_parameter('tunnel_side_clear_m', 0.10)
+        # --- 後退の切り上げ (幾何 + ヨー変化) ---
+        self.declare_parameter('steer_preset_s', 0.15)      # 舵を切り切る待ち
+        self.declare_parameter('target_yaw_change_rad', 0.61)   # 約35度
+        self.declare_parameter('wheelbase_m', 0.257)
+        self.declare_parameter('max_steer_rad', 0.42)
+        self.declare_parameter('vehicle_width_m', 0.22)
+        self.declare_parameter('rear_clear_m', 0.12)        # 後方の最低余裕
+        self.declare_parameter('use_scan_rear', True)       # LiDAR で後方を見る
 
         p = self.get_parameter
         self.back_time = float(p('back_time_s').value)
@@ -75,6 +100,20 @@ class RecoveryController(ControllerBase):
         self.progress_speed = float(p('progress_speed_mps').value)
         self.max_dev = float(p('max_heading_deviation_rad').value)
         self.total_timeout = float(p('total_timeout_s').value)
+        self.side_clear = float(p('tunnel_side_clear_m').value)
+        self.preset_time = float(p('steer_preset_s').value)
+        self.target_dyaw = float(p('target_yaw_change_rad').value)
+        wb = float(p('wheelbase_m').value)
+        steer_max = float(p('max_steer_rad').value)
+        width = float(p('vehicle_width_m').value)
+        r_min = wb / max(1e-3, math.tan(steer_max))
+        self.s_min = r_min * math.asin(min(1.0, width / r_min))
+        self.rear_clear = float(p('rear_clear_m').value)
+        self.use_scan_rear = bool(p('use_scan_rear').value)
+        self.rear_dist = float('inf')
+        self.back_yaw0 = 0.0
+        self.back_dist = 0.0
+        self._last_back_t = None
 
         # --- 入力 ---
         self.front = float('inf')
@@ -83,6 +122,7 @@ class RecoveryController(ControllerBase):
         self.speed = 0.0
         self.yaw = 0.0
         self.lane = None
+        self.zone = None
 
         # --- 状態 ---
         self.state = ST_BACK
@@ -92,11 +132,20 @@ class RecoveryController(ControllerBase):
         self.entry_yaw = 0.0
         self.entry_time = None
 
-        self.create_subscription(Range, '/sensors/sonar_front', self.cb_front, 10)
-        self.create_subscription(Range, '/sensors/tof_left', self.cb_left, 10)
-        self.create_subscription(Range, '/sensors/tof_right', self.cb_right, 10)
+        # センサ (ToF / 超音波) は実機ドライバに合わせ BEST_EFFORT で購読する
+        sensor_qos = QoSProfile(reliability=QoSReliabilityPolicy.BEST_EFFORT,
+                                history=QoSHistoryPolicy.KEEP_LAST, depth=1)
+        self.create_subscription(Range, '/sensors/sonar_front', self.cb_front, sensor_qos)
+        self.create_subscription(Range, '/sensors/tof_left', self.cb_left, sensor_qos)
+        self.create_subscription(Range, '/sensors/tof_right', self.cb_right, sensor_qos)
         self.create_subscription(Odometry, '/odom', self.cb_odom, 10)
         self.create_subscription(LaneInfo, '/lane_info', self.cb_lane, 10)
+        self.create_subscription(ZoneState, '/zone_state', self.cb_zone, 10)
+        if bool(p('use_scan_rear').value):
+            from sensor_msgs.msg import LaserScan
+            sensor_qos = QoSProfile(reliability=QoSReliabilityPolicy.BEST_EFFORT,
+                                    history=QoSHistoryPolicy.KEEP_LAST, depth=1)
+            self.create_subscription(LaserScan, '/scan', self.cb_scan, sensor_qos)
 
         self.pub_done = self.create_publisher(Bool, '/behavior/recovery_done', 10)
         self.pub_state = self.create_publisher(String, '/behavior/recovery_state', 10)
@@ -120,9 +169,22 @@ class RecoveryController(ControllerBase):
     def cb_lane(self, msg: LaneInfo):
         self.lane = msg
 
+    def cb_scan(self, msg):
+        """後方セクタ (|角度| > 120度) の最短距離。後退の安全確認に使う。"""
+        import numpy as np
+        r = np.asarray(msg.ranges, dtype=float)
+        if r.size == 0:
+            return
+        ang = msg.angle_min + np.arange(r.size) * msg.angle_increment
+        m = (np.abs(ang) > 2.09) & np.isfinite(r) & (r > msg.range_min)
+        self.rear_dist = float(np.min(r[m])) if np.any(m) else float('inf')
+
+    def cb_zone(self, msg: ZoneState):
+        self.zone = msg
+
     # -----------------------------------------------------------------
     def on_activate(self):
-        self.state = ST_BACK
+        self.state = ST_PRESET
         self.state_start = self.get_clock().now()
         self.entry_time = self.state_start
         self.entry_yaw = self.yaw
@@ -158,6 +220,22 @@ class RecoveryController(ControllerBase):
             return -1 if dev > 0 else 1
         return base
 
+    def _in_tunnel(self):
+        return self.zone is not None and self.zone.zone == ZoneState.ZONE_TUNNEL
+
+    def _lane_usable(self):
+        """コリドー(カメラ)復帰を脱出判定に使える状況か。
+        トンネル内は lane.valid=False が常態なので使わない。"""
+        return self.lane is not None and not self._in_tunnel()
+
+    def _sides_clear(self):
+        """左右 ToF が両側とも一定以上=どちらの壁にも張り付いていない状態。
+        カメラが使えないトンネル内の脱出成功判定に使う。"""
+        l, r = self.tof_l, self.tof_r
+        if not (math.isfinite(l) and math.isfinite(r)):
+            return False
+        return min(l, r) > self.side_clear
+
     def _elapsed(self):
         if self.state_start is None:
             return 0.0
@@ -188,11 +266,47 @@ class RecoveryController(ControllerBase):
                 self._publish_done(True)
                 return make_cmd(speed_mps=self.progress_speed, steer_norm=0.0)
 
-        # --- BACK: 逆ハンを当てながら後退 ---
+        # --- PRESET: 動かずに舵だけ切り切る ---
+        # 舵が真っ直ぐのまま後退を始めると、直進バックのぶんだけ時間と
+        # 距離を無駄にし、壁への再接触リスクも上がる。
+        if self.state == ST_PRESET:
+            if t > self.preset_time:
+                self.back_yaw0 = self.yaw
+                self.back_dist = 0.0
+                self._last_back_t = None
+                self._goto(ST_BACK)
+            return make_cmd(speed_mps=0.0,
+                            steer_norm=-self.escape_dir * self.steer_amp,
+                            brake=True)
+
+        # --- BACK: 壁側へ舵を当てたまま後退 ---
         if self.state == ST_BACK:
-            if t > self.back_time:
+            now = self.get_clock().now().nanoseconds * 1e-9
+            if self._last_back_t is not None:
+                self.back_dist += abs(self.speed) * (now - self._last_back_t)
+            self._last_back_t = now
+
+            dyaw = abs(wrap_pi(self.yaw - self.back_yaw0))
+            front_ok = (not math.isfinite(self.front)
+                        or self.front > self.clear_dist * 2.0)
+            rear_blocked = (self.use_scan_rear
+                            and math.isfinite(self.rear_dist)
+                            and self.rear_dist < self.rear_clear)
+            enough = self.back_dist >= self.s_min
+
+            # 前も後ろも塞がっているときは、後退を打ち切っても前進できない。
+            # その場合は最低限の後退時間だけは粘る (挟まれからの脱出)。
+            front_tight = (math.isfinite(self.front)
+                           and self.front < self.clear_dist)
+            if rear_blocked and front_tight and t < self.back_time * 0.6:
+                rear_blocked = False
+            if (t > self.back_time or rear_blocked
+                    or (enough and (front_ok or dyaw >= self.target_dyaw))):
+                if rear_blocked:
+                    self.get_logger().warn(
+                        f"後方が塞がっている ({self.rear_dist:.2f}m)。前進へ切り替え")
                 self._goto(ST_TURN)
-            # 後退時は舵を逃げたい方向と逆に切ると、前進時に狙いの向きになる
+            # 「ぶつかった壁の方向へ舵を切りながら下がる」= 逃げたい側の逆
             return make_cmd(speed_mps=self.back_speed,
                             steer_norm=-self.escape_dir * self.steer_amp)
 
@@ -207,11 +321,18 @@ class RecoveryController(ControllerBase):
         if self.state == ST_VERIFY:
             front_clear = (not math.isfinite(self.front)
                            or self.front > self.clear_dist)
-            moving = self.speed > self.progress_speed
-            lane_ok = self.lane is not None and self.lane.valid
+            moving = self.speed > 0.6 * self.progress_speed
+            # 通常はコリドー(カメラ)復帰で「抜けた」と判定するが、トンネル内は
+            # lane.valid=False が前提なので左右 ToF のサイドクリアランスで代替する。
+            # これを入れないと物理的に壁を離れても永久に成功判定できず、
+            # リトライを空振りして total_timeout(=救済ライン超過) に達する。
+            if self._lane_usable():
+                recovered = self.lane.valid
+            else:
+                recovered = self._sides_clear()
 
             if t > self.verify_time:
-                if front_clear and moving and lane_ok:
+                if front_clear and moving and recovered:
                     self.get_logger().info("脱出成功")
                     self._goto(ST_DONE)
                     self._publish_done(True)
@@ -224,12 +345,12 @@ class RecoveryController(ControllerBase):
                         self._publish_done(True)
                         self._goto(ST_DONE)
                     else:
-                        # 逆方向で再試行
+                        # 逆方向で再試行 (舵の先出しからやり直す)
                         self.escape_dir *= -1
                         self.get_logger().warn(
                             f"脱出リトライ {self.attempt}/{self.max_attempts} "
                             f"(方向={'左' if self.escape_dir > 0 else '右'})")
-                        self._goto(ST_BACK)
+                        self._goto(ST_PRESET)
 
             return make_cmd(speed_mps=self.progress_speed,
                             steer_norm=self.escape_dir * 0.2)

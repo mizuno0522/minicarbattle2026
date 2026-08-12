@@ -1,0 +1,39 @@
+# tools — シミュレータでの検証・計測用スクリプト
+
+ROS2 パッケージ本体ではなく、開発時に使う道具。すべて `~/ros_ws` に
+ビルド済みの環境から実行する前提 (パスは絶対指定)。
+
+## 走らせる
+
+| スクリプト | 用途 |
+|---|---|
+| `run_sim.sh` | 標準構成でシムを起動 (RViz2 つき) |
+| `run_sim_fusion.sh` | センサフュージョン + 経路計画つきで起動 |
+| `run_sim_lane.sh` | 合成カメラの lane_detector を走行に使う構成 |
+| `show_sim.sh` | 起動中のシムの状況を端末に出す |
+| `tune/hud.py` | 走行状況 (区間/速度/路面μ/横滑り等) を RViz2 に文字で出す |
+
+## 測る
+
+| スクリプト | 用途 |
+|---|---|
+| `camera_cost.py` / `.sh` | 区間別・行動別の速度、ノードごとの CPU、トピックの実レートを計測 |
+| `ablation.sh` | 摩擦モデル・車輪スリップを個別に無効化して寄与を切り分ける |
+| `tracer.py` | 1 周の走行を記録して区間ごとに追う |
+| `fusion_check.py` | 融合オドメトリとヨー推定の誤差を真値と比較 |
+| `lane_cmp.py` / `lane_sim_test.py` | lane_detector の出力を真値 LaneInfo と比較 |
+| `test_arrow.py` | ⑥矢印信号の検出を距離・向きを変えて確認 |
+| `render_test.py` / `render_walls_test.py` | 合成カメラの描画をオフラインで確認 |
+
+成績そのものの採点は `src/minicar_sim/scripts/bench_eval.py` と
+`benchmark.py` (シナリオ一括) を使う。`bench_baseline.json` はその基準値。
+
+## パラメータ探索
+
+`tune/` は Taguchi L12 による因子のふるい分け (`screen_l12.py`) と
+(1+1)-ES による絞り込み (`refine.py`)。`tuner.py` が全体の進行役で、
+`eval_run.py` が 1 試行の評価、`one_trial.sh` がその起動を担う。
+結果は `best_params.json` / `best_refined.json`。
+
+注意: これらは**シミュレータ上での値**で、実機の路面μやタイヤは違う。
+試走会で `sim.yaml` の `mu_carpet` 等を実測に合わせてから使い直すこと。

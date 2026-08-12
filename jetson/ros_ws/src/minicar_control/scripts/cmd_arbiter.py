@@ -20,6 +20,7 @@ import time
 
 import rclpy
 from rclpy.node import Node
+from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy
 
 from std_msgs.msg import Bool, Float32, String
 from sensor_msgs.msg import Range
@@ -61,6 +62,11 @@ class CmdArbiter(Node):
         self.declare_parameter('front_stop_distance_m', 0.18)
         self.declare_parameter('front_slow_distance_m', 0.60)
         self.declare_parameter('front_min_speed_mps', 0.25)
+        # 前方距離の制限を免除するコントローラ。
+        # 脱出中(recovery)は「壁に触れた状態から出る」のが仕事なので、
+        # 前方が近いことを理由に速度 0 に絞ると永久に出られなくなる
+        # (実測: 前が壁・後ろも塞がりで recovery が空回りし続けた)。
+        self.declare_parameter('front_limit_exempt_sources', ['recovery'])
 
         # 前方が「他車」と分かっている場合、壁のように完全停止させず
         # 追走できる下限速度を残す。止まると救済扱いになるうえ、
@@ -91,6 +97,7 @@ class CmdArbiter(Node):
         self.front_stop = float(p('front_stop_distance_m').value)
         self.front_slow = float(p('front_slow_distance_m').value)
         self.front_min_speed = float(p('front_min_speed_mps').value)
+        self.front_exempt = set(p('front_limit_exempt_sources').value or [])
         self.opp_follow_min = float(p('opponent_follow_min_speed_mps').value)
         self.opp_timeout = float(p('opponent_info_timeout_s').value)
         self.max_speed = float(p('max_speed_mps').value)
@@ -115,7 +122,10 @@ class CmdArbiter(Node):
         self.create_subscription(Bool, '/run', self.cb_run, 10)
         self.create_subscription(VehicleStatus, '/vehicle_status', self.cb_status, 10)
         self.create_subscription(SurfaceState, '/surface_state', self.cb_surface, 10)
-        self.create_subscription(Range, '/sensors/sonar_front', self.cb_sonar, 10)
+        # 超音波は実機ドライバに合わせ BEST_EFFORT で購読する
+        sensor_qos = QoSProfile(reliability=QoSReliabilityPolicy.BEST_EFFORT,
+                                history=QoSHistoryPolicy.KEEP_LAST, depth=1)
+        self.create_subscription(Range, '/sensors/sonar_front', self.cb_sonar, sensor_qos)
         self.create_subscription(OpponentInfo, '/opponent_info', self.cb_opponent, 10)
 
         # --- Publisher ---
@@ -211,7 +221,7 @@ class CmdArbiter(Node):
             self.speed_i = 0.0
         else:
             speed_target = max(-self.max_speed, min(self.max_speed, cmd.speed_mps))
-            speed_target = self._apply_front_limit(speed_target)
+            speed_target = self._apply_front_limit(speed_target, cmd.source)
             target_thr = self._speed_to_throttle(speed_target, dt)
 
         if cmd.brake:
@@ -268,9 +278,11 @@ class CmdArbiter(Node):
             thr = -self.min_thr
         return thr
 
-    def _apply_front_limit(self, speed_target):
+    def _apply_front_limit(self, speed_target, source=''):
         """前方障害物までの距離で速度上限をかける。後退時は適用しない。"""
         if not self.front_limit_on or speed_target <= 0.0:
+            return speed_target
+        if source in self.front_exempt:
             return speed_target
         d = self.front_dist
         if not (d == d) or d == float('inf'):   # NaN / inf

@@ -10,16 +10,29 @@
   - IMU (ヨーレート / ピッチ / 振動 / 横加速度)
   - カメラ由来の LaneInfo と ArrowSign と /camera/brightness
 
+  - 合成カメラ画像 (use_camera:=true)。床・ウォール・矢印LEDボード・他車を
+    描いて /camera/image_raw に流し、本物の arrow_detector / lane_detector を
+    sim 内で回せるようにする。既定 (use_camera:=false) では画像を作らず、
+    LaneInfo / ArrowSign をコース真値から直接生成する。
+
 模擬しないもの:
-  - 実際の画像。lane_detector を通さず LaneInfo を直接生成する。
-    画像処理そのものの検証は録画データに対して lane_detector を
-    単体で回すこと (docs/testing.md 参照)。
+  - 実機カメラの魚眼歪み・露出制御。合成側は広角ピンホールなので、
+    BEV は専用の bev_sim.yaml (scripts/make_bev_sim.py が生成) を使う。
+    実写に対する画像処理の検証は録画データで行うこと (docs/testing.md 参照)。
 
 起動時は minicar_hw / minicar_localization / minicar_perception を止めて、
 本ノードがそれらのトピックを肩代わりする。
 """
 
 import math
+import os
+
+# BLAS/OpenMP のスレッド並列は、ここで扱うような小さな行列には割に合わない。
+# スピン待ちで CPU を食い潰し、100Hz の物理ステップを遅らせるだけなので、
+# numpy を import する前に 1 スレッドへ落とす。
+for _v in ('OPENBLAS_NUM_THREADS', 'OMP_NUM_THREADS', 'MKL_NUM_THREADS',
+           'NUMEXPR_NUM_THREADS'):
+    os.environ.setdefault(_v, '1')
 
 import numpy as np
 
@@ -28,7 +41,7 @@ from rclpy.node import Node
 from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy
 
 from std_msgs.msg import Float32, Float64, Bool
-from sensor_msgs.msg import Range
+from sensor_msgs.msg import Range, LaserScan, Image, MagneticField
 from nav_msgs.msg import Odometry
 from geometry_msgs.msg import Quaternion, Point, TransformStamped
 from tf2_ros import TransformBroadcaster
@@ -36,7 +49,16 @@ from tf2_ros import TransformBroadcaster
 from minicar_msgs.msg import (DriveCommand, VehicleStatus, LaneInfo,
                               ArrowSign, OpponentInfo)
 
-from course import default_course, raycast
+from course import (default_course, raycast, raycast_multi,
+                    GIMMICK_AREAS, PARKING_SLOTS, surface_at, ARROW_SIGN)
+
+
+# 矢印信号の向き。CENTER(直進=イエロー) は ArrowSign に DIR_CENTER が
+# 入るまで arrow_detector と同じ内部コード 3 を使う。
+_ARROW_DIR_CODES = {'left': ArrowSign.DIR_LEFT,
+                    'right': ArrowSign.DIR_RIGHT,
+                    'center': 3}
+_ARROW_DIR_NAMES = {v: k.upper() for k, v in _ARROW_DIR_CODES.items()}
 
 
 class VehicleSim(Node):
@@ -45,14 +67,48 @@ class VehicleSim(Node):
         super().__init__('vehicle_sim')
 
         self.declare_parameter('rate_hz', 100.0)
+        # 実時間積分。true なら 1 ステップの dt を実測時間から取る。
+        # 固定 dt だと、CPU が混んだときにシム時間だけが遅れ、
+        # 「センサ更新 1 回あたりに車が進む距離」が実機より短くなる。
+        # そのぶん制御が有利になり、ノードを足すたびに走りが変わってしまう。
+        self.declare_parameter('realtime', True)
+        self.declare_parameter('max_step_dt_s', 0.03)
         self.declare_parameter('wheelbase_m', 0.257)      # TT-02
         self.declare_parameter('max_steer_rad', 0.42)
         self.declare_parameter('max_speed_mps', 3.0)
         self.declare_parameter('accel_time_constant', 0.35)
         self.declare_parameter('sensor_noise_m', 0.004)
         self.declare_parameter('publish_ground_truth', True)
-        # 低μ区間で注入するスリップ率
-        self.declare_parameter('low_mu_slip', 0.30)
+        # 配信レートは物理の刻みと分けて持つ。rclpy はコールバック 1 回に
+        # 約 1ms かかるので、100Hz の /odom を 9 ノードが購読すると
+        # 受信側だけで 1 コアの 77% を使ってしまう (実測)。制御は 20〜50Hz
+        # なので、物理は 100Hz のまま配信だけ落とす。
+        self.declare_parameter('odom_rate_hz', 50.0)     # /odom, TF, IMU
+        self.declare_parameter('slow_rate_hz', 20.0)     # /distance, /sim/*
+
+        # --- 路面ごとの摩擦係数 (4輪それぞれの位置で引く) ---
+        # ここが走りを決める。④は外が人工芝(高μ)・内が滑り板(低μ)で、
+        # 境界を跨ぐと左右で μ が変わりヨーモーメントが立つ。
+        self.declare_parameter('mu_carpet', 0.85)      # パンチカーペット
+        self.declare_parameter('mu_turf', 1.05)        # ④人工芝 (高μ)
+        self.declare_parameter('mu_slip_plate', 0.25)  # ④滑り板 (低μ)
+        self.declare_parameter('mu_rough', 0.55)       # ⑦でこぼこ (接地が断続)
+        self.declare_parameter('mu_slope', 0.70)       # ②坂道の白ボード
+        # 駆動輪の荷重配分と転がり抵抗をまとめた係数 (前後加速に使える割合)
+        self.declare_parameter('traction_share', 0.85)
+        self.declare_parameter('slide_damp_ratio', 0.35)   # 横滑りを止める力 / μg
+        self.declare_parameter('slide_share', 0.35)        # 横力不足のうち横滑りに回る割合
+        self.declare_parameter('rough_drag_per_s', 0.9)    # ⑦の速度比例抵抗
+        self.declare_parameter('rough_yaw_noise', 0.12)    # ⑦のヨー外乱 (rad/s)
+        self.declare_parameter('slope_grade', 0.08)        # ②の勾配 (dz/dx)
+        self.declare_parameter('vehicle_half_width_m', 0.11)
+        # 車輪スリップ率。ゴムタイヤは限界でも 10〜15% 程度しか滑らず、
+        # 限界を超えたところで急に空転する。elastic が限界時のスリップ率、
+        # runaway が限界超過ぶんの空転係数。
+        # (cmd_arbiter のトラクションコントロールが tc_slip_target=0.12 を
+        #  見ているので、ここが過大だと TC が常時介入してしまう)
+        self.declare_parameter('slip_elastic', 0.12)
+        self.declare_parameter('slip_runaway', 0.60)
         self.declare_parameter('inject_stuck_at_s', -1.0)  # 秒。負なら無効
         self.declare_parameter('stuck_duration_s', 3.0)
 
@@ -67,15 +123,108 @@ class VehicleSim(Node):
         self.declare_parameter('publish_opponent_info', True)
         # 走行ルート: true=②坂道ショートカット経由(③ライトかく乱を通らない)
         self.declare_parameter('use_shortcut', True)
+        # 予選ラウンドは⑤狭い道の中央仕切りが無い (矢印は進行方向のみ)
+        self.declare_parameter('narrow_divider', True)
+
+        # --- LiDAR (北陽 UST-20LX 相当) ---
+        # 無制限クラス向け。use_lidar=True で /scan を配信し、そのスキャンから
+        # 角度セクタ最小で仮想 ToF を切り出して既存の ToF トピックに流す
+        # (制御側 wall_follow はそのまま流用できる)。
+        self.declare_parameter('use_lidar', False)
+        self.declare_parameter('lidar_fov_deg', 270.0)     # UST-20LX
+        self.declare_parameter('lidar_res_deg', 0.25)      # 角度分解能
+        self.declare_parameter('lidar_rate_hz', 40.0)      # 40Hz(25ms/scan)
+        self.declare_parameter('lidar_max_range_m', 20.0)
+        self.declare_parameter('lidar_min_range_m', 0.06)
+        self.declare_parameter('lidar_sector_deg', 30.0)   # 仮想ToF切り出し窓(全幅)
+
+        # --- 合成カメラ (非魚眼・ピンホール) ---
+        # use_camera=True で /camera/image_raw を配信し、本物の
+        # arrow_detector / lane_detector 等をsim内で検証できるようにする。
+        # まずは床＋矢印LEDボード＋他車を描画する (壁/レーンは順次追加)。
+        self.declare_parameter('use_camera', False)
+        self.declare_parameter('cam_width', 320)
+        self.declare_parameter('cam_height', 240)
+        self.declare_parameter('cam_fov_deg', 120.0)   # 既定は sim.yaml と同値
+        self.declare_parameter('cam_mount_height_m', 0.12)
+        self.declare_parameter('cam_pitch_deg', 12.0)      # 下向き
+        self.declare_parameter('cam_rate_hz', 20.0)
+        # 真値 LaneInfo の配信。本物の lane_detector に明け渡すときは false。
+        self.declare_parameter('publish_lane', True)
+        # ウォール (SPF 1x4 = 19x89mm を立てた白板 + 下部の赤ストライプ) と
+        # カーペットの描画。lane_detector は「床色の適応学習 + 赤/白ウォール
+        # 検出」でコリドーを切り出すので、この 2 つが無いと sim で検証できない。
+        self.declare_parameter('cam_draw_walls', True)
+        self.declare_parameter('wall_height_m', 0.089)
+        self.declare_parameter('wall_tile_m', 0.45)        # 板 1 枚の長さ
+        # 実物は白ボードの下側に赤ストライプが入る (2025 車載画像で確認)
+        self.declare_parameter('wall_stripe_ratio', 0.38)
+        self.declare_parameter('cam_render_range_m', 6.0)  # これより遠い壁は描かない
+        # カーペットの斑点。BEV 位相相関の対地速度推定に模様が要る。
+        self.declare_parameter('cam_floor_speckle', True)
+        self.declare_parameter('floor_speckle_pitch_m', 0.06)
+
+        # --- IMU / 地磁気 ---
+        # ジャイロのバイアスとノイズ。積分ヨーは必ずドリフトするので、
+        # pose_fusion (地磁気でバイアス推定) の効果を検証できる。
+        self.declare_parameter('gyro_bias_dps', 0.7)
+        self.declare_parameter('gyro_noise_dps', 0.4)
+        # 地磁気 (AK8963 相当)。会場は鉄骨/SUS支柱で乱れるため、
+        # 一様磁場 + ハードアイアン + 局所擾乱ゾーンで模擬する。
+        self.declare_parameter('mag_field_ut', 46.0)       # 水平成分の強さ [uT]
+        self.declare_parameter('mag_declination_deg', 0.0)  # 磁北とodom X軸のずれ
+        self.declare_parameter('mag_noise_ut', 0.6)
+        self.declare_parameter('mag_hard_iron_ut', [1.5, -2.0])
+        # 擾乱ゾーン: (x, y, 半径, 付加磁場uT)。既定はトンネル(鉄骨)の八角コーナー
+        self.declare_parameter('mag_disturb_zone', [9.6, 2.0, 1.2, 28.0])
+        self.declare_parameter('publish_mag', True)
+
+        # 矢印信号の向き。'random' は決勝どおり左右がランダムに決まる。
+        # 'left'/'right'/'center' を指定すると固定でき、検証で両側を試せる。
+        self.declare_parameter('arrow_dir', 'random')
+        # random のとき、周回ごとに引き直すか (本番は毎周指示が変わる想定)
+        self.declare_parameter('arrow_random_each_lap', True)
 
         p = self.get_parameter
         self.dt = 1.0 / float(p('rate_hz').value)
+        self.realtime = bool(p('realtime').value)
+        self.max_step_dt = float(p('max_step_dt_s').value)
+        self._last_step_t = None
+        self._lag_warned = 0.0
         self.L = float(p('wheelbase_m').value)
         self.max_steer = float(p('max_steer_rad').value)
         self.max_speed = float(p('max_speed_mps').value)
         self.tau = float(p('accel_time_constant').value)
         self.noise = float(p('sensor_noise_m').value)
-        self.low_mu_slip = float(p('low_mu_slip').value)
+        self.odom_period = 1.0 / max(1e-3, float(p('odom_rate_hz').value))
+        self.slow_period = 1.0 / max(1e-3, float(p('slow_rate_hz').value))
+        self._t_odom_pub = 0.0
+        self._t_slow_pub = 0.0
+        self.mu_table = {
+            None: float(p('mu_carpet').value),
+            'TUNNEL': float(p('mu_carpet').value),
+            'LIGHT': float(p('mu_carpet').value),
+            'MU_HIGH': float(p('mu_turf').value),
+            'MU_LOW': float(p('mu_slip_plate').value),
+            'ROUGH': float(p('mu_rough').value),
+            'SLOPE': float(p('mu_slope').value),
+        }
+        self.traction_share = float(p('traction_share').value)
+        self.slide_damp = float(p('slide_damp_ratio').value)
+        self.slide_share = float(p('slide_share').value)
+        self.rough_drag = float(p('rough_drag_per_s').value)
+        self.rough_yaw_noise = float(p('rough_yaw_noise').value)
+        self.slope_grade = float(p('slope_grade').value)
+        self.half_w = float(p('vehicle_half_width_m').value)
+        self.slip_elastic = float(p('slip_elastic').value)
+        self.slip_runaway = float(p('slip_runaway').value)
+        self.vy = 0.0            # 車体横方向の滑り速度 (左が正)
+        self._slip_ratio = 0.0
+        self._rough_w = 0.0      # ⑦のヨー外乱 (有色雑音)
+        self._yaw_split = 0.0    # 左右μ差による持続的なヨー
+        self._pitch = 0.0
+        self._a_lat = 0.0
+        self._rough_frac = 0.0
         self.stuck_at = float(p('inject_stuck_at_s').value)
         self.stuck_dur = float(p('stuck_duration_s').value)
 
@@ -86,9 +235,55 @@ class VehicleSim(Node):
         self.pub_opp_info = bool(p('publish_opponent_info').value)
         self.opp_s = None      # 他車のコース弧長 (spawn 後に初期化)
 
+        self.use_lidar = bool(p('use_lidar').value)
+        self.lidar_fov = math.radians(float(p('lidar_fov_deg').value))
+        self.lidar_res = math.radians(float(p('lidar_res_deg').value))
+        self.lidar_rate = float(p('lidar_rate_hz').value)
+        self.lidar_max = float(p('lidar_max_range_m').value)
+        self.lidar_min = float(p('lidar_min_range_m').value)
+        self.lidar_sector = math.radians(float(p('lidar_sector_deg').value))
+        # 車体前方を中心とした 270° のビーム角 (車体座標)
+        n_beams = int(round(self.lidar_fov / self.lidar_res)) + 1
+        self.lidar_angles = np.linspace(-self.lidar_fov / 2.0,
+                                        self.lidar_fov / 2.0, n_beams)
+
+        self.use_camera = bool(p('use_camera').value)
+        self.cam_w = int(p('cam_width').value)
+        self.cam_h = int(p('cam_height').value)
+        self.cam_pitch = math.radians(float(p('cam_pitch_deg').value))
+        self.cam_hm = float(p('cam_mount_height_m').value)
+        self.cam_rate = float(p('cam_rate_hz').value)
+        fov = math.radians(float(p('cam_fov_deg').value))
+        self.cam_f = (self.cam_w / 2.0) / math.tan(fov / 2.0)
+        self.cam_cx = self.cam_w / 2.0
+        self.cam_cy = self.cam_h / 2.0
+        self.gyro_bias = math.radians(float(p('gyro_bias_dps').value))
+        self.gyro_noise = math.radians(float(p('gyro_noise_dps').value))
+        self.mag_field = float(p('mag_field_ut').value)
+        self.mag_decl = math.radians(float(p('mag_declination_deg').value))
+        self.mag_noise = float(p('mag_noise_ut').value)
+        self.mag_hard_iron = [float(v) for v in p('mag_hard_iron_ut').value]
+        self.mag_zone = [float(v) for v in p('mag_disturb_zone').value]
+        self.pub_mag_on = bool(p('publish_mag').value)
+
+        self.publish_lane = bool(p('publish_lane').value)
+        self.draw_walls = bool(p('cam_draw_walls').value)
+        self.wall_h = float(p('wall_height_m').value)
+        self.wall_tile = float(p('wall_tile_m').value)
+        self.stripe_ratio = float(p('wall_stripe_ratio').value)
+        self.render_range = float(p('cam_render_range_m').value)
+        self.floor_speckle = bool(p('cam_floor_speckle').value)
+        self.speckle_pitch = float(p('floor_speckle_pitch_m').value)
+
         self.course = default_course(
-            use_shortcut=bool(self.get_parameter('use_shortcut').value))
+            use_shortcut=bool(self.get_parameter('use_shortcut').value),
+            narrow_divider=bool(self.get_parameter('narrow_divider').value))
         self.segs = self.course.wall_segments()
+        if self.use_camera:
+            self._build_wall_tiles()
+
+        # 矢印ゲートの世界座標 (⑥ 標識)。コースの ARROW_GATE 特徴位置を使う。
+        self.arrow_gate_xyz = self._arrow_gate_position()
 
         # --- 車両状態 ---
         self.x, self.y = self.course.center[0]
@@ -111,17 +306,31 @@ class VehicleSim(Node):
         # --- Publisher (実ノードの代替) ---
         self.pub_tof_l = self.create_publisher(Range, '/sensors/tof_left', sensor_qos)
         self.pub_tof_r = self.create_publisher(Range, '/sensors/tof_right', sensor_qos)
+        # 前方45度の斜めToF (カーブ先読み用の追加2個 → 計4個構成)
+        self.pub_tof_fl = self.create_publisher(Range, '/sensors/tof_fl', sensor_qos)
+        self.pub_tof_fr = self.create_publisher(Range, '/sensors/tof_fr', sensor_qos)
         self.pub_sonar = self.create_publisher(Range, '/sensors/sonar_front', sensor_qos)
+        self.pub_scan = self.create_publisher(LaserScan, '/scan', sensor_qos)
+        self.pub_cam = self.create_publisher(Image, '/camera/image_raw', sensor_qos)
         self.pub_wheel = self.create_publisher(Float32, '/sensors/wheel_distance', 10)
         self.pub_status = self.create_publisher(VehicleStatus, '/vehicle_status', 10)
 
         self.pub_odom = self.create_publisher(Odometry, '/odom', 20)
         self.pub_dist = self.create_publisher(Float64, '/distance', 10)
+        # シミュレーション時間 (壁時計ではなくこれで採点する。CPU が混むと
+        # シム時間は実時間より遅れるので、壁時計だと負荷の重い構成が
+        # 不当に遅く見える。実際にカメラ有りで 1.56 倍に伸びていた)
+        self.pub_simtime = self.create_publisher(Float32, '/sim/time', 10)
+        # 路面の摩擦モデルの真値 (HUD で見るための可視化用。実機には無い)
+        self.pub_mu = self.create_publisher(Float32, '/sim/mu', 10)
+        self.pub_sideslip = self.create_publisher(Float32, '/sim/sideslip', 10)
+        self.pub_wslip = self.create_publisher(Float32, '/sim/wheel_slip', 10)
         self.pub_yaw = self.create_publisher(Float32, '/imu/yaw', 20)
         self.pub_yaw_rate = self.create_publisher(Float32, '/imu/yaw_rate', 20)
         self.pub_pitch = self.create_publisher(Float32, '/imu/pitch', 20)
         self.pub_vib = self.create_publisher(Float32, '/imu/vibration_rms', 10)
         self.pub_lat = self.create_publisher(Float32, '/imu/lateral_accel', 20)
+        self.pub_mag = self.create_publisher(MagneticField, '/imu/mag', 10)
 
         self.pub_lane = self.create_publisher(LaneInfo, '/lane_info', 10)
         self.pub_arrow = self.create_publisher(ArrowSign, '/arrow_sign', 10)
@@ -137,13 +346,46 @@ class VehicleSim(Node):
         self.create_timer(self.dt, self.step)
         self.create_timer(0.05, self.publish_sensors)
         self.create_timer(0.05, self.publish_perception)
+        if self.use_lidar:
+            self.create_timer(1.0 / self.lidar_rate, self.publish_lidar)
+        if self.use_camera:
+            from cv_bridge import CvBridge
+            import cv2 as _cv2
+            self.cv2 = _cv2
+            # OpenCV のスレッド並列は、他ノードと CPU を奪い合って
+            # 物理ステップ (100Hz) を遅らせるだけなので切る。
+            _cv2.setNumThreads(1)
+            self.cam_bridge = CvBridge()
+            # 毎フレームの正規乱数生成は重い (5ms) ので、あらかじめ数枚分を
+            # int16 で作っておいて順に足す。見た目のランダムさは十分。
+            if self.noise > 0:
+                self._noise_bank = [
+                    self.rng.normal(0, 3.0, (self.cam_h, self.cam_w, 1))
+                    .repeat(3, axis=2).astype(np.int16)
+                    for _ in range(8)]
+                self._noise_i = 0
+            self.create_timer(1.0 / self.cam_rate, self.publish_camera)
 
-        # 矢印はスタートごとにランダムで左右が決まる (決勝仕様)
-        self.arrow_dir = int(self.rng.integers(1, 3))
+        # 矢印はスタートごとにランダムで左右が決まる (決勝仕様)。
+        # arrow_dir:=left|right|center を渡せば固定でき、検証で両側を試せる。
+        self.arrow_each_lap = bool(p('arrow_random_each_lap').value)
+        want = str(p('arrow_dir').value).strip().lower()
+        if want in _ARROW_DIR_CODES:
+            self.arrow_dir = _ARROW_DIR_CODES[want]
+        else:
+            if want not in ('', 'random'):
+                self.get_logger().warn(
+                    f"arrow_dir='{want}' は不明。random として扱う "
+                    f"(有効値: {'/'.join(_ARROW_DIR_CODES)}/random)")
+            self.arrow_dir = int(self.rng.integers(1, 3))
+        self.arrow_random = self.arrow_dir not in _ARROW_DIR_CODES.values() or \
+            want in ('', 'random')
 
         self.get_logger().info(
             f"VehicleSim started. コース全長 {self.course.total_length:.2f}m, "
-            f"矢印={'LEFT' if self.arrow_dir == 1 else 'RIGHT'}"
+            f"矢印={_ARROW_DIR_NAMES[self.arrow_dir]}, "
+            f"測距={'LiDAR(UST-20LX相当)' if self.use_lidar else '固定ToF'}"
+            f"{', 合成カメラON' if self.use_camera else ''}"
         )
 
     # -----------------------------------------------------------------
@@ -158,8 +400,180 @@ class VehicleSim(Node):
             self.sim_time = 0.0
 
     # =================================================================
+    # 路面の摩擦と運動方程式
+    # =================================================================
+    G = 9.81
+
+    def _wheel_mu(self, dt):
+        """
+        4輪それぞれが乗っている路面から μ を引く。
+
+        タイヤ位置は base_link (後軸) を原点に、前軸 +L / 左右 ±半車幅。
+        返すのは (前軸μ, 後軸μ, 左μ, 右μ, 全体μ, でこぼこ接地率)。
+        左右のμが違うとき (低μ板を跨いだとき) に、あとでヨーモーメントを立てる。
+        """
+        c, s = math.cos(self.yaw), math.sin(self.yaw)
+        hw = self.half_w
+        mus = {}
+        rough = 0
+        for ax, lx in (('f', self.L), ('r', 0.0)):
+            for sd, ly in (('l', hw), ('r', -hw)):
+                wx = self.x + lx * c - ly * s
+                wy = self.y + lx * s + ly * c
+                surf = surface_at(wx, wy)
+                mus[ax + sd] = self.mu_table.get(surf, self.mu_table[None])
+                if surf == 'ROUGH':
+                    rough += 1
+        mu_f = 0.5 * (mus['fl'] + mus['fr'])
+        mu_r = 0.5 * (mus['rl'] + mus['rr'])
+        mu_l = 0.5 * (mus['fl'] + mus['rl'])
+        mu_rt = 0.5 * (mus['fr'] + mus['rr'])
+        return mu_f, mu_r, mu_l, mu_rt, 0.5 * (mu_f + mu_r), rough / 4.0
+
+    def _slope_pitch(self):
+        """
+        ②坂道の勾配から車体ピッチを出す。
+
+        坂は x 方向に三角形 (前半が登り・後半が下り) なので、進行方向が
+        逆でも登り/下りが自動的に入れ替わる。pitch>0 が鼻上げ。
+        """
+        for name, x0, y0, x1, y1 in GIMMICK_AREAS:
+            if name != 'SLOPE':
+                continue
+            if not (x0 <= self.x <= x1 and y0 <= self.y <= y1):
+                return 0.0
+            grade = self.slope_grade if self.x < (x0 + x1) / 2.0 \
+                else -self.slope_grade
+            return math.atan(grade * math.cos(self.yaw))
+        return 0.0
+
+    def _integrate_motion(self, dt, target_v, stuck):
+        """
+        タイヤの摩擦限界つき自転車モデルを 1 ステップ進める。
+
+        運動学だけのモデルだと「舵を切れば必ず曲がる」ので、低μ板に乗っても
+        でこぼこ道でも走りが変わらず、ルート設計の是非を検証できなかった。
+        ここでは各輪の μ から次を作る:
+          - 摩擦円: 横に使ったぶんだけ前後加速の上限が減る
+          - 横力の飽和: 足りないぶんは横滑り速度 vy になり、外へ膨らむ
+          - 前軸が先に飽和 → アンダー、後軸が先 → オーバー(巻き込み)
+          - 左右μ差 (跨ぎ) → ヨーモーメント
+          - ⑦でこぼこ: 速度比例の抵抗とヨー外乱
+          - ②坂道: 重力の進行方向成分
+        戻り値は接地基準の移動距離。
+        """
+        g = self.G
+        mu_f, mu_r, mu_l, mu_rt, mu, rough = self._wheel_mu(dt)
+        self._rough_frac = rough
+        self._mu_now = mu
+        v = self.v
+
+        # --- 横方向: 要求横加速度とタイヤが出せる横加速度 ---
+        yaw_rate_kin = v / self.L * math.tan(self.steer)
+        a_y_req = v * yaw_rate_kin
+        a_y_cap = mu * g
+        a_y_tire = max(-a_y_cap, min(a_y_cap, a_y_req))
+        util_y = min(1.0, abs(a_y_req) / max(1e-6, a_y_cap))
+
+        # --- 前後方向: 摩擦円の残りが使える ---
+        a_cmd = (target_v - v) / self.tau
+        a_x_cap = mu * g * self.traction_share * math.sqrt(
+            max(0.0, 1.0 - util_y ** 2))
+        a_x = max(-a_x_cap, min(a_x_cap, a_cmd))
+        # 重力と転がり抵抗はグリップと無関係にかかる
+        self._pitch = self._slope_pitch()
+        a_x += -g * math.sin(self._pitch)
+        if rough > 0.0:
+            a_x -= self.rough_drag * rough * v
+        if stuck:
+            a_x = -v / max(1e-3, self.tau)
+
+        # --- ヨー: 実際に曲がれる量 ---
+        yaw_rate = a_y_tire / max(0.15, abs(v)) * (1.0 if v >= 0 else -1.0)
+        if abs(v) < 0.15:
+            yaw_rate = yaw_rate_kin
+        # 後軸のほうが先に飽和したら巻き込む (オーバーステア)
+        if abs(a_y_req) > mu_r * g and mu_r < mu_f:
+            over = (abs(a_y_req) - mu_r * g) / max(1e-6, mu_r * g)
+            yaw_rate += math.copysign(min(2.0, over) * 0.6, a_y_req)
+
+        # --- 左右μ差 (跨ぎ) によるヨーモーメント ---
+        # 片輪あたりの前後力 (加速度換算 |a_x|/2) が弱い側の限界 μg/2 を
+        # 超えると、その分だけ左右で押す力に差が出てヨーモーメントになる。
+        # M = m・Δa・(トレッド/2)、Iz ≈ m(l²+w²)/12 なので係数は約 4.9。
+        # 一次遅れにしてあるのは、車が回り始めるとタイヤに横滑り角がついて
+        # 戻す力が出るため (そのまま積分するとスピンし続けてしまう)。
+        mu_weak, mu_strong = min(mu_l, mu_rt), max(mu_l, mu_rt)
+        cap_weak = mu_weak * g / 2.0
+        a_x_side = abs(a_x) / 2.0
+        yaw_acc_split = 0.0
+        if a_x_side > cap_weak and mu_strong > mu_weak:
+            d_a = min(a_x_side - cap_weak, (mu_strong - mu_weak) * g / 2.0)
+            side = 1.0 if mu_l > mu_rt else -1.0     # グリップの高い側
+            # 加速中は高μ側が強く押して逆へ、減速中は高μ側が引いて同じ側へ
+            yaw_acc_split = -side * math.copysign(1.0, a_x) * 4.9 * d_a
+        self._yaw_split += (yaw_acc_split - self._yaw_split / 0.12) * dt
+        yaw_rate += self._yaw_split
+
+        # --- ⑦でこぼこのヨー外乱 (有色雑音) ---
+        if rough > 0.0:
+            self._rough_w = 0.85 * self._rough_w + float(self.rng.normal(
+                0.0, self.rough_yaw_noise)) * rough * min(1.0, abs(v))
+            yaw_rate += self._rough_w
+        else:
+            self._rough_w *= 0.7
+
+        # --- 横滑り: タイヤが出せなかったぶんが車体を外へ流す ---
+        # ヨーレートを頭打ちにした時点で「曲がれない」ぶんの大半は表現できて
+        # いるので、ここは残りの一部 (slide_share) だけを横滑りに回す。
+        # 全部足すと二重計上になり、低μ路で不自然に横っ飛びする。
+        a_slide = (a_y_req - a_y_tire) * self.slide_share
+        self.vy -= a_slide * dt              # 曲がる向きと逆 = 外側へ
+        damp = self.slide_damp * mu * g * dt
+        if abs(self.vy) <= damp:
+            self.vy = 0.0
+        else:
+            self.vy -= math.copysign(damp, self.vy)
+
+        # --- 積分 ---
+        self.v = v + a_x * dt
+        if not self.armed:
+            self.v = max(0.0, self.v)
+        self.yaw_rate = yaw_rate
+        self.yaw += yaw_rate * dt
+        self.yaw = math.atan2(math.sin(self.yaw), math.cos(self.yaw))
+        c, s = math.cos(self.yaw), math.sin(self.yaw)
+        self.x += (self.v * c - self.vy * s) * dt
+        self.y += (self.v * s + self.vy * c) * dt
+
+        # --- 車輪スリップ率 (オドメトリに乗る誤差) ---
+        util_x = abs(a_cmd) / max(1e-6, mu * g * self.traction_share)
+        self._slip_ratio = min(0.9,
+                               self.slip_elastic * min(1.0, util_x) ** 2
+                               + self.slip_runaway * max(0.0, util_x - 1.0))
+        self._a_lat = a_y_tire
+        return math.hypot(self.v, self.vy) * dt * (1.0 if self.v >= 0 else -1.0)
+
+    # =================================================================
     def step(self):
-        self.sim_time += self.dt
+        # --- 1 ステップの時間 ---
+        dt = self.dt
+        if self.realtime:
+            now = self.get_clock().now().nanoseconds * 1e-9
+            if self._last_step_t is not None:
+                dt = now - self._last_step_t
+                if dt > self.max_step_dt:
+                    # 追いつけていない。積分が粗くなりすぎないよう頭打ちにする
+                    # (この場合だけシム時間が実時間から遅れる)
+                    if now - self._lag_warned > 5.0:
+                        self.get_logger().warn(
+                            f"シムが実時間に追いつけていません "
+                            f"(dt={dt*1000:.0f}ms > {self.max_step_dt*1000:.0f}ms)")
+                        self._lag_warned = now
+                    dt = self.max_step_dt
+                dt = max(dt, 1e-4)
+            self._last_step_t = now
+        self.sim_time += dt
 
         # --- スタックを注入して脱出動作を検証する ---
         stuck = (self.stuck_at > 0.0
@@ -169,24 +583,15 @@ class VehicleSim(Node):
         if stuck:
             target_v = 0.0
 
-        self.v += (target_v - self.v) * min(1.0, self.dt / self.tau)
         self.steer = self.cmd_steer * self.max_steer
+        ds_ground = self._integrate_motion(dt, target_v, stuck)
 
-        # 自転車モデル
-        self.x += self.v * math.cos(self.yaw) * self.dt
-        self.y += self.v * math.sin(self.yaw) * self.dt
-        self.yaw_rate = self.v / self.L * math.tan(self.steer)
-        self.yaw += self.yaw_rate * self.dt
-        self.yaw = math.atan2(math.sin(self.yaw), math.cos(self.yaw))
-
-        ds_ground = self.v * self.dt
-
-        # 低μ区間では車輪のほうが速く回る (実際のスリップと同じ向きの誤差)
+        # 車輪はグリップの使用率だけ空転し、オドメトリが多めに出る
         gim = self.course.gimmick_at(self.course.progress(self.x, self.y))
-        slip = self.low_mu_slip if gim == 'MU_LOW' else 0.0
+        slip = self._slip_ratio
         if stuck:
             slip = 0.9        # 空転している状態
-            ds_wheel = 0.02 * self.dt / self.dt * self.dt
+            ds_wheel = 0.02 * dt
         else:
             ds_wheel = ds_ground / max(1e-6, (1.0 - slip))
 
@@ -195,24 +600,37 @@ class VehicleSim(Node):
         self._gimmick = gim
         self._slip = slip
 
-        self._update_opponent()
+        # --- 周回をまたいだら矢印信号を引き直す (本番は毎周指示が変わる) ---
+        if self.arrow_random and self.arrow_each_lap:
+            prog = self.course.progress(self.x, self.y)
+            prev = getattr(self, '_prev_prog', prog)
+            if prev > 0.8 and prog < 0.2:       # 1周した
+                new_dir = int(self.rng.integers(1, 3))
+                if new_dir != self.arrow_dir:
+                    self.arrow_dir = new_dir
+                self.get_logger().info(
+                    f"矢印信号を更新: {_ARROW_DIR_NAMES[self.arrow_dir]}")
+            self._prev_prog = prog
+
+        self._update_opponent(dt)
 
         self.publish_odom()
 
     # -----------------------------------------------------------------
-    def _update_opponent(self):
+    def _update_opponent(self, dt=None):
         """仮想他車をコースに沿って前進させ、真値ベースの相対量を更新する。"""
         self._opp_rel = None
         if not self.spawn_opp:
             return
 
+        dt = self.dt if dt is None else dt
         own_s, _, _ = self.course.nearest(self.x, self.y)
         total = self.course.total_length
         if self.opp_s is None:
             self.opp_s = (own_s + self.opp_lead) % total
 
         # 他車を弧長方向へ前進
-        self.opp_s = (self.opp_s + self.opp_speed * self.dt) % total
+        self.opp_s = (self.opp_s + self.opp_speed * dt) % total
 
         # 車間 (弧長差, 周回ラップを考慮)
         gap = (self.opp_s - own_s) % total
@@ -244,6 +662,19 @@ class VehicleSim(Node):
 
     # =================================================================
     def publish_odom(self):
+        # 物理は毎ステップ進めるが、配信は odom_rate_hz に間引く。
+        # 次回時刻を period ずつ進める (sim_time で上書きすると、刻みの
+        # 端数ぶん毎回遅れて実効レートが指定値を下回る)。
+        if self.sim_time - self._t_odom_pub < self.odom_period:
+            return
+        self._t_odom_pub += self.odom_period
+        if self.sim_time - self._t_odom_pub > 2.0 * self.odom_period:
+            self._t_odom_pub = self.sim_time      # 大きく遅れたら追従し直す
+        slow = (self.sim_time - self._t_slow_pub) >= self.slow_period
+        if slow:
+            self._t_slow_pub += self.slow_period
+            if self.sim_time - self._t_slow_pub > 2.0 * self.slow_period:
+                self._t_slow_pub = self.sim_time
         stamp = self.get_clock().now().to_msg()
         q = (math.cos(self.yaw / 2), 0.0, 0.0, math.sin(self.yaw / 2))
 
@@ -258,9 +689,12 @@ class VehicleSim(Node):
         odom.twist.twist.angular.z = self.yaw_rate
         self.pub_odom.publish(odom)
 
-        d = Float64()
-        d.data = self.distance
-        self.pub_dist.publish(d)
+        # 走行距離は積算値なので低レートで足りる (購読は3ノード)
+        if slow:
+            d = Float64()
+            d.data = self.distance
+            self.pub_dist.publish(d)
+            self._pub_f(self.pub_simtime, self.sim_time)
 
         t = TransformStamped()
         t.header.stamp = stamp
@@ -272,27 +706,41 @@ class VehicleSim(Node):
         self.tf.sendTransform(t)
 
         self._pub_f(self.pub_yaw, self.yaw)
-        self._pub_f(self.pub_yaw_rate, self.yaw_rate)
-        self._pub_f(self.pub_lat, self.v * self.yaw_rate)
+        # ジャイロにはバイアスとノイズを載せる。積分だけでは必ずずれるので、
+        # pose_fusion が地磁気でバイアスを推定できているかを検証できる。
+        self._pub_f(self.pub_yaw_rate,
+                    self.yaw_rate + self.gyro_bias
+                    + float(self.rng.normal(0, self.gyro_noise)))
+        # 横加速度はタイヤが実際に出した横力 (滑っている間は頭打ちになる)
+        self._pub_f(self.pub_lat, getattr(self, '_a_lat', self.v * self.yaw_rate))
 
     # =================================================================
     def publish_sensors(self):
         stamp = self.get_clock().now().to_msg()
 
-        # 左右 ToF (真横), 前方超音波
-        d_l = raycast(self.segs, self.x, self.y, self.yaw + math.pi / 2, 1.3)
-        d_r = raycast(self.segs, self.x, self.y, self.yaw - math.pi / 2, 1.3)
-        d_f = raycast(self.segs, self.x, self.y, self.yaw, 4.0)
+        # 測距センサ。use_lidar のときは publish_lidar が /scan から仮想 ToF を
+        # 生成して同じトピックに流すので、ここでは配信しない。
+        if not self.use_lidar:
+            # 左右 ToF (真横), 前方超音波
+            d_l = raycast(self.segs, self.x, self.y, self.yaw + math.pi / 2, 1.3)
+            d_r = raycast(self.segs, self.x, self.y, self.yaw - math.pi / 2, 1.3)
+            d_f = raycast(self.segs, self.x, self.y, self.yaw, 4.0)
+            # 前方45度の斜めToF。ビーム経路が長いので最大距離を延ばす (2.0m)。
+            DIAG_MAX = 2.0
+            d_fl = raycast(self.segs, self.x, self.y, self.yaw + math.pi / 4, DIAG_MAX)
+            d_fr = raycast(self.segs, self.x, self.y, self.yaw - math.pi / 4, DIAG_MAX)
 
-        # 前方の他車を超音波に反映 (壁より近ければ他車が返る)
-        opp = getattr(self, '_opp_rel', None)
-        if opp is not None and opp['ahead'] and abs(opp['ly']) < 0.18:
-            d_f = min(d_f, math.hypot(opp['lx'], opp['ly']))
+            # 前方の他車を超音波に反映 (壁より近ければ他車が返る)
+            opp = getattr(self, '_opp_rel', None)
+            if opp is not None and opp['ahead'] and abs(opp['ly']) < 0.18:
+                d_f = min(d_f, math.hypot(opp['lx'], opp['ly']))
 
-        self._pub_range(self.pub_tof_l, stamp, 'tof_left', d_l, 1.3)
-        self._pub_range(self.pub_tof_r, stamp, 'tof_right', d_r, 1.3)
-        self._pub_range(self.pub_sonar, stamp, 'sonar_front', d_f, 4.0,
-                        Range.ULTRASOUND)
+            self._pub_range(self.pub_tof_l, stamp, 'tof_left', d_l, 1.3)
+            self._pub_range(self.pub_tof_r, stamp, 'tof_right', d_r, 1.3)
+            self._pub_range(self.pub_tof_fl, stamp, 'tof_fl', d_fl, DIAG_MAX)
+            self._pub_range(self.pub_tof_fr, stamp, 'tof_fr', d_fr, DIAG_MAX)
+            self._pub_range(self.pub_sonar, stamp, 'sonar_front', d_f, 4.0,
+                            Range.ULTRASOUND)
 
         ds = getattr(self, '_ds_wheel_pending', 0.0)
         self._ds_wheel_pending = 0.0
@@ -314,16 +762,29 @@ class VehicleSim(Node):
 
         self._pub_f(self.pub_gs, self.v)
 
-        # 振動とピッチ (ギミック連動)
-        gim = getattr(self, '_gimmick', None)
-        vib = 3.0 if gim == 'ROUGH' else 0.4
-        pitch = 0.08 if gim == 'SLOPE' else 0.0
-        self._pub_f(self.pub_vib, vib + float(self.rng.normal(0, 0.1)))
-        self._pub_f(self.pub_pitch, pitch)
+        if self.pub_mag_on:
+            self._publish_mag(stamp)
 
-        bright = 25.0 if gim == 'TUNNEL' else 130.0
-        if gim == 'LIGHT_DISTURB':
-            bright = 130.0 + 60.0 * math.sin(self.sim_time * 6.0)
+        # 振動とピッチ (運動モデルから出す)。
+        # 振動は「でこぼこに乗っている車輪の割合 x 速度」で決まる。止まって
+        # いれば揺れないので、surface_estimator が速度を見ずに判定していると
+        # ここで露見する (実機と同じ)。
+        gim = getattr(self, '_gimmick', None)
+        rough = getattr(self, '_rough_frac', 0.0)
+        vib = 0.4 + 3.2 * rough * min(1.0, abs(self.v) / 1.5)
+        self._pub_f(self.pub_vib, vib + float(self.rng.normal(0, 0.1)))
+        self._pub_f(self.pub_pitch, getattr(self, '_pitch', 0.0))
+        self._pub_f(self.pub_mu, getattr(self, '_mu_now', 0.85))
+        self._pub_f(self.pub_sideslip, self.vy)
+        self._pub_f(self.pub_wslip, self._slip_ratio)
+
+        if self.use_camera and getattr(self, '_cam_brightness', None) is not None:
+            # 合成カメラを回しているときは、実際に描いた画像の平均輝度を出す
+            bright = self._cam_brightness
+        else:
+            bright = 25.0 if gim == 'TUNNEL' else 130.0
+            if gim == 'LIGHT_DISTURB':
+                bright = 130.0 + 60.0 * math.sin(self.sim_time * 6.0)
         self._pub_f(self.pub_bright, bright)
 
         if self.spawn_opp and self.pub_opp_info:
@@ -369,6 +830,571 @@ class VehicleSim(Node):
         self.pub_opp.publish(m)
 
     # =================================================================
+    # 合成カメラ (非魚眼ピンホール投影)
+    # =================================================================
+    def _arrow_gate_position(self):
+        """
+        ⑥矢印標識 (LED 掲示板) の中心の世界座標 (x,y,z)。
+
+        走行ラインの上ではなく、狭い道をまたぐ門型フレームの中央に来る
+        (course.ARROW_SIGN)。支柱は左右の紅白の板の上に立つので、
+        掲示板の中心は道の中央 = 仕切りの真上になる。
+        """
+        s = ARROW_SIGN
+        y0, y1 = s['post_y']
+        return np.array([s['x'], (y0 + y1) / 2.0,
+                         s['board_z0'] + s['board_h'] / 2.0])
+
+    def _cam_basis(self):
+        """カメラ姿勢: 車の yaw ＋ 下向き pitch。x=右, y=下, z=前 の正規直交基底。"""
+        psi, phi = self.yaw, self.cam_pitch
+        z = np.array([math.cos(psi) * math.cos(phi),
+                      math.sin(psi) * math.cos(phi), -math.sin(phi)])
+        x = np.array([math.sin(psi), -math.cos(psi), 0.0])
+        y = np.cross(z, x)                      # 下向き
+        C = np.array([self.x, self.y, self.cam_hm])
+        return C, x, y, z
+
+    def _project(self, pts):
+        """世界点(Nx3) → 画像座標(Nx2) と カメラ前方深さ zc(N)。"""
+        C, xh, yh, zh = self._cam_basis()
+        v = np.asarray(pts, float) - C
+        zc = v @ zh
+        safe = np.where(np.abs(zc) < 1e-6, 1e-6, zc)
+        u = self.cam_cx + self.cam_f * (v @ xh) / safe
+        w = self.cam_cy + self.cam_f * (v @ yh) / safe
+        return np.stack([u, w], axis=1), zc
+
+    def _horizon_row(self):
+        """地平線(遠方の地面)の画像行。上=背景, 下=カーペットで塗り分けるのに使う。"""
+        far = np.array([[self.x + 500.0 * math.cos(self.yaw),
+                         self.y + 500.0 * math.sin(self.yaw), 0.0]])
+        uv, zc = self._project(far)
+        if zc[0] <= 0:
+            return self.cam_h // 3
+        return int(np.clip(uv[0, 1], 0, self.cam_h))
+
+    # -----------------------------------------------------------------
+    # 赤白ウォールとカーペット
+    # -----------------------------------------------------------------
+    def _build_wall_tiles(self):
+        """
+        壁線分を描画用のタイルに刻んでおく (描画のたびに刻まないため)。
+
+        色は course.WALL_COLORS (レギュレーション p.24 の図面から読んだ
+        板ごとの色) を引き継ぐ。実物は赤板・白板を 1 枚ずつ並べたもので、
+        1 枚の板が赤白に塗り分けられているわけではない。
+        """
+        a, b, jit, col = [], [], [], []
+        colors = getattr(self.course, 'wall_colors', None)
+        for i, (x0, y0, x1, y1) in enumerate(self.segs):
+            c = 0 if (colors is not None and i < len(colors)
+                      and colors[i] == 'red') else 1
+            length = math.hypot(x1 - x0, y1 - y0)
+            n = max(1, int(round(length / self.wall_tile)))
+            for k in range(n):
+                t0, t1 = k / n, (k + 1) / n
+                a.append((x0 + (x1 - x0) * t0, y0 + (y1 - y0) * t0))
+                b.append((x0 + (x1 - x0) * t1, y0 + (y1 - y0) * t1))
+                # 板ごとの汚れ/日焼けのばらつき (検出器を一様色に頼らせない)
+                jit.append(1.0 + 0.05 * math.sin(7.1 * i + 2.3 * k))
+                col.append(c)
+        self.wall_a = np.array(a, float)
+        self.wall_b = np.array(b, float)
+        self.wall_jit = np.array(jit, float)
+        self.wall_col = np.array(col, int)      # 0=赤板 / 1=白板
+        self.wall_mid = (self.wall_a + self.wall_b) / 2.0
+
+    def _draw_walls(self, img):
+        """
+        ウォールを板ごとの四角形として遠い順に描く (画家のアルゴリズム)。
+
+        色はレギュレーションどおり板ごとの単色 (赤板 / 白板)。
+        lane_detector は赤(HSV)と白(HSV)を別々に壁として拾うので、
+        どちらも画面に出ることが sim 検証の前提になる。
+        """
+        cv2 = self.cv2
+        C, xh, yh, zh = self._cam_basis()
+
+        # 近傍の板だけに絞る
+        d2 = np.sum((self.wall_mid - np.array([self.x, self.y])) ** 2, axis=1)
+        sel = np.where(d2 < self.render_range ** 2)[0]
+        if sel.size == 0:
+            return
+        A, B = self.wall_a[sel], self.wall_b[sel]
+
+        # カメラ前方 (zc>eps) の区間だけ残すよう線分をクリップする。
+        # 板の上端の方が zc が小さいので、上端で判定すれば四隅とも前方になる。
+        eps = 0.08
+        base = -C[0] * zh[0] - C[1] * zh[1] + (self.wall_h - C[2]) * zh[2] - eps
+        za = A[:, 0] * zh[0] + A[:, 1] * zh[1] + base
+        zb = B[:, 0] * zh[0] + B[:, 1] * zh[1] + base
+        dz = zb - za
+        with np.errstate(divide='ignore', invalid='ignore'):
+            t_cross = np.where(np.abs(dz) > 1e-9, -za / dz, np.inf)
+        t_lo = np.where((za < 0) & (dz > 0), t_cross, 0.0)
+        t_hi = np.where((zb < 0) & (dz < 0), t_cross, 1.0)
+        keep = ((za > 0) | (zb > 0)) & (t_hi > t_lo)
+        if not np.any(keep):
+            return
+        A, B = A[keep], B[keep]
+        t_lo, t_hi = t_lo[keep][:, None], t_hi[keep][:, None]
+        jit = self.wall_jit[sel][keep]
+        cols = self.wall_col[sel][keep]
+        P0 = A + (B - A) * t_lo
+        P1 = A + (B - A) * t_hi
+
+        # 板 1 枚 = 上端 2 点 + 下端 2 点
+        n = P0.shape[0]
+        z_top = np.full((n, 1), self.wall_h)
+        z_bot = np.zeros((n, 1))
+        pts = np.concatenate([
+            np.hstack([P0, z_top]), np.hstack([P1, z_top]),
+            np.hstack([P1, z_bot]), np.hstack([P0, z_bot]),
+        ], axis=1).reshape(n * 4, 3)
+        uv, zc = self._project(pts)
+        uv = uv.reshape(n, 4, 2)
+        depth = zc.reshape(n, 4).mean(axis=1)
+
+        # 画面外の板を捨てる
+        umin, umax = uv[:, :, 0].min(axis=1), uv[:, :, 0].max(axis=1)
+        vmin, vmax = uv[:, :, 1].min(axis=1), uv[:, :, 1].max(axis=1)
+        on_screen = (umax > 0) & (umin < self.cam_w) & (vmax > 0) & (vmin < self.cam_h)
+
+        order = np.argsort(-depth)
+        for i in order:
+            if not on_screen[i]:
+                continue
+            # 遠いほど暗く (露出とコントラストの手当てを検出器に試させる)
+            shade = float(np.clip(1.05 - 0.06 * depth[i], 0.6, 1.0)) * jit[i]
+            q = uv[i].astype(np.int32)
+            if cols[i] == 0:
+                c = (40 * shade, 40 * shade, 176 * shade)      # 赤板
+            else:
+                c = (236 * shade, 238 * shade, 238 * shade)    # 白板
+            cv2.fillConvexPoly(img, q, c)
+
+    # 路面の色 (BGR)。実物の見え方に寄せる。
+    _AREA_COLOR = {
+        'MU_HIGH': (60, 120, 60),      # 人工芝 (緑)
+        'MU_LOW': (222, 224, 228),     # 滑り板 (白っぽい)
+        'ROUGH': (237, 192, 76),       # でこぼこ道 (青い風呂マット4枚 p.31)
+        'SLOPE': (196, 198, 200),      # 坂道の白ボード
+    }
+    _SLOT_COLOR = {'green': (70, 160, 70), 'red': (60, 60, 200),
+                   'blue': (200, 90, 60)}
+
+    def _build_ground_cells(self):
+        """
+        ギミック路面と駐車枠テープを 0.20m のセルに割って、世界座標のまま
+        1 つの配列にまとめておく (静的なので起動時に 1 回だけ)。
+
+        セルに割る理由は、大きな面がカメラ近接面をまたぐため (壁と同じ)。
+        毎フレーム作り直すと 1 枚 41ms かかっていた (射影呼び出しが
+        セルごとに 400 回以上)。ここでまとめておいて、描画側は
+        **全セルを 1 回の射影で処理する**。
+        """
+        cell = 0.20
+        areas = [(x0, y0, x1, y1, self._AREA_COLOR[n])
+                 for n, x0, y0, x1, y1 in GIMMICK_AREAS
+                 if n in self._AREA_COLOR]
+        # ⑧駐車枠は「色テープの枠線」であって塗りつぶしではない (幅5cm)。
+        # parking_detector はこのテープを見るので、面で塗ると検証にならない。
+        tape = 0.05
+        for name, col, sx0, sy0, sx1, sy1 in PARKING_SLOTS:
+            c = self._SLOT_COLOR.get(col, (200, 200, 200))
+            areas += [(sx0, sy0, sx0 + tape, sy1, c),
+                      (sx1 - tape, sy0, sx1, sy1, c),
+                      (sx0, sy0, sx1, sy0 + tape, c),
+                      (sx0, sy1 - tape, sx1, sy1, c)]
+
+        palette, quads, cidx = [], [], []
+        for x0, y0, x1, y1, color in areas:
+            if color not in palette:
+                palette.append(color)
+            ci = palette.index(color)
+            nx = max(1, int(round((x1 - x0) / cell)))
+            ny = max(1, int(round((y1 - y0) / cell)))
+            xs = np.linspace(x0, x1, nx + 1)
+            ys = np.linspace(y0, y1, ny + 1)
+            for i in range(nx):
+                for j in range(ny):
+                    quads.append([[xs[i], ys[j]], [xs[i + 1], ys[j]],
+                                  [xs[i + 1], ys[j + 1]], [xs[i], ys[j + 1]]])
+                    cidx.append(ci)
+        self.ground_quads = np.array(quads, float)          # (N,4,2)
+        self.ground_center = self.ground_quads.mean(axis=1)  # (N,2)
+        self.ground_cidx = np.array(cidx, int)
+        self.ground_palette = palette
+
+    def _draw_ground_areas(self, img):
+        """
+        ギミックの路面と駐車枠を地面に描く。
+
+        床が一様グレーだと、lane_detector の床色モデル (直前の床から
+        学習する) が④人工芝や②坂道の白ボードに乗ったときの挙動を
+        検証できない。⑧駐車枠の色テープも同じ理由で要る。
+        """
+        cv2 = self.cv2
+        if getattr(self, 'ground_quads', None) is None:
+            self._build_ground_cells()
+
+        # 自車が乗っている路面で、地平線より下の下地を塗る。
+        # セル分割だけだと、カメラ近接面をまたぐ足元のセルが描けず
+        # (四隅のどれかが後方になるため)、一番大きく写る手前がグレーの
+        # ままになってしまう。
+        here = surface_at(self.x, self.y)
+        base = self._AREA_COLOR.get(here)
+        if base is not None:
+            horizon = int(np.clip(self._horizon_row(), 0, self.cam_h))
+            img[horizon:] = base
+
+        # 近いセルだけに絞る → 残り全部を 1 回で射影する
+        d2 = np.sum((self.ground_center - np.array([self.x, self.y])) ** 2,
+                    axis=1)
+        idx = np.where(d2 < (self.render_range + 2.0) ** 2)[0]
+        if idx.size == 0:
+            return
+        q = self.ground_quads[idx]                      # (M,4,2)
+        pts = np.concatenate(
+            [q.reshape(-1, 2), np.zeros((q.size // 2, 1))], axis=1)
+        uv, zc = self._project(pts)
+        uv = uv.reshape(-1, 4, 2)
+        zc = zc.reshape(-1, 4)
+
+        ok = np.all(zc > 0.08, axis=1)                  # 四隅ともカメラ前方
+        umin, umax = uv[:, :, 0].min(axis=1), uv[:, :, 0].max(axis=1)
+        vmin, vmax = uv[:, :, 1].min(axis=1), uv[:, :, 1].max(axis=1)
+        ok &= (umax >= 0) & (umin <= self.cam_w) & \
+              (vmax >= 0) & (vmin <= self.cam_h)
+        if not np.any(ok):
+            return
+        # 遠いセルから描く (画家のアルゴリズム。重なりの前後を正しく)
+        order = np.argsort(-d2[idx][ok])
+        poly = np.clip(uv[ok][order], -1e4, 1e4).astype(np.int32)
+        cols = self.ground_cidx[idx][ok][order]
+        for ci, color in enumerate(self.ground_palette):
+            sel = poly[cols == ci]
+            if sel.size:
+                cv2.fillPoly(img, sel, color)
+
+    def _draw_floor_speckle(self, img):
+        """
+        パンチカーペットの斑点を世界座標に固定して描く。
+
+        床が一様グレーだと lane_detector の位相相関 (対地速度) が効かない。
+        模様が世界に固定されていることが重要なので、格子点のハッシュから
+        濃淡を決める (フレーム間で同じ点は同じ濃さ)。
+        """
+        pitch = self.speckle_pitch
+        rng_m = min(self.render_range, 2.4)
+        i0 = int(math.floor((self.x - rng_m) / pitch))
+        i1 = int(math.ceil((self.x + rng_m) / pitch))
+        j0 = int(math.floor((self.y - rng_m) / pitch))
+        j1 = int(math.ceil((self.y + rng_m) / pitch))
+        ii, jj = np.meshgrid(np.arange(i0, i1 + 1), np.arange(j0, j1 + 1))
+        ii, jj = ii.ravel(), jj.ravel()
+        # 整数ハッシュ → [-1,1) の濃淡
+        h = ((ii * 73856093) ^ (jj * 19349663)) & 0xFFFF
+        shade = (h / 32768.0) - 1.0
+
+        pts = np.stack([ii * pitch, jj * pitch, np.zeros(ii.size)], axis=1)
+        uv, zc = self._project(pts)
+        ok = (zc > 0.12)
+        u = np.rint(uv[:, 0]).astype(int)
+        v = np.rint(uv[:, 1]).astype(int)
+        ok &= (u >= 0) & (u < self.cam_w) & (v >= 0) & (v < self.cam_h)
+        if not np.any(ok):
+            return
+        u, v, shade = u[ok], v[ok], shade[ok]
+        delta = (shade * 11.0).astype(np.int16)
+        base = img[v, u].astype(np.int16)
+        img[v, u] = np.clip(base + delta[:, None], 0, 255).astype(np.uint8)
+
+    def _arrow_texture(self):
+        """
+        矢印LEDボードのテクスチャ。
+
+        実物は 93cm x 19cm の LED 電光掲示板で、96x16 のドットマトリクス
+        (parking-signal.pdf に点灯パターンの図がある)。ベタ塗りではなく
+        **ドットの粒が見える** ので、そのように描く。粒の間の黒があることで
+        検出器から見た彩度・輝度の分布も実物に近くなる。
+
+        図柄 (parking-signal.pdf):
+          左 = シアン … 左に斜めの頭 + 右へ伸びる帯
+          右 = マゼンタ … その左右反転
+          中 = イエロー … 上向き矢印 (直進)
+        """
+        cv2 = self.cv2
+        cols, rows = 96, 16          # LED の並び
+        cell = 4                     # 1 粒あたりの画素
+        tw, th = cols * cell, rows * cell
+        board = np.full((th, tw, 3), 8, np.uint8)     # 消灯部 (ほぼ黒)
+
+        grid = np.zeros((rows, cols), np.uint8)
+
+        def poly(pts):
+            cv2.fillPoly(grid, [np.array([[int(x * cols), int(y * rows)]
+                                          for x, y in pts], np.int32)], 1)
+
+        d = self.arrow_dir
+        if d == ArrowSign.DIR_LEFT:
+            col = (255, 255, 0)                        # BGR: シアン
+            poly([(0.04, 1.00), (0.21, 0.00), (0.21, 1.00)])
+            poly([(0.21, 0.42), (0.96, 0.42), (0.96, 1.00), (0.21, 1.00)])
+        elif d == ArrowSign.DIR_RIGHT:
+            col = (255, 0, 255)                        # マゼンタ
+            poly([(0.96, 1.00), (0.79, 0.00), (0.79, 1.00)])
+            poly([(0.04, 0.42), (0.79, 0.42), (0.79, 1.00), (0.04, 1.00)])
+        else:
+            col = (0, 255, 255)                        # イエロー (直進)
+            poly([(0.55, 0.00), (0.30, 0.62), (0.80, 0.62)])
+            poly([(0.03, 0.62), (0.97, 0.62), (0.97, 0.72), (0.03, 0.72)])
+            poly([(0.42, 0.62), (0.68, 0.62), (0.68, 1.00), (0.42, 1.00)])
+
+        # 点灯セルを「粒」として描く (周囲 1px を黒く残す)
+        ys, xs = np.nonzero(grid)
+        for gy, gx in zip(ys, xs):
+            y0, x0 = gy * cell, gx * cell
+            board[y0:y0 + cell - 1, x0:x0 + cell - 1] = col
+        return board
+
+    def _draw_posts(self, img, bx):
+        """
+        矢印標識を支える SUS フレーム (支柱と上桟)。
+
+        これが無いと掲示板が宙に浮いて見える。実物は 100cm+45cm の SUS 材を
+        連結した高さ 155cm の門型フレームで、**支柱は狭い道の左右の紅白の板
+        の上に立つ** (レギュレーション p.30 の写真: 30cm の足を板にクランプ)。
+        走路の中には柱は無く、車は掲示板の下をくぐる。
+        """
+        cv2 = self.cv2
+        post_h = ARROW_SIGN['post_h']
+        r = ARROW_SIGN['post_r']        # SUS パイプの見かけの太さ (片側)
+        py0, py1 = ARROW_SIGN['post_y']
+        for py in (py0, py1):
+            quad = np.array([[bx, py - r, post_h], [bx, py + r, post_h],
+                             [bx, py + r, 0.0], [bx, py - r, 0.0]])
+            uv, zc = self._project(quad)
+            if np.any(zc <= 0.08):
+                continue
+            cv2.fillConvexPoly(img, uv.astype(np.int32), (150, 152, 155))
+        # 上桟 (左右の支柱をつなぐ)
+        top = np.array([[bx, py0, post_h], [bx, py1, post_h],
+                        [bx, py1, post_h - 2 * r], [bx, py0, post_h - 2 * r]])
+        uv, zc = self._project(top)
+        if not np.any(zc <= 0.08):
+            cv2.fillConvexPoly(img, uv.astype(np.int32), (150, 152, 155))
+
+    def _draw_arrow_board(self, img):
+        """矢印標識を世界に置いて画像へ透視貼り付け。"""
+        cv2 = self.cv2
+        bx, by, bz = self.arrow_gate_xyz
+        hw, hh = ARROW_SIGN['board_w'] / 2.0, ARROW_SIGN['board_h'] / 2.0
+        self._draw_posts(img, bx)
+        # 車の左(-y側)がテクスチャ左になるよう TL,TR,BR,BL を並べる
+        corners = np.array([
+            [bx, by - hw, bz + hh],   # top-left  (車から見て左上)
+            [bx, by + hw, bz + hh],   # top-right
+            [bx, by + hw, bz - hh],   # bottom-right
+            [bx, by - hw, bz - hh],   # bottom-left
+        ])
+        uv, zc = self._project(corners)
+        if np.any(zc <= 0.05):
+            return
+        dst = uv.astype(np.float32)
+        # 画面から大きく外れていれば描かない
+        if dst[:, 0].max() < 0 or dst[:, 0].min() > self.cam_w or \
+           dst[:, 1].max() < 0 or dst[:, 1].min() > self.cam_h:
+            return
+        # 裏側は黒いプラダン (レギュレーション p.30 の背面図)。表を貼ったままだと
+        # 通過後に後ろから矢印が見えてしまい、検出器が誤った向きを掴む。
+        # 掲示板は狭い道の入口を向いている (+x 側から読む)。
+        if self.x < bx:
+            tex = np.full((16, 96, 3), 26, np.uint8)
+        else:
+            tex = self._arrow_texture()
+        th, tw = tex.shape[:2]
+        src = np.array([[0, 0], [tw - 1, 0], [tw - 1, th - 1], [0, th - 1]], np.float32)
+        Hm = cv2.getPerspectiveTransform(src, dst)
+        warped = cv2.warpPerspective(tex, Hm, (self.cam_w, self.cam_h))
+        mask = cv2.warpPerspective(np.full((th, tw), 255, np.uint8), Hm,
+                                   (self.cam_w, self.cam_h))
+        img[mask > 0] = warped[mask > 0]
+
+    def _draw_opponents(self, img):
+        """他車を暗い箱として描画 (追い抜き検証の土台)。"""
+        opp = getattr(self, '_opp_rel', None)
+        if opp is None or not opp['ahead']:
+            return
+        cv2 = self.cv2
+        # 他車の世界座標を自車相対から復元
+        lx, ly = opp['lx'], opp['ly']
+        wx = self.x + lx * math.cos(self.yaw) - ly * math.sin(self.yaw)
+        wy = self.y + lx * math.sin(self.yaw) + ly * math.cos(self.yaw)
+        w2, hgt = 0.10, 0.14
+        corners = np.array([
+            [wx, wy - w2, hgt], [wx, wy + w2, hgt],
+            [wx, wy + w2, 0.0], [wx, wy - w2, 0.0]])
+        uv, zc = self._project(corners)
+        if np.any(zc <= 0.05):
+            return
+        pts = uv.astype(np.int32)
+        cv2.fillConvexPoly(img, pts, (40, 40, 45))
+
+    def _scene_light(self):
+        """
+        区間ごとの見え方 (ゲインと色かぶり)。/camera/brightness と辻褄を合わせる。
+
+        ①トンネル: 漆黒シートで暗く色も飛ぶ → lane_detector は valid=false を
+        返し、BT が ToF の壁沿い走行へ切り替わるはず、という筋書きを検証できる。
+        ③ライトかく乱: ステージライトで明滅＋色かぶり。
+        """
+        gim = getattr(self, '_gimmick', None)
+        if gim == 'TUNNEL':
+            return 0.16, (1.0, 1.0, 1.0), 0.75
+        if gim == 'LIGHT_DISTURB':
+            gain = 1.0 + 0.46 * math.sin(self.sim_time * 6.0)
+            # 7 パターンの照明色を順に当てる (大会仕様)
+            tints = [(1.0, 1.0, 1.0), (1.35, 0.85, 0.85), (0.85, 1.3, 0.85),
+                     (0.85, 0.85, 1.35), (1.25, 1.2, 0.8), (0.8, 1.2, 1.25),
+                     (1.3, 0.85, 1.25)]
+            return gain, tints[int(self.sim_time / 2.0) % 7], 0.0
+        return 1.0, (1.0, 1.0, 1.0), 0.0
+
+    def publish_camera(self):
+        cv2 = self.cv2
+        # 誰も見ていないなら描かない (検出器を止めた実行を軽くするため)
+        if self.pub_cam.get_subscription_count() == 0:
+            return
+        W, H = self.cam_w, self.cam_h
+        img = np.empty((H, W, 3), np.uint8)
+        horizon = int(np.clip(self._horizon_row(), 0, H))
+        img[:horizon] = (110, 110, 110)      # 会場(中庸グレー)
+        img[horizon:] = (95, 95, 92)         # パンチカーペット(濃いグレー)
+        # ギミック路面と駐車枠 → その上に斑点 (カーペットの模様)
+        self._draw_ground_areas(img)
+        if self.floor_speckle:
+            self._draw_floor_speckle(img)
+        if self.draw_walls:
+            self._draw_walls(img)
+        self._draw_opponents(img)
+        self._draw_arrow_board(img)
+
+        # --- 区間ごとの照明 (①トンネルの暗転 / ③ライトかく乱) ---
+        gain, tint, desat = self._scene_light()
+        if gain != 1.0 or tint != (1.0, 1.0, 1.0) or desat > 0.0:
+            f = img.astype(np.float32)
+            if desat > 0.0:
+                gray = f.mean(axis=2, keepdims=True)
+                f = (1.0 - desat) * f + desat * gray
+            f *= gain * np.array(tint, np.float32)
+            img = np.clip(f, 0, 255).astype(np.uint8)
+
+        # 軽いノイズ (検出器のロバスト性を試す)
+        if self.noise > 0:
+            n = self._noise_bank[self._noise_i]
+            self._noise_i = (self._noise_i + 1) % len(self._noise_bank)
+            img = cv2.add(img, n, dtype=cv2.CV_8U)
+
+        # 輝度は合成画像の実測値を流す (zone_estimator のトンネル判定と整合させる)
+        self._cam_brightness = float(img.mean())
+        msg = self.cam_bridge.cv2_to_imgmsg(img, 'bgr8')
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.header.frame_id = 'camera'
+        self.pub_cam.publish(msg)
+
+    # =================================================================
+    def publish_lidar(self):
+        """
+        UST-20LX 相当の 2D スキャンを配信し、そこから角度セクタ最小で
+        仮想 ToF (左右/斜め/前方) を切り出して既存トピックへ流す。
+
+        セクタ最小 = その方向±窓内の最近点。単一ペンシルビームの真横 ToF と違い、
+        ヘアピン頂点でも内壁・外壁の両方を確実に捉えられるので、wall_follow の
+        両側センタリングが効き、外壁への吸い込みが起きにくい。
+        """
+        stamp = self.get_clock().now().to_msg()
+        ranges = raycast_multi(self.segs, self.x, self.y,
+                               self.yaw + self.lidar_angles, self.lidar_max)
+
+        # --- /scan (可視化・将来のフルスキャン利用向け) ---
+        noisy = ranges + self.rng.normal(0.0, self.noise, size=ranges.shape)
+        out = np.where(ranges >= self.lidar_max, float('inf'),
+                       np.maximum(self.lidar_min, noisy))
+        msg = LaserScan()
+        msg.header.stamp = stamp
+        msg.header.frame_id = 'base_link'
+        msg.angle_min = float(-self.lidar_fov / 2.0)
+        msg.angle_max = float(self.lidar_fov / 2.0)
+        msg.angle_increment = float(self.lidar_res)
+        msg.time_increment = 0.0
+        msg.scan_time = float(1.0 / self.lidar_rate)
+        msg.range_min = float(self.lidar_min)
+        msg.range_max = float(self.lidar_max)
+        msg.ranges = [float(v) for v in out]
+        self.pub_scan.publish(msg)
+
+        # --- 角度セクタ最小で仮想 ToF を切り出す ---
+        half = self.lidar_sector / 2.0
+
+        def sector_min(center):
+            m = (self.lidar_angles >= center - half) & \
+                (self.lidar_angles <= center + half)
+            return float(np.min(ranges[m])) if np.any(m) else float('inf')
+
+        d_l = sector_min(math.pi / 2.0)
+        d_r = sector_min(-math.pi / 2.0)
+        d_fl = sector_min(math.pi / 4.0)
+        d_fr = sector_min(-math.pi / 4.0)
+        d_f = sector_min(0.0)
+
+        # 前方の他車 (LiDAR は壁しか見ないので明示的に反映)
+        opp = getattr(self, '_opp_rel', None)
+        if opp is not None and opp['ahead'] and abs(opp['ly']) < 0.18:
+            d_f = min(d_f, math.hypot(opp['lx'], opp['ly']))
+
+        self._pub_range(self.pub_tof_l, stamp, 'tof_left', d_l, self.lidar_max)
+        self._pub_range(self.pub_tof_r, stamp, 'tof_right', d_r, self.lidar_max)
+        self._pub_range(self.pub_tof_fl, stamp, 'tof_fl', d_fl, self.lidar_max)
+        self._pub_range(self.pub_tof_fr, stamp, 'tof_fr', d_fr, self.lidar_max)
+        self._pub_range(self.pub_sonar, stamp, 'sonar_front', d_f,
+                        self.lidar_max, Range.ULTRASOUND)
+
+    # =================================================================
+    def _publish_mag(self, stamp):
+        """
+        地磁気 (AK8963 相当) を車体座標で配信する。
+
+        水平磁場を車体座標へ回し、ハードアイアン(固定オフセット)と
+        ノイズを載せる。会場の鉄骨/SUS支柱を模した擾乱ゾーンでは
+        方位がでたらめになるので、pose_fusion 側で弾けるかを試せる。
+        """
+        # 磁北方向 (odom 座標) に対する車体ヨー
+        head = self.yaw - self.mag_decl
+        bx = self.mag_field * math.cos(-head)
+        by = self.mag_field * math.sin(-head)
+
+        zx, zy, zr, zamp = self.mag_zone
+        if zr > 0.0 and math.hypot(self.x - zx, self.y - zy) < zr:
+            # 擾乱: 位置で決まる固定方向の大きな付加磁場
+            ang = 2.7 * self.x + 1.9 * self.y
+            bx += zamp * math.cos(ang)
+            by += zamp * math.sin(ang)
+
+        bx += self.mag_hard_iron[0] + float(self.rng.normal(0, self.mag_noise))
+        by += self.mag_hard_iron[1] + float(self.rng.normal(0, self.mag_noise))
+
+        m = MagneticField()
+        m.header.stamp = stamp
+        m.header.frame_id = 'imu_link'
+        # ROS の MagneticField は [T]。uT から変換する。
+        m.magnetic_field.x = bx * 1e-6
+        m.magnetic_field.y = by * 1e-6
+        m.magnetic_field.z = -20.0e-6      # 伏角ぶんの鉛直成分 (方位には使わない)
+        self.pub_mag.publish(m)
+
+    # =================================================================
     def publish_perception(self):
         """
         コースの真値から LaneInfo を生成する。
@@ -376,6 +1402,11 @@ class VehicleSim(Node):
         """
         stamp = self.get_clock().now().to_msg()
         gim = getattr(self, '_gimmick', None)
+
+        # 本物の lane_detector に /lane_info を明け渡している場合は出さない
+        if not self.publish_lane:
+            self._publish_arrow(stamp, gim)
+            return
 
         lane = LaneInfo()
         lane.header.stamp = stamp
@@ -400,10 +1431,23 @@ class VehicleSim(Node):
         lane.lookahead_m = 0.55
         lane.cross_track_error_m = float(-d)
         lane.heading_error_rad = float(heading_err)
-        lane.free_distance_m = 0.9
-        lane.corridor_width_m = 0.35 if gim == 'NARROW' else self.course.width
-        lane.left_margin_m = float(self.course.half - d)
-        lane.right_margin_m = float(self.course.half + d)
+        # 前方の見通し距離を実際の前方クリアランスで与える (カメラ相当)。
+        # 直線では大きく (=速く走れる)、カーブ/ヘアピン手前では自然に短くなり
+        # lane_follow の v_sight が手前で減速する (①早めの減速を暗黙に実現)。
+        lane.free_distance_m = float(raycast(self.segs, self.x, self.y,
+                                             self.yaw, 3.0))
+        # コリドー幅と左右余裕は **実際の壁からレイキャストで** 出す。
+        # ギミック名で 0.35m を返すやり方だと、予選ラウンドのように
+        # ⑤狭い道の中央仕切りを外した条件で「狭くないのに狭い」と誤って
+        # 伝わり、下流 (zone_estimator の NARROW 判定) が実際の測距と
+        # 食い違ってしまう。
+        m_l = float(raycast(self.segs, self.x, self.y,
+                            self.yaw + math.pi / 2.0, 2.0))
+        m_r = float(raycast(self.segs, self.x, self.y,
+                            self.yaw - math.pi / 2.0, 2.0))
+        lane.corridor_width_m = float(min(m_l + m_r, 2.0))
+        lane.left_margin_m = m_l
+        lane.right_margin_m = m_r
 
         # 前方の中心線サンプル
         pts = []
@@ -430,6 +1474,10 @@ class VehicleSim(Node):
         self._publish_arrow(stamp, gim)
 
     def _publish_arrow(self, stamp, gim):
+        # use_camera のときは本物の arrow_detector が /arrow_sign を出すので
+        # 偽の矢印は publish しない (トピック衝突を避ける)。
+        if self.use_camera:
+            return
         a = ArrowSign()
         a.header.stamp = stamp
         if gim == 'ARROW_GATE':

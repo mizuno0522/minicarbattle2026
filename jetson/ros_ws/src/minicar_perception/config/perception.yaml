@@ -26,12 +26,18 @@ lane_detector:
     use_clahe: true
     dark_brightness_threshold: 45.0   # これ以下はトンネル扱いで ToF に委譲
     debug_view: false            # 試走時は true にして rqt_image_view で確認
-    process_rate_hz: 20.0
+    process_rate_hz: 10.0        # 走路は測距主体なので画像処理は控えめ
 
 arrow_detector:
   ros__parameters:
     roi_top: 0.10
-    roi_bottom: 0.70
+    # 掲示板の下端は床から 65cm (レギュレーション p.30) で、カメラ (高さ
+    # 12cm) より高い = 必ず地平線より上に写る。逆に床の物は必ず地平線より
+    # 下。⑦でこぼこ道の青いマット (p.31) が「左=シアン」と紛らわしいので、
+    # 地平線より下は初めから見ない (この構成では 0.42 が地平線)。
+    # 0.47 だと、遠くのマットが地平線のすぐ下に細い帯として写り、
+    # 「左=シアン」として拾ってしまうのを実測で確認した。
+    roi_bottom: 0.42
     min_aspect: 2.2
     max_aspect: 9.0
     min_width_px: 26
@@ -40,6 +46,8 @@ arrow_detector:
     max_fill_ratio: 0.75
     bright_offset: 28.0          # ★「最も薄い色」表示なので現地で要調整
     bright_min_abs: 55.0
+    sign_sat_min: 90            # 標識候補に要求する彩度 (白いウォールを除く)
+    sign_val_min: 90
     sat_boost: true
     peak_margin: 0.06
     vote_window: 9
@@ -47,7 +55,7 @@ arrow_detector:
     sign_width_m: 0.93
     focal_px: 530.0              # ★ キャリブレーション後の fx に合わせる
     debug_view: false
-    process_rate_hz: 15.0
+    process_rate_hz: 8.0         # 矢印は毎周1回見えれば足りる (負荷削減)
 
 surface_estimator:
   ros__parameters:
@@ -70,13 +78,20 @@ zone_estimator:
     rate_hz: 20.0
     tunnel_enter_brightness: 42.0   # ★ トンネル内で /camera/brightness を実測
     tunnel_exit_brightness: 75.0
-    tunnel_min_distance_m: 1.2      # トンネル奥行 1.95m の 6 割
+    tunnel_min_distance_m: 3.3      # 物理1.95m+出口カーブ分。wall_follow(LiDAR)でヘアピンを曲がりきってからカメラへ引き継ぐ(出口の向きズレ対策)
     light_std_threshold: 22.0
     light_window: 30
-    narrow_enter_width_m: 0.42
-    narrow_exit_width_m: 0.55
+    # ⑤狭い道の実際の通路幅は 0.78m (中央仕切りと外壁の間)。他のレーンは
+    # 1.3〜1.6m あるので、0.85/1.00 で切り分けられる。旧値 (0.42/0.55) は
+    # sim が「狭い道では幅0.35m」と架空の値を返していた頃の名残で、
+    # 実測ベースにしたら一度も成立しなくなった。
+    narrow_enter_width_m: 0.85
+    narrow_exit_width_m: 1.00
     vehicle_width_m: 0.22        # 左右ToFから通路幅を出す際に足す車幅
     arrow_gate_distance_m: 3.0
+    arrow_gate_min_distance_m: 0.8   # 標識が近づいてROIから外れても寄せを維持する
+    arrow_gate_hold_s: 2.0           # 検出ロストの猶予 (狭い道の分岐に着けば即明け渡す)
+    arrow_gate_max_distance_m: 5.0   # 保持の上限 (狭い道が来ない場合の保険)
     min_zone_distance_m: 0.30
     zone_progress_map: ''
     progress_weight: 0.0
@@ -110,7 +125,7 @@ opponent_detector:
     vote_ratio: 0.5
     distance_lpf_alpha: 0.5
     debug_view: false
-    process_rate_hz: 15.0
+    process_rate_hz: 8.0         # 他車は 8Hz で追えば足りる (負荷削減)
 
 parking_detector:
   ros__parameters:
@@ -125,4 +140,4 @@ parking_detector:
     smooth_alpha: 0.4
     vehicle_half_width_m: 0.11
     debug_view: false
-    process_rate_hz: 15.0
+    process_rate_hz: 8.0         # 駐車は最後の1回だけなので低レートで足りる

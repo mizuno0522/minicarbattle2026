@@ -29,6 +29,8 @@ cmd_arbiter:
     front_speed_limit: true
     front_stop_distance_m: 0.18
     front_slow_distance_m: 0.60
+    # 脱出中は前方距離で速度を絞らない (絞ると壁際から出られない)
+    front_limit_exempt_sources: ['recovery']
     front_min_speed_mps: 0.25
     # 前方が他車と分かっている場合は完全停止させず追走できる下限を残す
     opponent_follow_min_speed_mps: 0.30
@@ -44,9 +46,10 @@ lane_follow_controller:
     max_steer_rad: 0.42            # ★ TT-02 の実舵角上限を実測して設定
     steer_norm_per_rad: 2.38       # = 1.0 / max_steer_rad
 
-    v_max: 2.2                     # ★ 試走で徐々に上げる。初回は 1.2 程度から
+    v_max: 2.6                     # ★ prog33はwall_followで曲がりきる設計なのでvmaxは直線専用に上げられる
     v_min: 0.5
-    lateral_accel_limit: 4.0       # ★ カーペット上のグリップ限界から決める
+    lateral_accel_limit: 4.0       # ★ 膨らみは post_tunnel_settle で抑えるのでカーブ速度は戻す
+    sight_speed_gain: 2.0          # 見通し速度上限の係数 (直線を速く。1.6→2.0)
     v_start: 0.8
     start_ramp_s: 0.6
 
@@ -69,8 +72,15 @@ wall_follow_controller:
     center_kd: 0.35
     single_side_target_m: 0.22
     single_side_kp: 2.6
+    single_side_max_m: 0.45        # これより遠い壁は外壁とみなし追従しない
     max_steer_rad: 0.42
     steer_norm_per_rad: 2.38
+
+    # 前方45度斜めToFによるカーブ先読み操舵。ヘアピン(トンネル)で外壁を手前
+    # 検知して内側へ切る主役。真横ToFだけでは曲がりきれないので強めにする。
+    diag_kp: 0.7
+    diag_max_valid_range_m: 1.8
+    v_tunnel: 0.85                 # ① LiDARで両壁を見るので高速でもヘアピンを曲がれる(1.2は後カーブが追従不能)
 
     v_nominal: 0.9                 # ① トンネル内は視界がないので控えめに
     v_narrow: 0.6
@@ -79,10 +89,17 @@ wall_follow_controller:
     front_stop_distance_m: 0.2
 
     sensor_timeout_s: 0.4
-    max_valid_range_m: 1.2         # VL53L1X Short モードの有効上限
+    # 固定ToF(VL53L1X)なら1.2mだが、LiDAR併用時は遠い壁も信頼できるので広め。
+    # ヘアピン頂点で内壁・外壁の両方を採用して両側センタリングを効かせる。
+    max_valid_range_m: 2.5
 
 recovery_controller:
   ros__parameters:
+    # --- 後退の切り上げ (Gemini 提案の幾何アプローチ) ---
+    steer_preset_s: 0.15          # 動く前に舵を切り切る (アクチュエータ遅れ)
+    target_yaw_change_rad: 0.61   # 約35度。これだけ向きが変われば前進へ
+    rear_clear_m: 0.12            # 後方の最低余裕 (LiDAR がある場合に判定)
+    use_scan_rear: true
     # 「3秒以上のスタック」で救済扱いになるため、
     # BACK + TURN + VERIFY の 1 サイクルを 1.7 秒以内に収めている
     back_time_s: 0.55

@@ -1,0 +1,307 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+大域走路 (ルート) の生成。config/route.yaml を作る。
+
+コースの中心線をそのまま走るのではなく、ギミックごとの事情を織り込んだ
+「走りたいライン」を作る。コース形状 (minicar_sim/course.py) は物理の真値で
+触らない。ここで作るのは意図の側。
+
+織り込んでいる事情 (レギュレーション p.24 の実測領域):
+  ④低μ/高μ路  内側が滑り板 (低μ)、外側が人工芝 (高μ)。境界を跨ぐと
+               左右輪の摩擦が違ってスピンするので、**外側 (芝) に寄せて**
+               片側の路面だけで走る。
+  ⑦でこぼこ道  内側だけに設置されている。外側に寄せて避ける。
+  ②坂道       斜めに乗ると片輪から乗り上げて姿勢を崩す。
+               **直角に入り、直角に出る**。そのぶん手前で早めに向きを変える
+               (大回り) ほうが安定する。
+
+  python3 make_route.py            # route.yaml を作り直す
+  python3 make_route.py --plot /tmp/route.png   # 確認用の画像も出す
+"""
+
+import argparse
+import math
+import os
+import sys
+
+import numpy as np
+import yaml
+
+sys.path.insert(0, '/home/jetson/ros_ws/src/minicar_sim/scripts')
+from course import default_course, WALLS_M
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+OUT = os.path.join(HERE, '..', 'config', 'route.yaml')
+
+# --- 図面から実測したギミック領域 (x0, y0, x1, y1) ---
+# ④人工芝の全体は x 8.44〜10.23 / y 3.24〜6.33 だが、寄せる対象は
+# 「④を north 方向に通過する区間」だけに限る。全体を対象にすると、
+# 同じ箱に入る L3 レーン (y≈3.98 を west へ走る区間) まで引っ張られて
+# ルートが遠回りする (実際にそうなった)。
+TURF = (8.90, 4.15, 10.23, 6.15)
+ROUGH = (0.92, 2.61, 1.71, 4.15)      # ⑦でこぼこ道 (内側のみ)
+SLOPE = (6.14, 2.84, 7.81, 3.70)      # ②坂道
+# ④滑り板の南側を東西に横切る区間 (L3 レーン)。ここも避ける必要がある。
+MU_CROSS = (8.20, 3.80, 9.60, 4.20)
+MU_CROSS_Y = 3.74        # 滑り板 (y0=3.93) から車体半幅+0.08 だけ南
+
+# --- 寄せの目標 (車体半幅 0.11m + 余裕を見た中心線の位置) ---
+# 寄せ先は「左右のマージンが等しくなる位置」に置く。片側だけ余裕があっても、
+# 追従誤差 (最大 0.35m) が出た瞬間に狭い側へ乗り上げるため。
+#   ④: 滑り板の外縁 9.36 と 外壁 10.28 の間 → 車体半幅0.11を引いて中央
+MU_TARGET_X = 9.82        # 滑り板から 0.35m / 外壁から 0.35m
+#   ⑦: 外壁 0.00 と でこぼこ 0.92 の間
+ROUGH_TARGET_X = 0.46     # でこぼこから 0.35m / 外壁から 0.35m
+SLOPE_CROSS_X = 7.00      # 坂道を直角に横断する x
+SLOPE_APPROACH = 0.55     # 坂道の上下でこれだけ直進してから曲がる (直角進入)
+
+
+def in_box(x, y, box, margin=0.0):
+    return (box[0] - margin <= x <= box[2] + margin
+            and box[1] - margin <= y <= box[3] + margin)
+
+
+def _runs(flags):
+    """True が続く区間を (開始, 終了) の添字で返す (閉ループとして扱わない)。"""
+    runs, i, n = [], 0, len(flags)
+    while i < n:
+        if flags[i]:
+            j = i
+            while j + 1 < n and flags[j + 1]:
+                j += 1
+            runs.append((i, j))
+            i = j + 1
+        else:
+            i += 1
+    return runs
+
+
+def shift_region(pts, box, target_x, taper_m=1.6):
+    """
+    領域を通っている区間だけ、x を target_x へ寄せる。
+
+    重要: 判定は「領域の中に居るか (x も y も)」で行い、寄せの戻しは
+    **経路に沿った距離** で行う。y だけで判定すると、蛇行コースでは
+    同じ y を通る別レーン (反対側の車線) まで一緒に引っ張られて、
+    ルートが壁を突き抜ける (実際にそうなった)。
+    """
+    p = list(pts)
+    # 領域の 0.15m 手前から「中」とみなし、寄せ戻しの taper を長め (1.6m) に
+    # 取ることで、領域に入る前に寄せ終わる。margin を大きくしすぎると
+    # 関係ない区間まで巻き込んで壁に寄る (実測: 壁まで 0.018m まで詰めた)。
+    inside = [in_box(x, y, box, margin=0.15) for x, y in p]
+    if not any(inside):
+        return p
+    seg = [0.0] + [math.hypot(p[i][0] - p[i-1][0], p[i][1] - p[i-1][1])
+                   for i in range(1, len(p))]
+    out = list(p)
+    for i0, i1 in _runs(inside):
+        # 前後に taper_m ぶんの区間を足して、そこで滑らかに戻す
+        j0 = i0
+        d = 0.0
+        while j0 > 0 and d < taper_m:
+            d += seg[j0]
+            j0 -= 1
+        j1 = i1
+        d = 0.0
+        while j1 < len(p) - 1 and d < taper_m:
+            j1 += 1
+            d += seg[j1]
+        for k in range(j0, j1 + 1):
+            if i0 <= k <= i1:
+                w = 1.0
+            elif k < i0:
+                # i0 までの距離で線形に立ち上げる
+                dd = sum(seg[k+1:i0+1])
+                w = max(0.0, 1.0 - dd / taper_m)
+            else:
+                dd = sum(seg[i1+1:k+1])
+                w = max(0.0, 1.0 - dd / taper_m)
+            x, y = out[k]
+            out[k] = (x + w * (target_x - x), y)
+    return out
+
+
+def perpendicular_slope(pts, box, cross_x, approach, taper_m=1.2):
+    """
+    坂道を直角に横断する形に差し替える。
+
+    坂を斜めに乗ると片輪から乗り上げて姿勢を崩すので、坂の上では
+    真っ直ぐ (x 一定) にする。手前と出口は taper で戻すため、結果として
+    早めに向きを変える「大回り」になる。
+
+    ここも判定は坂道の箱の中に居る区間だけに限る (y だけで判定すると
+    別レーンを巻き込む)。
+    """
+    p = list(pts)
+    inside = [in_box(x, y, box, margin=approach) and (box[0] - 0.6 <= x <= box[2] + 0.6)
+              for x, y in p]
+    if not any(inside):
+        return p
+    seg = [0.0] + [math.hypot(p[i][0] - p[i-1][0], p[i][1] - p[i-1][1])
+                   for i in range(1, len(p))]
+    out = list(p)
+    for i0, i1 in _runs(inside):
+        j0, d = i0, 0.0
+        while j0 > 0 and d < taper_m:
+            d += seg[j0]; j0 -= 1
+        j1, d = i1, 0.0
+        while j1 < len(p) - 1 and d < taper_m:
+            j1 += 1; d += seg[j1]
+        for k in range(j0, j1 + 1):
+            if i0 <= k <= i1:
+                w = 1.0
+            elif k < i0:
+                w = max(0.0, 1.0 - sum(seg[k+1:i0+1]) / taper_m)
+            else:
+                w = max(0.0, 1.0 - sum(seg[i1+1:k+1]) / taper_m)
+            x, y = out[k]
+            out[k] = (x + w * (cross_x - x), y)
+    return out
+
+
+def shift_region_y(pts, box, target_y, taper_m=0.9):
+    """shift_region の y 版 (東西に走る区間を南北へ寄せる)。"""
+    p = list(pts)
+    inside = [in_box(x, y, box, margin=0.05) for x, y in p]
+    if not any(inside):
+        return p
+    seg = [0.0] + [math.hypot(p[i][0] - p[i-1][0], p[i][1] - p[i-1][1])
+                   for i in range(1, len(p))]
+    out = list(p)
+    for i0, i1 in _runs(inside):
+        j0, d = i0, 0.0
+        while j0 > 0 and d < taper_m:
+            d += seg[j0]; j0 -= 1
+        j1, d = i1, 0.0
+        while j1 < len(p) - 1 and d < taper_m:
+            j1 += 1; d += seg[j1]
+        for k in range(j0, j1 + 1):
+            if i0 <= k <= i1:
+                w = 1.0
+            elif k < i0:
+                w = max(0.0, 1.0 - sum(seg[k+1:i0+1]) / taper_m)
+            else:
+                w = max(0.0, 1.0 - sum(seg[i1+1:k+1]) / taper_m)
+            x, y = out[k]
+            out[k] = (x, y + w * (target_y - y))
+    return out
+
+
+def resample(pts, step=0.06):
+    """等間隔に打ち直す (経路長ベースの参照に使うため)。"""
+    p = np.asarray(pts, float)
+    seg = np.hypot(*(p[1:] - p[:-1]).T)
+    cum = np.concatenate([[0.0], np.cumsum(seg)])
+    total = cum[-1]
+    n = max(8, int(total / step))
+    s = np.linspace(0.0, total, n, endpoint=False)
+    x = np.interp(s, cum, p[:, 0])
+    y = np.interp(s, cum, p[:, 1])
+    return list(zip(x, y))
+
+
+def smooth(pts, iters=60, w=0.25):
+    """折れを丸める (両隣との平均へ少しずつ寄せる。閉ループとして扱う)。"""
+    p = np.asarray(pts, float)
+    for _ in range(iters):
+        prev = np.roll(p, 1, axis=0)
+        nxt = np.roll(p, -1, axis=0)
+        p = (1 - w) * p + w * 0.5 * (prev + nxt)
+    return [(float(a), float(b)) for a, b in p]
+
+
+def min_wall_clearance(pts):
+    """ルート上の点から壁までの最小距離 (安全確認用)。"""
+    w = np.asarray(WALLS_M, float)
+    a = w[:, :2]
+    b = w[:, 2:]
+    ab = b - a
+    L2 = np.maximum(1e-9, (ab * ab).sum(axis=1))
+    worst = 1e9
+    for x, y in pts:
+        t = np.clip(((np.array([x, y]) - a) * ab).sum(axis=1) / L2, 0, 1)
+        proj = a + t[:, None] * ab
+        d = np.hypot(proj[:, 0] - x, proj[:, 1] - y).min()
+        worst = min(worst, d)
+    return worst
+
+
+def build(use_shortcut):
+    course = default_course(use_shortcut=use_shortcut)
+    pts = [(float(x), float(y)) for x, y in course.center]
+
+    # ④ 低μ/高μ: 外側 (人工芝) に寄せて、境界を跨がない
+    pts = shift_region(pts, TURF, MU_TARGET_X)
+    # ④ 滑り板の南側を東西に横切る区間 (L3 レーン, y≈3.98)。
+    #    北向き通過区間だけ寄せていたら、この横断部で滑り板の南端を
+    #    踏んでいた (実測 x 8.42〜9.06, y≈4.05 で 6.4% 乗り上げ)。
+    #    滑り板 y0=3.93 の手前を通るよう、少し南へずらす。
+    pts = shift_region_y(pts, MU_CROSS, MU_CROSS_Y)
+    # ⑦ でこぼこ道: 内側だけなので外側へ避ける
+    pts = shift_region(pts, ROUGH, ROUGH_TARGET_X)
+    # ② 坂道: 直角に入って直角に出る (ショートカット経路のときだけ通る)
+    if use_shortcut:
+        pts = perpendicular_slope(pts, SLOPE, SLOPE_CROSS_X, SLOPE_APPROACH)
+
+    pts = smooth(resample(pts, 0.06), iters=10, w=0.2)
+    return pts, course
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--out', default=OUT)
+    ap.add_argument('--plot', default='')
+    a = ap.parse_args()
+
+    data = {}
+    for name, sc in (('shortcut', True), ('outer', False)):
+        pts, course = build(sc)
+        seg = np.hypot(*(np.diff(np.asarray(pts), axis=0)).T)
+        clr = min_wall_clearance(pts)
+        data[name] = dict(
+            waypoints=[[round(x, 3), round(y, 3)] for x, y in pts],
+            total_length_m=round(float(seg.sum()), 3),
+            width_m=float(course.half * 2))
+        print(f'{name:9s}: {len(pts)}点 全長 {seg.sum():.2f}m '
+              f'壁までの最小距離 {clr:.3f}m '
+              f'{"★車体半幅0.11mを割っている" if clr < 0.13 else "OK"}')
+
+    with open(a.out, 'w') as f:
+        f.write('# 大域走路 (ルート)。make_route.py が生成する。手で編集しない。\n'
+                '# コースの中心線に、ギミックごとの走り方を織り込んである:\n'
+                '#   ④低μ/高μ … 外側(人工芝)に寄せて境界を跨がない\n'
+                '#   ⑦でこぼこ … 内側だけなので外側へ避ける\n'
+                '#   ②坂道     … 直角に入って直角に出る (手前で早めに向きを変える)\n')
+        yaml.safe_dump(data, f, sort_keys=False, default_flow_style=None)
+    print('wrote', os.path.abspath(a.out))
+
+    if a.plot:
+        import cv2
+        S = 110
+        W, H = int(11.0 * S), int(7.0 * S)
+        img = np.full((H, W, 3), 245, np.uint8)
+        def px(x, y): return int(x * S), int(H - y * S)
+        for name, box, col in (('turf', TURF, (140, 220, 140)),
+                               ('rough', ROUGH, (230, 220, 140)),
+                               ('slope', SLOPE, (150, 200, 240))):
+            cv2.rectangle(img, px(box[0], box[1]), px(box[2], box[3]), col, -1)
+        import sys as _s
+        _s.path.insert(0, '/home/jetson/ros_ws/src/minicar_sim/scripts')
+        from course import WALL_COLORS
+        for i, (x0, y0, x1, y1) in enumerate(WALLS_M):
+            c = (40, 40, 200) if WALL_COLORS[i] == 'red' else (90, 90, 90)
+            cv2.line(img, px(x0, y0), px(x1, y1), c, 3)
+        base = default_course(True).center
+        for p, q in zip(base[:-1], base[1:]):
+            cv2.line(img, px(*p), px(*q), (180, 180, 180), 1)
+        pts, _ = build(True)
+        for p, q in zip(pts[:-1], pts[1:]):
+            cv2.line(img, px(*p), px(*q), (0, 140, 0), 2)
+        cv2.imwrite(a.plot, img)
+        print('plot', a.plot)
+
+
+if __name__ == '__main__':
+    main()

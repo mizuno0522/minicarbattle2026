@@ -131,12 +131,15 @@ class OpponentDetector(Node):
 
         img_qos = QoSProfile(reliability=QoSReliabilityPolicy.BEST_EFFORT,
                              history=QoSHistoryPolicy.KEEP_LAST, depth=1)
+        # センサ (ToF / 超音波) は実機ドライバに合わせ BEST_EFFORT で購読する
+        sensor_qos = QoSProfile(reliability=QoSReliabilityPolicy.BEST_EFFORT,
+                                history=QoSHistoryPolicy.KEEP_LAST, depth=1)
 
         self.create_subscription(Image, '/camera/image_raw', self.cb_image, img_qos)
         self.create_subscription(LaneInfo, '/lane_info', self.cb_lane, 10)
-        self.create_subscription(Range, '/sensors/sonar_front', self.cb_front, 10)
-        self.create_subscription(Range, '/sensors/tof_left', self.cb_tof_l, 10)
-        self.create_subscription(Range, '/sensors/tof_right', self.cb_tof_r, 10)
+        self.create_subscription(Range, '/sensors/sonar_front', self.cb_front, sensor_qos)
+        self.create_subscription(Range, '/sensors/tof_left', self.cb_tof_l, sensor_qos)
+        self.create_subscription(Range, '/sensors/tof_right', self.cb_tof_r, sensor_qos)
         self.create_subscription(Odometry, '/odom', self.cb_odom, 10)
 
         self.pub = self.create_publisher(OpponentInfo, '/opponent_info', 10)

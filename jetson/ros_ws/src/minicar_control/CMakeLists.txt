@@ -11,6 +11,7 @@ find_package(minicar_msgs REQUIRED)
 install(PROGRAMS
   scripts/cmd_arbiter.py
   scripts/lane_follow_controller.py
+  scripts/path_follow_controller.py
   scripts/wall_follow_controller.py
   scripts/recovery_controller.py
   scripts/parking_controller.py

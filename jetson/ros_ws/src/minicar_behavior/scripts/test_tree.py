@@ -146,6 +146,18 @@ class FakeContext:
         self._arrow = ArrowSign.DIR_UNKNOWN
         self._opponent_ahead = False
         self.opponent = None
+        # 経路計画とフュージョン (既定は「無い」= PlannedDrive 枝は通らない)
+        self.plan = None
+        self.fusion = None
+        self._plan_valid = False
+        self._fusion_sources = 0
+        # 本体 (BTContext) と同じ、ティック単位のヒステリシス
+        self.plan_usable = False
+        self._plan_ok_n = 0
+        self._plan_ng_n = 0
+        self.plan_min_clearance = 0.10
+        self.plan_on_ticks = 3
+        self.plan_off_ticks = 6
 
         self.active_controller = ''
         self.gate_direction = 0
@@ -181,10 +193,38 @@ class FakeContext:
     def opponent_ahead(self):
         return self._opponent_ahead
 
+    @property
+    def plan_valid(self):
+        return self._plan_valid
+
+    @property
+    def plan_blocked(self):
+        return self.plan is not None and bool(self.plan.blocked)
+
+    @property
+    def fusion_fresh(self):
+        return self.fusion is not None
+
     def begin_tick(self):
         self.active_controller = ''
         self.gate_direction = 0
         self.drive_cmds = []
+        self._update_plan_gate()
+
+    def _update_plan_gate(self):
+        raw = (self.plan_valid
+               and self.plan.clearance_m >= self.plan_min_clearance)
+        if raw:
+            self._plan_ok_n += 1
+            self._plan_ng_n = 0
+        else:
+            self._plan_ng_n += 1
+            self._plan_ok_n = 0
+        if self.plan_usable:
+            if self._plan_ng_n >= self.plan_off_ticks:
+                self.plan_usable = False
+        elif self._plan_ok_n >= self.plan_on_ticks:
+            self.plan_usable = True
 
     def end_tick(self):
         pass
@@ -265,6 +305,16 @@ def main():
                 elif k == 'opponent_ahead':
                     ctx._opponent_ahead = v
                     ctx.opponent = types.SimpleNamespace(distance_m=0.6) if v else None
+                elif k == 'plan':
+                    # (valid, clearance_m) のタプルで指定する
+                    valid, clearance = v
+                    ctx._plan_valid = bool(valid)
+                    ctx.plan = types.SimpleNamespace(
+                        valid=bool(valid), clearance_m=float(clearance),
+                        blocked=not bool(valid))
+                elif k == 'fusion_sources':
+                    ctx._fusion_sources = int(v)
+                    ctx.fusion = types.SimpleNamespace(range_sources=int(v))
                 elif k == 'lane_valid':
                     ctx._lane_valid = v
                     ctx.lane = types.SimpleNamespace(
@@ -412,6 +462,60 @@ def main():
         s(mode=RaceStatus.MODE_FINAL, opponent_ahead=True,
           phase=RaceStatus.PHASE_PARKING),
         expect_controller='parking', verbose=verbose))
+
+    # --- 経路計画 (センサフュージョン格子) ---
+    results.append(scenario(
+        "経路計画が有効 → path_follow で走る (3ティック連続で成立)",
+        s(zone=ZoneState.ZONE_NORMAL, plan=(True, 0.30), fusion_sources=2),
+        expect_controller='path_follow', expect_state='PLANNED',
+        ticks=4, verbose=verbose))
+
+    results.append(scenario(
+        "経路計画は 1 ティックだけでは採用しない (ヒステリシス)",
+        s(zone=ZoneState.ZONE_NORMAL, plan=(True, 0.30), fusion_sources=2),
+        expect_controller='lane_follow', ticks=1, verbose=verbose))
+
+    results.append(scenario(
+        "経路が塞がれている → 反応制御 (lane_follow) へ落ちる",
+        s(zone=ZoneState.ZONE_NORMAL, plan=(False, 0.0), fusion_sources=2),
+        expect_controller='lane_follow', expect_state='LANE_FOLLOW',
+        verbose=verbose))
+
+    results.append(scenario(
+        "経路はあるがクリアランス不足 → 反応制御へ落ちる",
+        s(zone=ZoneState.ZONE_NORMAL, plan=(True, 0.05), fusion_sources=2),
+        expect_controller='lane_follow', verbose=verbose))
+
+    results.append(scenario(
+        "測距が全滅 (格子が空) → 経路計画を信用しない",
+        s(zone=ZoneState.ZONE_NORMAL, plan=(True, 0.30), fusion_sources=0),
+        expect_controller='lane_follow', verbose=verbose))
+
+    results.append(scenario(
+        "①トンネル + 測距の経路あり → 経路追従で走る (測距主体)",
+        s(zone=ZoneState.ZONE_TUNNEL, lane_valid=False,
+          plan=(True, 0.30), fusion_sources=2),
+        expect_controller='path_follow', expect_state='TUNNEL_PLAN',
+        ticks=4, verbose=verbose))
+
+    results.append(scenario(
+        "①トンネル + 経路が塞がれた → ToF 壁沿いへ退避",
+        s(zone=ZoneState.ZONE_TUNNEL, lane_valid=False,
+          plan=(False, 0.0), fusion_sources=2),
+        expect_controller='wall_follow', expect_state='TUNNEL_TOF',
+        ticks=4, verbose=verbose))
+
+    results.append(scenario(
+        "スタックは経路計画より優先",
+        s(stuck=True, zone=ZoneState.ZONE_NORMAL,
+          plan=(True, 0.30), fusion_sources=2),
+        expect_controller='recovery', verbose=verbose))
+
+    results.append(scenario(
+        "カメラ全損でも格子と経路があれば path_follow で走れる",
+        s(zone=ZoneState.ZONE_NORMAL, lane_valid=False,
+          plan=(True, 0.25), fusion_sources=1),
+        expect_controller='path_follow', ticks=4, verbose=verbose))
 
     # --- 通常路とフォールバック ---
     results.append(scenario(

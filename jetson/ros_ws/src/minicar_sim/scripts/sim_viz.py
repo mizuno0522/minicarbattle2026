@@ -42,7 +42,8 @@ from minicar_msgs.msg import OpponentInfo, LaneInfo, DriveCommand
 
 from collections import deque
 
-from course import default_course
+from course import (default_course, GIMMICK_AREAS, LIGHT_POS, LIGHT_RIG,
+                    ARROW_SIGN)
 
 
 # ギミックごとの色 (RViz のラベル)
@@ -50,7 +51,7 @@ ZONE_COLORS = {
     'TUNNEL':        (0.30, 0.45, 0.85),
     'LIGHT_DISTURB': (0.90, 0.70, 0.20),
     'MU_LOW':        (0.55, 0.40, 0.75),
-    'ROUGH':         (0.80, 0.45, 0.25),
+    'ROUGH':         (0.30, 0.75, 0.93),
     'ARROW_GATE':    (0.30, 0.70, 0.40),
     'NARROW':        (0.85, 0.35, 0.30),
     'SLOPE':         (0.40, 0.60, 0.85),
@@ -85,6 +86,8 @@ class SimViz(Node):
         self.declare_parameter('vehicle_length_m', 0.47)
         self.declare_parameter('vehicle_width_m', 0.22)
         self.declare_parameter('use_shortcut', True)
+        # 予選ラウンドは⑤狭い道の中央仕切りが無い (矢印は進行方向のみ)
+        self.declare_parameter('narrow_divider', True)
         self.declare_parameter('wheelbase_m', 0.257)      # TT-02
         self.declare_parameter('max_steer_rad', 0.42)     # 舵角いっぱい
         self.declare_parameter('speed_color_max_mps', 2.5)  # 軌跡が赤になる速度
@@ -100,13 +103,16 @@ class SimViz(Node):
         self.trail_min_dist = float(p('trail_min_dist_m').value)
 
         self.course = default_course(
-            use_shortcut=bool(self.get_parameter('use_shortcut').value))
+            use_shortcut=bool(self.get_parameter('use_shortcut').value),
+            narrow_divider=bool(self.get_parameter('narrow_divider').value))
 
         # --- 入力 ---
         self.opp = None
         self.lane = None
         self.tof_l = None
         self.tof_r = None
+        self.tof_fl = None
+        self.tof_fr = None
         self.sonar = None
         self.state = ''
         self.lap = 0
@@ -124,6 +130,8 @@ class SimViz(Node):
         self.create_subscription(LaneInfo, '/lane_info', self.cb_lane, 10)
         self.create_subscription(Range, '/sensors/tof_left', self.cb_tl, sensor_qos)
         self.create_subscription(Range, '/sensors/tof_right', self.cb_tr, sensor_qos)
+        self.create_subscription(Range, '/sensors/tof_fl', self.cb_tfl, sensor_qos)
+        self.create_subscription(Range, '/sensors/tof_fr', self.cb_tfr, sensor_qos)
         self.create_subscription(Range, '/sensors/sonar_front', self.cb_sn, sensor_qos)
         self.create_subscription(String, '/behavior/state', self.cb_state, 10)
         self.create_subscription(Int32, '/lap_count', self.cb_lap, 10)
@@ -150,6 +158,12 @@ class SimViz(Node):
 
     def cb_tr(self, msg):
         self.tof_r = msg.range
+
+    def cb_tfl(self, msg):
+        self.tof_fl = msg.range
+
+    def cb_tfr(self, msg):
+        self.tof_fr = msg.range
 
     def cb_sn(self, msg):
         self.sonar = msg.range
@@ -195,13 +209,58 @@ class SimViz(Node):
     def _build_static_markers(self):
         arr = []
 
-        # 壁 (p.24 から抽出した SPF材ボード 1 枚ずつ)
+        # ギミックの路面 (レギュレーション p.24 の実測領域)。
+        # 「いま車がどの路面の上にいるか」を目で確かめられるようにする。
+        # 特に④は外側が人工芝(高μ)・内側が滑り板(低μ)で、境界を跨ぐと
+        # 左右輪の摩擦が変わってスピンするため、走路との関係が重要。
+        area_style = {
+            'MU_HIGH': ((0.35, 0.75, 0.35), 0.35, '④人工芝(高μ)'),
+            'MU_LOW':  ((0.90, 0.90, 0.95), 0.55, '④滑り板(低μ)'),
+            # ⑦は 40x80cm の青い風呂マット4枚 (p.31 の写真の色)
+            'ROUGH':   ((0.30, 0.75, 0.93), 0.55, '⑦でこぼこ道'),
+            'SLOPE':   ((0.95, 0.65, 0.25), 0.35, '②坂道'),
+            'TUNNEL':  ((0.25, 0.25, 0.30), 0.45, '①トンネル'),
+            'LIGHT':   ((0.95, 0.85, 0.30), 0.25, '③ライトかく乱'),
+        }
+        for k, (name, x0, y0, x1, y1) in enumerate(GIMMICK_AREAS):
+            rgb, alpha, label = area_style.get(
+                name, ((0.6, 0.6, 0.6), 0.3, name))
+            m = self._base('gimmick_area', k, Marker.CUBE, frame='odom')
+            m.pose.position.x = float((x0 + x1) / 2.0)
+            m.pose.position.y = float((y0 + y1) / 2.0)
+            m.pose.position.z = 0.002 + 0.001 * k     # 重なり順を安定させる
+            m.scale.x = float(x1 - x0)
+            m.scale.y = float(y1 - y0)
+            m.scale.z = 0.001
+            m.color = rgba(*rgb, alpha)
+            arr.append(m)
+            t = self._base('gimmick_area', 100 + k, Marker.TEXT_VIEW_FACING,
+                           frame='odom')
+            t.pose.position.x = float((x0 + x1) / 2.0)
+            t.pose.position.y = float((y0 + y1) / 2.0)
+            t.pose.position.z = 0.16
+            t.scale.z = 0.13
+            t.color = rgba(*rgb, 0.95)
+            t.text = label
+            arr.append(t)
+
+        # 壁 (レギュレーション p.24 の SPF材ボード 1 枚ずつ)。
+        # 実物どおり赤板と白板を板ごとの色で描く (course.WALL_COLORS)。
+        # LINE_LIST は点ごとに色を持てるので、1 本のマーカーで塗り分ける。
         m = self._base('course', 0, Marker.LINE_LIST, frame='odom')
         m.scale.x = 0.035
-        m.color = rgba(0.62, 0.45, 0.28)
-        for x0, y0, x1, y1 in self.course.wall_segments():
+        m.color = rgba(1.0, 1.0, 1.0)
+        wall_colors = getattr(self.course, 'wall_colors', None)
+        red_rgba = rgba(0.85, 0.13, 0.13)
+        white_rgba = rgba(0.95, 0.95, 0.95)
+        for i, (x0, y0, x1, y1) in enumerate(self.course.wall_segments()):
             m.points.append(Point(x=float(x0), y=float(y0), z=0.045))
             m.points.append(Point(x=float(x1), y=float(y1), z=0.045))
+            is_red = (wall_colors is not None and i < len(wall_colors)
+                      and wall_colors[i] == 'red')
+            c = red_rgba if is_red else white_rgba
+            m.colors.append(c)
+            m.colors.append(c)
         arr.append(m)
 
         # スタート/ゴールライン (コース始点)
@@ -254,6 +313,124 @@ class SimViz(Node):
             lbl.color = rgba(*slot_rgb.get(color, (0.8, 0.8, 0.8)))
             lbl.text = name
             arr.append(lbl)
+
+        # ③ライトかく乱のライト本体 (曲がり角中心、高さ40cm)。
+        # 実物は SUS 材 2 本を十字に渡し、その交点にライトを載せる。脚は
+        # 四方の壁の上なので、走路に立つ柱は無い (p.28)。
+        lx, ly, lz = LIGHT_POS
+        bar_z = LIGHT_RIG['bar_z']
+        for k, (dx, dy) in enumerate(((LIGHT_RIG['bar_ew'] / 2.0, 0.0),
+                                      (0.0, LIGHT_RIG['bar_ns'] / 2.0))):
+            bar = self._base('gimmick_area', 202 + k, Marker.LINE_LIST,
+                             frame='odom')
+            bar.scale.x = 0.02
+            bar.color = rgba(0.72, 0.74, 0.78, 0.85)
+            bar.points = [Point(x=float(lx - dx), y=float(ly - dy), z=bar_z),
+                          Point(x=float(lx + dx), y=float(ly + dy), z=bar_z)]
+            for sgn in (-1.0, 1.0):     # 端の脚 (壁の上に立つ)
+                ex, ey = lx + sgn * dx, ly + sgn * dy
+                bar.points += [Point(x=float(ex), y=float(ey), z=bar_z),
+                               Point(x=float(ex), y=float(ey), z=0.0)]
+            arr.append(bar)
+        lamp = self._base('gimmick_area', 200, Marker.SPHERE, frame='odom')
+        lamp.pose.position.x = float(lx)
+        lamp.pose.position.y = float(ly)
+        lamp.pose.position.z = float(lz) + 0.03
+        lamp.scale.x = lamp.scale.y = lamp.scale.z = 0.09
+        lamp.color = rgba(0.95, 0.85, 0.30, 0.95)
+        arr.append(lamp)
+        lamp_t = self._base('gimmick_area', 201, Marker.TEXT_VIEW_FACING,
+                            frame='odom')
+        lamp_t.pose.position.x = float(lx)
+        lamp_t.pose.position.y = float(ly)
+        lamp_t.pose.position.z = float(lz) + 0.18
+        lamp_t.scale.z = 0.12
+        lamp_t.color = rgba(0.95, 0.85, 0.30, 0.95)
+        lamp_t.text = 'ライト(h40cm)'
+        arr.append(lamp_t)
+
+        # ⑥矢印信号の門型フレーム。支柱は狭い道の左右の紅白の板の上。
+        sx = ARROW_SIGN['x']
+        py0, py1 = ARROW_SIGN['post_y']
+        ph = ARROW_SIGN['post_h']
+        bz0 = ARROW_SIGN['board_z0']
+        bz1 = bz0 + ARROW_SIGN['board_h']
+        bw = ARROW_SIGN['board_w'] / 2.0
+        bc = (py0 + py1) / 2.0
+        frame = self._base('gimmick_area', 204, Marker.LINE_LIST, frame='odom')
+        frame.scale.x = 0.02
+        frame.color = rgba(0.72, 0.74, 0.78, 0.9)
+        frame.points = []
+        for py in (py0, py1):           # 支柱
+            frame.points += [Point(x=float(sx), y=float(py), z=0.0),
+                             Point(x=float(sx), y=float(py), z=ph)]
+        frame.points += [Point(x=float(sx), y=float(py0), z=ph),   # 上桟
+                         Point(x=float(sx), y=float(py1), z=ph)]
+        arr.append(frame)
+        board = self._base('gimmick_area', 205, Marker.CUBE, frame='odom')
+        board.pose.position.x = float(sx)
+        board.pose.position.y = float(bc)
+        board.pose.position.z = float((bz0 + bz1) / 2.0)
+        board.scale.x = 0.03
+        board.scale.y = float(2.0 * bw)
+        board.scale.z = float(bz1 - bz0)
+        board.color = rgba(0.12, 0.12, 0.14, 0.95)
+        arr.append(board)
+        board_t = self._base('gimmick_area', 206, Marker.TEXT_VIEW_FACING,
+                             frame='odom')
+        board_t.pose.position.x = float(sx)
+        board_t.pose.position.y = float(bc)
+        board_t.pose.position.z = float(ph + 0.12)
+        board_t.scale.z = 0.12
+        board_t.color = rgba(0.35, 0.75, 0.45, 0.95)
+        board_t.text = '⑥矢印信号(h65-84cm)'
+        arr.append(board_t)
+
+        # 走行軌跡の色 = 速度 の凡例。コースの左外側に縦のカラーバーで置く。
+        # 文字だけの凡例だと「どの色が何 m/s か」が読み取れないため。
+        bar_x, bar_y0, bar_y1 = -0.75, 1.20, 4.20
+        n_seg = 24
+        bar = self._base('legend', 10, Marker.LINE_LIST, frame='odom')
+        bar.scale.x = 0.16
+        bar.color = rgba(1.0, 1.0, 1.0)
+        for k in range(n_seg):
+            v0 = self.speed_ref * k / n_seg
+            v1 = self.speed_ref * (k + 1) / n_seg
+            y0 = bar_y0 + (bar_y1 - bar_y0) * k / n_seg
+            y1 = bar_y0 + (bar_y1 - bar_y0) * (k + 1) / n_seg
+            c = speed_color(0.5 * (v0 + v1), self.speed_ref)
+            bar.points.append(Point(x=bar_x, y=float(y0), z=0.01))
+            bar.points.append(Point(x=bar_x, y=float(y1), z=0.01))
+            bar.colors.append(c)
+            bar.colors.append(c)
+        arr.append(bar)
+        title = self._base('legend', 11, Marker.TEXT_VIEW_FACING, frame='odom')
+        title.pose.position.x = bar_x
+        title.pose.position.y = bar_y1 + 0.30
+        title.pose.position.z = 0.02
+        title.scale.z = 0.16
+        title.color = rgba(0.92, 0.92, 0.92)
+        title.text = '走行軌跡の色 = 速度'
+        arr.append(title)
+        for k in range(4):
+            v = self.speed_ref * k / 3.0
+            t = self._base('legend', 20 + k, Marker.TEXT_VIEW_FACING,
+                           frame='odom')
+            t.pose.position.x = bar_x - 0.34
+            t.pose.position.y = bar_y0 + (bar_y1 - bar_y0) * k / 3.0
+            t.pose.position.z = 0.02
+            t.scale.z = 0.14
+            t.color = rgba(0.88, 0.88, 0.88)
+            t.text = f'{v:.1f}'
+            arr.append(t)
+        unit = self._base('legend', 30, Marker.TEXT_VIEW_FACING, frame='odom')
+        unit.pose.position.x = bar_x - 0.34
+        unit.pose.position.y = bar_y0 - 0.28
+        unit.pose.position.z = 0.02
+        unit.scale.z = 0.13
+        unit.color = rgba(0.75, 0.75, 0.75)
+        unit.text = 'm/s'
+        arr.append(unit)
 
         # 軌跡の色の意味を示す凡例 (コース近くに固定表示)
         lx, ly = float(np.min(self.course.center[:, 0])) - 0.3, \
@@ -399,16 +576,18 @@ class SimViz(Node):
         out = []
         # (距離, 方位角[rad], 色, id)
         rays = [
-            (self.sonar, 0.0, rgba(0.90, 0.55, 0.20), 0),          # 前方
-            (self.tof_l, math.pi / 2, rgba(0.30, 0.75, 0.40), 1),  # 左
-            (self.tof_r, -math.pi / 2, rgba(0.30, 0.75, 0.40), 2), # 右
+            (self.sonar, 0.0, rgba(0.90, 0.55, 0.20), 0, 1.2),          # 前方
+            (self.tof_l, math.pi / 2, rgba(0.30, 0.75, 0.40), 1, 1.2),  # 左
+            (self.tof_r, -math.pi / 2, rgba(0.30, 0.75, 0.40), 2, 1.2), # 右
+            (self.tof_fl, math.pi / 4, rgba(0.35, 0.65, 0.95), 3, 2.0), # 前左45度
+            (self.tof_fr, -math.pi / 4, rgba(0.35, 0.65, 0.95), 4, 2.0),# 前右45度
         ]
-        for dist, ang, col, i in rays:
+        for dist, ang, col, i, dmax in rays:
             m = self._base('rays', i, Marker.LINE_LIST)
             m.scale.x = 0.012
             if dist is None or not math.isfinite(dist):
                 # 無効値は薄く最大距離まで
-                d = 1.2
+                d = dmax
                 col = rgba(col.r, col.g, col.b, 0.15)
             else:
                 d = float(dist)

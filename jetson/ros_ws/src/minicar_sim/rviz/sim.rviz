@@ -55,6 +55,101 @@ Visualization Manager:
       Covariance:
         Value: false
       Value: false
+    # 合成カメラ (use_camera:=true のときだけ流れる)。車載視点と、
+    # lane_detector が見ている BEV + 走行可能領域を並べて確認する。
+    - Class: rviz_default_plugins/Image
+      Name: CameraView
+      Enabled: true
+      Topic:
+        Value: /camera/image_raw
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Best Effort
+      Max Value: 1
+      Min Value: 0
+      Normalize Range: true
+      Value: true
+    - Class: rviz_default_plugins/Image
+      Name: LaneBEV
+      Enabled: true
+      Topic:
+        Value: /lane/debug_image
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Max Value: 1
+      Min Value: 0
+      Normalize Range: true
+      Value: true
+    # センサフュージョンのローカル占有格子 (LiDAR+ToF+超音波+カメラ)
+    - Class: rviz_default_plugins/Map
+      Name: FusionGrid
+      Enabled: true
+      Topic:
+        Value: /fusion/local_map
+        Depth: 1
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Alpha: 0.55
+      Color Scheme: costmap
+      Draw Behind: false
+      Value: true
+    # 走行状況の文字表示 (HUD)。シムとは独立したノードが出す。
+    - Class: rviz_default_plugins/MarkerArray
+      Name: StatusHUD
+      Enabled: true
+      Topic:
+        Value: /hud/markers
+        Depth: 1
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Value: true
+    # 大域走路 (route_guide が出す参照ライン)。プランナはこれを追う。
+    - Class: rviz_default_plugins/Path
+      Name: RouteReference
+      Enabled: true
+      Topic:
+        Value: /route/reference
+        Depth: 1
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Color: 255; 210; 0
+      Line Style: Lines
+      Line Width: 0.02
+      Alpha: 0.9
+      Buffer Length: 1
+      Offset:
+        X: 0
+        Y: 0
+        Z: 0.01
+      Pose Style: None
+      Value: true
+    # ローカルプランナが選んだ経路
+    - Class: rviz_default_plugins/Path
+      Name: LocalPlan
+      Enabled: true
+      Topic:
+        Value: /plan
+        Depth: 1
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Color: 0; 255; 128
+      Line Style: Lines
+      Line Width: 0.03
+      Alpha: 1
+      Buffer Length: 1
+      Offset:
+        X: 0
+        Y: 0
+        Z: 0.02
+      Pose Style: None
+      Value: true
   Global Options:
     Fixed Frame: odom
     Background Color: 40; 40; 42
@@ -65,26 +160,32 @@ Visualization Manager:
     - Class: rviz_default_plugins/Measure
   Value: true
   Views:
+    # 既定はコース全景 (コース中心 x=5.15, y=3.15 を画面中央に置く)。
+    # 車を追う視点は Saved の FollowCar に切り替えて使う。
     Current:
       Class: rviz_default_plugins/TopDownOrtho
-      Name: FollowCar
-      Target Frame: base_link
-      Scale: 120
+      Name: WholeCourse
+      Target Frame: odom
+      Scale: 125
       Angle: 0
-      X: 0
-      Y: 0
+      X: 5.15
+      Y: 3.15
       Invert Z Axis: false
     Saved:
       - Class: rviz_default_plugins/TopDownOrtho
-        Name: WholeCourse
-        Target Frame: odom
-        Scale: 55
-        X: 3.5
-        Y: 2.5
+        Name: FollowCar
+        Target Frame: base_link
+        Scale: 120
+        X: 0
+        Y: 0
 Window Geometry:
   Height: 900
   Width: 1500
   Displays:
     collapsed: false
   Views:
+    collapsed: false
+  CameraView:
+    collapsed: false
+  LaneBEV:
     collapsed: false

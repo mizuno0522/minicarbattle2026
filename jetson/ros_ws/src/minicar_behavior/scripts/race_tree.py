@@ -21,7 +21,7 @@
    ├─ 2. StuckRecovery     スタック検出 → 自動脱出 (⑨ペナルティ回避)
    ├─ 3. ParkingChallenge  決勝3分経過 → 駐車 (⑧ +2周)
    └─ 4. RaceDrive (Selector)
-        ├─ Tunnel          ①トンネル → ToF 壁沿い走行
+        ├─ Tunnel          ①トンネル → 測距の経路計画、ダメなら ToF 壁沿い
         ├─ OvertakeOrFollow 決勝で前方に他車 → 追い越し/追走 (予選では素通り)
         ├─ ArrowGate       ⑥矢印信号 → 指示側へ進路変更 (+0.5周/回)
         ├─ NarrowRoad      ⑤狭い道  → カメラ優先、ダメなら ToF
@@ -29,6 +29,7 @@
         ├─ RoughRoad       ⑦でこぼこ道
         ├─ SlopeShortcut   ②坂道ショートカット
         ├─ LightDisturb    ③ライトかく乱ゾーン
+        ├─ PlannedDrive    フュージョン格子＋経路計画が使えるなら経路追従
         ├─ NormalDrive     通常路 (カメラが有効なら)
         └─ FallbackToF     カメラが使えない時の最終手段
 """
@@ -39,11 +40,11 @@ from minicar_msgs.msg import ZoneState
 
 from bt_behaviors import (IsRunning, IsStuck, IsParkingPhase, IsParkingDone,
                           IsZone, IsLaneValid, HasArrowDirection,
-                          IsOpponentAhead,
+                          IsOpponentAhead, IsPlanValid, IsFusionHealthy,
                           ActivateController, SetGateDirection,
                           RunRecovery, RunParking, StopVehicle)
 from controller_names import (CTRL_LANE_FOLLOW, CTRL_WALL_FOLLOW,
-                              CTRL_OVERTAKE)
+                              CTRL_OVERTAKE, CTRL_PATH_FOLLOW)
 
 
 def _seq(name, children):
@@ -66,6 +67,41 @@ def _zone_branch(name, ctx, zone_id, controller, label):
         IsZone(f"Is{name}", ctx, zone_id),
         ActivateController(f"Drive{name}", ctx, controller, label),
     ])
+
+
+def _plan_leaf(name, ctx, params, label):
+    """
+    経路計画で走る枝 (測距主体)。
+
+    フュージョン格子に測距が寄与していて、かつ経路が使えるときだけ成立する。
+    成立しなければ Selector の下 (カメラ/ToF の反応制御) に落ちる。
+    """
+    return _seq(name, [
+        IsFusionHealthy(f"IsFusionHealthy{name}", ctx,
+                        min_sources=int(params.get('plan_min_sources', 1))),
+        IsPlanValid(f"IsPlanValid{name}", ctx),
+        ActivateController(f"Drive{name}", ctx, CTRL_PATH_FOLLOW, label),
+    ])
+
+
+def _planner_first(name, ctx, params, zone_id, label_plan, fallbacks,
+                   extra_head=None):
+    """
+    区間の枝を「経路計画 → 反応制御」の順で構成する。
+
+    通常走行の主センサを測距 (LiDAR/ToF/超音波) に置く方針なので、
+    どの区間でもまず占有格子の経路計画を試し、ダメなときだけ
+    カメラの lane_follow / ToF の wall_follow に落ちる。
+    """
+    children = [IsZone(f"Is{name}", ctx, zone_id)]
+    if extra_head:
+        children += extra_head
+    select = []
+    if bool(params.get('use_planner', True)):
+        select.append(_plan_leaf(f"{name}Plan", ctx, params, label_plan))
+    select += fallbacks
+    children.append(_sel(f"{name}Select", select))
+    return _seq(name, children)
 
 
 def build_tree(ctx, params=None):
@@ -116,9 +152,12 @@ def build_tree(ctx, params=None):
     # 4. レース走行
     # -----------------------------------------------------------------
 
-    # ① トンネル: 漆黒シートで色が消えるので ToF の壁沿いに切り替える
-    tunnel = _zone_branch("Tunnel", ctx, ZoneState.ZONE_TUNNEL,
-                          CTRL_WALL_FOLLOW, 'TUNNEL_TOF')
+    # ① トンネル: 漆黒シートで色が消えるので測距だけで走る。
+    #    占有格子 (LiDAR/ToF/超音波) の経路計画を第一候補にし、
+    #    ダメなら従来どおり ToF の壁沿い。
+    tunnel = _planner_first(
+        "Tunnel", ctx, params, ZoneState.ZONE_TUNNEL, 'TUNNEL_PLAN',
+        [ActivateController("DriveTunnelToF", ctx, CTRL_WALL_FOLLOW, 'TUNNEL_TOF')])
 
     # 決勝の他車回避・追い越し。ギミック枝より上に置き、他車を最優先の
     # 走行行動として扱う (承認済みの方針)。予選では IsOpponentAhead が
@@ -130,55 +169,60 @@ def build_tree(ctx, params=None):
     ])
 
     # ⑥ 矢印信号: 指示された側の狭い道へ寄せる (+0.5周/回)
-    arrow_gate = _seq("ArrowGate", [
-        IsZone("IsArrowGate", ctx, ZoneState.ZONE_ARROW_GATE),
-        HasArrowDirection("HasArrowDirection", ctx),
-        SetGateDirection("SetGateDirection", ctx),
-        ActivateController("DriveArrowGate", ctx,
-                           CTRL_LANE_FOLLOW, 'ARROW_GATE'),
-    ])
+    # 寄せの意図 (SetGateDirection) は先に出しておく。プランナはそれを
+    # /behavior/gate_direction 経由で受け取り、経路の終端条件に入れる。
+    arrow_gate = _planner_first(
+        "ArrowGate", ctx, params, ZoneState.ZONE_ARROW_GATE, 'ARROW_PLAN',
+        [ActivateController("DriveArrowGateCam", ctx,
+                            CTRL_LANE_FOLLOW, 'ARROW_GATE')],
+        extra_head=[HasArrowDirection("HasArrowDirection", ctx),
+                    SetGateDirection("SetGateDirection", ctx)])
 
     # ⑤ 狭い道: カメラが効いていればカメラ、ダメなら左右 ToF で中心維持
-    narrow = _seq("NarrowRoad", [
-        IsZone("IsNarrow", ctx, ZoneState.ZONE_NARROW),
-        _sel("NarrowSelect", [
-            _seq("NarrowByCamera", [
-                IsLaneValid("IsLaneValidNarrow", ctx, min_conf),
-                ActivateController("DriveNarrowCam", ctx,
-                                   CTRL_LANE_FOLLOW, 'NARROW_CAM'),
-            ]),
-            ActivateController("DriveNarrowToF", ctx,
-                               CTRL_WALL_FOLLOW, 'NARROW_TOF'),
-        ]),
-    ])
+    narrow = _planner_first(
+        "Narrow", ctx, params, ZoneState.ZONE_NARROW, 'NARROW_PLAN',
+        [_seq("NarrowByCamera", [
+            IsLaneValid("IsLaneValidNarrow", ctx, min_conf),
+            ActivateController("DriveNarrowCam", ctx,
+                               CTRL_LANE_FOLLOW, 'NARROW_CAM'),
+         ]),
+         ActivateController("DriveNarrowToF", ctx,
+                            CTRL_WALL_FOLLOW, 'NARROW_TOF')])
 
     # ④ 低μ/高μ路: 減速とトラクション制御は
     #    lane_follow_controller / cmd_arbiter が SurfaceState を見て行う。
     #    ここでは区間を明示して状態を可視化する。
-    low_mu = _zone_branch("LowMuZone", ctx, ZoneState.ZONE_MU_CHANGE,
-                          CTRL_LANE_FOLLOW, 'MU_CHANGE')
+    low_mu = _planner_first(
+        "LowMuZone", ctx, params, ZoneState.ZONE_MU_CHANGE, 'MU_PLAN',
+        [ActivateController("DriveLowMuCam", ctx, CTRL_LANE_FOLLOW, 'MU_CHANGE')])
 
     # ⑦ でこぼこ道: 画像がぶれるので減速 + 操舵を鈍らせる
-    rough = _zone_branch("RoughRoad", ctx, ZoneState.ZONE_ROUGH,
-                         CTRL_LANE_FOLLOW, 'ROUGH')
+    rough = _planner_first(
+        "RoughRoad", ctx, params, ZoneState.ZONE_ROUGH, 'ROUGH_PLAN',
+        [ActivateController("DriveRoughCam", ctx, CTRL_LANE_FOLLOW, 'ROUGH')])
 
     # ② 坂道ショートカット
-    slope = _zone_branch("SlopeShortcut", ctx, ZoneState.ZONE_SLOPE,
-                         CTRL_LANE_FOLLOW, 'SLOPE')
+    slope = _planner_first(
+        "SlopeShortcut", ctx, params, ZoneState.ZONE_SLOPE, 'SLOPE_PLAN',
+        [ActivateController("DriveSlopeCam", ctx, CTRL_LANE_FOLLOW, 'SLOPE')])
 
     # ③ ライトかく乱ゾーン: 色検出が生きていればカメラ、破綻したら ToF
-    light = _seq("LightDisturb", [
-        IsZone("IsLightDisturb", ctx, ZoneState.ZONE_LIGHT_DISTURB),
-        _sel("LightSelect", [
-            _seq("LightByCamera", [
-                IsLaneValid("IsLaneValidLight", ctx, min_conf + 0.1),
-                ActivateController("DriveLightCam", ctx,
-                                   CTRL_LANE_FOLLOW, 'LIGHT_CAM'),
-            ]),
-            ActivateController("DriveLightToF", ctx,
-                               CTRL_WALL_FOLLOW, 'LIGHT_TOF'),
-        ]),
-    ])
+    light = _planner_first(
+        "LightDisturb", ctx, params, ZoneState.ZONE_LIGHT_DISTURB, 'LIGHT_PLAN',
+        [_seq("LightByCamera", [
+            IsLaneValid("IsLaneValidLight", ctx, min_conf + 0.1),
+            ActivateController("DriveLightCam", ctx,
+                               CTRL_LANE_FOLLOW, 'LIGHT_CAM'),
+         ]),
+         ActivateController("DriveLightToF", ctx,
+                            CTRL_WALL_FOLLOW, 'LIGHT_TOF')])
+
+    # 経路計画による走行。
+    # sensor_fusion のローカル占有格子 (LiDAR+ToF+超音波+カメラ) の上で
+    # local_planner が引いた経路を Pure Pursuit で追う。反応制御と違い、
+    # 斜めに張り出した障害物や他車を「当たる前に」避けられる。
+    # 計画が古い / 塞がっている / 測距が全滅している場合は下の枝に譲る。
+    planned = _plan_leaf("PlannedDrive", ctx, params, 'PLANNED')
 
     # 通常路: ここが将来 ML コントローラに差し替わる拡張点
     normal = _seq("NormalDrive", [
@@ -192,10 +236,15 @@ def build_tree(ctx, params=None):
     fallback = ActivateController("FallbackToF", ctx,
                                   CTRL_WALL_FOLLOW, 'FALLBACK_TOF')
 
-    race_drive = _sel("RaceDrive", [
-        tunnel, overtake, arrow_gate, narrow, low_mu, rough, slope, light,
-        normal, fallback,
-    ])
+    drive_branches = [tunnel, overtake, arrow_gate, narrow, low_mu, rough,
+                      slope, light]
+    if bool(params.get('use_planner', True)):
+        # ギミック枝の下、反応制御の上。ギミック区間は詰めた既存の挙動を
+        # 残しつつ、周回の大半を占める通常路を経路計画に任せる。
+        drive_branches.append(planned)
+    drive_branches += [normal, fallback]
+
+    race_drive = _sel("RaceDrive", drive_branches)
 
     root = _sel("RaceRoot", [
         not_running,

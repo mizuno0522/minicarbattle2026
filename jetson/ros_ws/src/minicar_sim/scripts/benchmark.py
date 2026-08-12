@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+シナリオ一括走行ベンチマーク。
+
+  python3 benchmark.py                       # 全シナリオ
+  python3 benchmark.py --only qualify_full    # 1 つだけ
+  python3 benchmark.py --baseline             # 結果を基準として保存
+  python3 benchmark.py --compare              # 保存した基準と比べる
+
+やること: config/scenarios.yaml のシナリオを順に起動 → bench_eval.py で
+採点 → 反復の中央値でまとめる → 基準との差分を出す。
+
+なぜ必要か:
+  これまでは走行のたびに手でコマンドを組み、目視とログの grep で
+  判断していた。それだと「直したつもりが別の条件を壊した」のを
+  見落とす。センサ構成を落とした条件まで含めて毎回同じ手順で回し、
+  基準との差分で見るようにする。
+
+採点はレギュレーション基準 (bench_eval.py):
+  予選成績 = タイム + 5秒 x 手動復帰(3秒以上のスタック)
+"""
+
+import argparse
+import json
+import os
+import statistics
+import subprocess
+import time
+
+import yaml
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+WS = '/home/jetson/ros_ws'
+SCEN = os.path.join(HERE, '..', 'config', 'scenarios.yaml')
+BASELINE = os.path.join(WS, 'scratchpad', 'bench_baseline.json')
+RESULTS = os.path.join(WS, 'scratchpad', 'bench_results.json')
+
+
+def kill_stack():
+    subprocess.run(
+        "pids=$(pgrep -f 'lib/[m]inicar'; pgrep -f 'bin/ros2 launch [m]inicar'); "
+        "[ -n \"$pids\" ] && kill -9 $pids; exit 0",
+        shell=True, capture_output=True)
+    time.sleep(2.0)
+
+
+def run_one(name, args, laps, timeout, tag):
+    """1 本走らせて計測結果を返す。失敗したら None。"""
+    out = f'/tmp/bench_{tag}.json'
+    if os.path.exists(out):
+        os.remove(out)
+    kill_stack()
+    launch = ['ros2', 'launch', 'minicar_sim', 'sim.launch.py'] + \
+             [f'{k}:={v}' for k, v in args.items()]
+    logf = open(f'/tmp/bench_{tag}.log', 'w')
+    proc = subprocess.Popen(launch, stdout=logf, stderr=subprocess.STDOUT)
+    try:
+        time.sleep(12.0)
+        # /run を 1 回だけ投げると、race_manager がまだ購読していない
+        # タイミングに当たって「車が一度も動かないまま計測終了」になる。
+        # 実際に起きたので、間を空けて 2 回投げる (再アームは無害)。
+        for _ in range(2):
+            subprocess.run(['ros2', 'topic', 'pub', '--times', '6', '--rate', '2',
+                            '/run', 'std_msgs/Bool', 'data: true'],
+                           capture_output=True, timeout=30)
+            time.sleep(1.0)
+        cmd = ['python3', os.path.join(HERE, 'bench_eval.py'),
+               '--laps', str(laps), '--timeout', str(timeout), '--out', out]
+        if args.get('narrow_divider', 'true') == 'false':
+            cmd.append('--no-divider')
+        if args.get('use_shortcut', 'true') == 'false':
+            cmd.append('--no-shortcut')
+        subprocess.run(cmd, capture_output=True, timeout=timeout + 90)
+    except subprocess.TimeoutExpired:
+        pass
+    finally:
+        subprocess.run(['ros2', 'topic', 'pub', '-1', '/run',
+                        'std_msgs/Bool', 'data: false'], capture_output=True,
+                       timeout=20)
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        logf.close()
+        kill_stack()
+    if not os.path.exists(out):
+        return None
+    with open(out) as f:
+        return json.load(f)
+
+
+def summarize(runs):
+    """反復の中央値でまとめる (外れ値に引っ張られないため)。"""
+    ok = [r for r in runs if r]
+    if not ok:
+        return None
+    def med(key, default=None):
+        vals = [r[key] for r in ok if r.get(key) is not None]
+        return round(statistics.median(vals), 3) if vals else default
+    return dict(
+        n=len(ok),
+        completed=sum(1 for r in ok if r['completed']),
+        score_s=med('score_s'),
+        total_time_s=med('total_time_s'),
+        lap_time_s=med('lap_time_s'),
+        rescues=med('rescues'),
+        contacts=med('contacts'),
+        min_clearance_m=med('min_clearance_m'),
+        wrong_way_s=med('wrong_way_s'),
+        ref_err_mean=med('ref_err_mean'),
+        on_mu_low=med('on_mu_low'),
+        straddle=med('straddle'),
+        plan_valid=med('plan_valid'),
+        data_health=med('data_health'),
+    )
+
+
+def fmt_row(name, s):
+    if s is None:
+        return f'{name:16s}  走行失敗'
+    score = f'{s["score_s"]:6.1f}s' if s['score_s'] is not None else '   --  '
+    return (f'{name:16s} {s["completed"]}/{s["n"]}完走  成績{score}  '
+            f'{s["lap_time_s"]:5.1f}s/周  救済{int(s["rescues"])}  '
+            f'接触{int(s["contacts"])}  壁{s["min_clearance_m"]:.2f}m  '
+            f'誤差{s["ref_err_mean"]:.3f}m  計画{s["plan_valid"]:.2f}')
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--only', default='')
+    ap.add_argument('--repeats', type=int, default=0, help='定義を上書き')
+    ap.add_argument('--baseline', action='store_true', help='結果を基準として保存')
+    ap.add_argument('--compare', action='store_true', help='基準と比較する')
+    a = ap.parse_args()
+
+    with open(SCEN) as f:
+        cfg = yaml.safe_load(f)
+    d = cfg.get('defaults', {})
+    scenarios = cfg['scenarios']
+    if a.only:
+        scenarios = [s for s in scenarios if s['name'] == a.only]
+        if not scenarios:
+            print(f'シナリオ {a.only} がありません')
+            return
+
+    results = {}
+    print('=== ベンチマーク開始 ===', flush=True)
+    for sc in scenarios:
+        name = sc['name']
+        args = dict(d.get('args', {}))
+        args.update(sc.get('args', {}))
+        laps = sc.get('laps', d.get('laps', 3))
+        timeout = sc.get('timeout', d.get('timeout', 200))
+        reps = a.repeats or sc.get('repeats', d.get('repeats', 2))
+        print(f'\n▶ {name}: {sc.get("desc", "")} ({reps} 回)', flush=True)
+        runs = []
+        for i in range(reps):
+            r = run_one(name, args, laps, timeout, f'{name}_{i}')
+            runs.append(r)
+            if r:
+                print(f'   {i+1}: 成績 {r["score_s"]}s  '
+                      f'{r["lap_time_s"]}s/周  救済{r["rescues"]}  '
+                      f'接触{r["contacts"]}  完走={r["completed"]}', flush=True)
+            else:
+                print(f'   {i+1}: 計測できず', flush=True)
+        results[name] = summarize(runs)
+
+    print('\n=== まとめ ===')
+    for name, s in results.items():
+        print(fmt_row(name, s))
+
+    with open(RESULTS, 'w') as f:
+        json.dump(results, f, ensure_ascii=False, indent=2)
+    print(f'\n結果: {RESULTS}')
+
+    if a.baseline:
+        with open(BASELINE, 'w') as f:
+            json.dump(results, f, ensure_ascii=False, indent=2)
+        print(f'基準として保存: {BASELINE}')
+    elif a.compare and os.path.exists(BASELINE):
+        with open(BASELINE) as f:
+            base = json.load(f)
+        print('\n=== 基準との差分 (マイナスが改善) ===')
+        for name, s in results.items():
+            b = base.get(name)
+            if not s or not b:
+                continue
+            for key, unit, better_low in (('score_s', 's', True),
+                                          ('lap_time_s', 's/周', True),
+                                          ('contacts', '回', True),
+                                          ('ref_err_mean', 'm', True)):
+                if s.get(key) is None or b.get(key) is None:
+                    continue
+                dv = s[key] - b[key]
+                if abs(dv) < 1e-9:
+                    continue
+                mark = '改善' if (dv < 0) == better_low else '悪化'
+                print(f'  {name:16s} {key:14s} {b[key]:8.3f} → {s[key]:8.3f} '
+                      f'({dv:+.3f}{unit}) {mark}')
+
+
+if __name__ == '__main__':
+    main()

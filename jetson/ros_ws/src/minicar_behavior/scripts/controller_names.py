@@ -15,6 +15,7 @@ CTRL_WALL_FOLLOW = 'wall_follow'
 CTRL_RECOVERY = 'recovery'
 CTRL_PARKING = 'parking'
 CTRL_OVERTAKE = 'overtake'
+CTRL_PATH_FOLLOW = 'path_follow'
 CTRL_TELEOP = 'teleop'
 
 ALL_CONTROLLERS = (
@@ -23,5 +24,6 @@ ALL_CONTROLLERS = (
     CTRL_RECOVERY,
     CTRL_PARKING,
     CTRL_OVERTAKE,
+    CTRL_PATH_FOLLOW,
     CTRL_TELEOP,
 )

@@ -1,0 +1,589 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+センサフュージョン層。全センサを 1 箇所で束ね、下流が「何を信じるか」を
+毎回考えなくて済むようにする。
+
+入力:
+  RPM (車輪距離)   /sensors/wheel_distance      速度と走行距離
+  IMU (ジャイロ)   /imu/yaw_rate                ヨー角の予測
+  地磁気           /imu/mag                     ヨー角の絶対補正 (擾乱時は棄却)
+  ToF x4           /sensors/tof_{left,right,fl,fr}
+  超音波           /sensors/sonar_front
+  LiDAR            /scan                        (無制限クラス)
+  RGB カメラ       /lane_info, /opponent_info, /perception/ground_speed
+  路面推定         /surface_state               スリップ率の補助
+
+出力:
+  /fusion/odom       nav_msgs/Odometry          融合した自己位置・姿勢・速度
+  /fusion/state      minicar_msgs/FusionState   統合状態＋各センサの健全性
+  /fusion/local_map  nav_msgs/OccupancyGrid     車体固定のローカル占有格子
+
+設計の要点:
+  - ヨーは EKF (ヨー角 + ジャイロバイアス) で、地磁気は「大きさ」と
+    「残差」でゲートしてから使う。会場の鉄骨・SUS 支柱で暴れるため。
+  - 格子は毎周期作り直す。車体固定なので自己位置の誤差が蓄積しない。
+  - センサが落ちても格子は残りのセンサだけで成立する。何が寄与したかは
+    FusionState.ok_* と range_sources で下流に伝える。
+  - 鮮度判定は「受信時刻」ではなく **メッセージのタイムスタンプ** で行う。
+    到着が遅れた古いデータをそのまま格子や EKF に入れると、実際には
+    もう通り過ぎた壁を障害物として見続けることになる。受信時点で
+    max_age を超えているものは捨て、採用したデータの stamp を基準に
+    ok_* を決める (下流はこれを見て信じる/信じないを判断する)。
+    ヘッダを持たない Float32 系 (ジャイロ/車輪速/対地速度) だけは
+    到着時刻で代用する (実機ドライバ側でスタンプ付きに揃えるのが本筋)。
+"""
+
+import math
+import os
+import sys
+
+import numpy as np
+
+import rclpy
+from rclpy.node import Node
+from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy
+
+from std_msgs.msg import Float32
+from sensor_msgs.msg import Range, LaserScan, MagneticField
+from nav_msgs.msg import Odometry, OccupancyGrid
+from geometry_msgs.msg import Quaternion
+
+from minicar_msgs.msg import LaneInfo, OpponentInfo, SurfaceState, FusionState
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from fusion_ekf import YawEkf, HardIron, mag_heading, blend_speed, wrap_pi
+from local_grid import LocalGrid
+from scan_match import DistanceField, ScanMatcher, scan_to_points
+
+
+def yaw_to_quat(yaw):
+    return Quaternion(w=math.cos(yaw * 0.5), x=0.0, y=0.0, z=math.sin(yaw * 0.5))
+
+
+class SensorFusion(Node):
+
+    def __init__(self):
+        super().__init__('sensor_fusion')
+
+        d = self.declare_parameter
+        d('rate_hz', 20.0)
+        d('data_timeout_s', 0.5)
+        # タイムスタンプ基準の受け入れ上限。これより古いメッセージは捨てる。
+        d('max_age_s', 0.25)            # 測距・画像に共通の既定
+        d('max_age_scan_s', 0.15)       # LiDAR は速いので厳しめ
+        d('max_age_camera_s', 0.40)     # カメラは処理が重いぶん緩め
+
+        # --- 姿勢 ---
+        d('use_magnetometer', True)
+        d('mag_nominal_ut', 46.0)          # 水平磁場の期待値
+        d('mag_magnitude_tol', 0.45)       # 期待値からのずれ許容 (割合)
+        d('mag_max_innovation_deg', 35.0)  # これを超える残差は擾乱として棄却
+        d('mag_declination_deg', 0.0)
+        d('auto_hard_iron', True)
+        d('gyro_process_noise', 0.004)
+        d('bias_process_noise', 2.0e-6)
+        d('mag_sigma_deg', 17.0)
+        d('publish_tf', False)             # odometry_node と衝突させない
+
+        # --- 格子 ---
+        d('grid_x_min', -0.30)
+        d('grid_x_max', 2.50)
+        d('grid_y_min', -1.20)
+        d('grid_y_max', 1.20)
+        d('grid_res', 0.05)
+        d('tof_hit_radius_m', 0.04)
+        d('sonar_hit_radius_m', 0.10)      # 超音波はビームが広い
+        d('lidar_hit_radius_m', 0.03)
+        d('lidar_stride', 3)
+        d('opponent_radius_m', 0.14)
+        d('use_camera_corridor', True)
+        d('publish_grid', True)
+
+        # --- 地図スキャンマッチングによる自己位置補正 ---
+        # 推測航法だけだと 1 周で 1m 級にずれ、蛇行コースでは隣の逆走レーンに
+        # 参照ラインが吸着する。壁の位置は図面で分かっているので、LiDAR を
+        # その地図に合わせて位置を締める (外部測位ではなく車載センサ+事前地図)。
+        d('use_scan_matching', True)
+        d('map_file', '')                  # 空なら minicar_sim の course.py から取る
+        d('match_rate_hz', 5.0)            # 毎周期やる必要はない
+        d('match_min_fit', 0.55)           # これ未満の適合度は採用しない
+        d('match_alpha', 0.5)              # 補正の適用率 (1.0 で即時、飛びを防ぐ)
+        d('match_max_correction_m', 0.6)   # 1 回で動かす上限
+
+        # --- 進入したくない路面 (仮想の壁) ---
+        # ④滑り板 (低μ) と ⑦でこぼこ道 は「通れるが通りたくない」領域。
+        # ルートを外側に寄せるだけでは、追従誤差 (実測 最大0.34m) で
+        # 端を踏む (実測 低μ 6.2% / でこぼこ 2.9%)。地図と自己位置が
+        # 分かっているので、その境界を占有格子に仮想の壁として置き、
+        # プランナに能動的に避けさせる。自己位置が怪しいとき
+        # (スキャンマッチの適合度が低い) は置かない。
+        d('use_keepout_areas', True)
+        d('keepout_names', ['MU_LOW', 'ROUGH'])
+        d('keepout_min_fit', 0.5)
+
+        p = self.get_parameter
+        self.rate = float(p('rate_hz').value)
+        self.timeout = float(p('data_timeout_s').value)
+        self.max_age = float(p('max_age_s').value)
+        self.max_age_scan = float(p('max_age_scan_s').value)
+        self.max_age_cam = float(p('max_age_camera_s').value)
+        self.n_dropped = 0
+        self.use_mag = bool(p('use_magnetometer').value)
+        self.mag_nom = float(p('mag_nominal_ut').value)
+        self.mag_tol = float(p('mag_magnitude_tol').value)
+        self.mag_max_inno = math.radians(float(p('mag_max_innovation_deg').value))
+        self.mag_decl = math.radians(float(p('mag_declination_deg').value))
+        self.auto_hi = bool(p('auto_hard_iron').value)
+        self.publish_tf = bool(p('publish_tf').value)
+        self.tof_r = float(p('tof_hit_radius_m').value)
+        self.sonar_r = float(p('sonar_hit_radius_m').value)
+        self.lidar_r = float(p('lidar_hit_radius_m').value)
+        self.lidar_stride = int(p('lidar_stride').value)
+        self.opp_r = float(p('opponent_radius_m').value)
+        self.use_corridor = bool(p('use_camera_corridor').value)
+        self.pub_grid_on = bool(p('publish_grid').value)
+        self.use_match = bool(p('use_scan_matching').value)
+        self.match_period = 1.0 / max(0.5, float(p('match_rate_hz').value))
+        self.match_min_fit = float(p('match_min_fit').value)
+        self.match_alpha = float(p('match_alpha').value)
+        self.match_max_corr = float(p('match_max_correction_m').value)
+        self.use_keepout = bool(p('use_keepout_areas').value)
+        self.keepout_names = list(p('keepout_names').value or [])
+        self.keepout_min_fit = float(p('keepout_min_fit').value)
+        self.keepout_areas = []
+        if self.use_keepout:
+            try:
+                import sys as _s2
+                _s2.path.insert(0, '/home/jetson/ros_ws/src/minicar_sim/scripts')
+                from course import GIMMICK_AREAS
+                self.keepout_areas = [a for a in GIMMICK_AREAS
+                                      if a[0] in self.keepout_names]
+                self.get_logger().info(
+                    f"進入回避領域: {[a[0] for a in self.keepout_areas]}")
+            except Exception as e:      # noqa: BLE001
+                self.get_logger().warn(f"回避領域を読めません: {e}")
+        self.matcher = None
+        self._t_match = 0.0
+        self.match_fit = 0.0
+        self.n_match_ok = 0
+        self.n_match_ng = 0
+        if self.use_match:
+            try:
+                import sys as _sys
+                _sys.path.insert(0, '/home/jetson/ros_ws/src/minicar_sim/scripts')
+                from course import WALLS_M
+                self.matcher = ScanMatcher(DistanceField(WALLS_M, res=0.02))
+                self.get_logger().info(
+                    f"スキャンマッチ有効 (壁 {len(WALLS_M)} 枚の地図)")
+            except Exception as e:      # noqa: BLE001
+                self.get_logger().warn(f"地図を読めないのでスキャンマッチ無効: {e}")
+                self.use_match = False
+
+        self.ekf = YawEkf(q_yaw=float(p('gyro_process_noise').value),
+                          q_bias=float(p('bias_process_noise').value),
+                          r_mag=math.radians(float(p('mag_sigma_deg').value)))
+        self.hard_iron = HardIron()
+        self.grid = LocalGrid(float(p('grid_x_min').value),
+                              float(p('grid_x_max').value),
+                              float(p('grid_y_min').value),
+                              float(p('grid_y_max').value),
+                              float(p('grid_res').value))
+
+        # --- 入力の保持 (値, 受信時刻) ---
+        now = self._now()
+        self.t_gyro = self.t_wheel = self.t_mag = 0.0
+        self.t_tof = self.t_sonar = self.t_lidar = self.t_cam = 0.0
+        self.t_gs = 0.0
+        self.gyro = 0.0
+        self.wheel_speed = 0.0
+        self.ground_speed = 0.0
+        self.ranges = {}          # name -> (angle, distance, max_range, radius)
+        self.scan = None
+        self.lane = None
+        self.opponent = None
+        self.t_opp = 0.0
+        self.slip = 0.0
+        self.speed = 0.0
+        self.x = self.y = 0.0
+        self.distance = 0.0
+        self._pose_init = False
+        self._last_predict = now
+        self._mag_ok = False
+
+        sensor_qos = QoSProfile(reliability=QoSReliabilityPolicy.BEST_EFFORT,
+                                history=QoSHistoryPolicy.KEEP_LAST, depth=1)
+
+        self.create_subscription(Float32, '/imu/yaw_rate', self.cb_gyro, 20)
+        self.create_subscription(MagneticField, '/imu/mag', self.cb_mag, 10)
+        self.create_subscription(Float32, '/sensors/wheel_distance',
+                                 self.cb_wheel, 20)
+        self.create_subscription(Float32, '/perception/ground_speed',
+                                 self.cb_ground_speed, 10)
+        self.create_subscription(SurfaceState, '/surface_state', self.cb_surface, 10)
+        for topic, name, ang, mx in (
+                ('/sensors/tof_left', 'tof_left', math.pi / 2, 1.3),
+                ('/sensors/tof_right', 'tof_right', -math.pi / 2, 1.3),
+                ('/sensors/tof_fl', 'tof_fl', math.pi / 4, 2.0),
+                ('/sensors/tof_fr', 'tof_fr', -math.pi / 4, 2.0),
+                ('/sensors/sonar_front', 'sonar', 0.0, 4.0)):
+            self.create_subscription(
+                Range, topic,
+                lambda m, n=name, a=ang: self.cb_range(m, n, a), sensor_qos)
+        self.create_subscription(LaserScan, '/scan', self.cb_scan, sensor_qos)
+        # 位置の初期値だけ既存オドメトリから貰う (座標系を揃えるため)。
+        # 以降は自前のデッドレコニングで進める。
+        self.create_subscription(Odometry, '/odom', self.cb_odom_init, 10)
+        self.create_subscription(LaneInfo, '/lane_info', self.cb_lane, 10)
+        self.create_subscription(OpponentInfo, '/opponent_info', self.cb_opp, 10)
+
+        self.pub_odom = self.create_publisher(Odometry, '/fusion/odom', 20)
+        self.pub_state = self.create_publisher(FusionState, '/fusion/state', 20)
+        self.pub_map = self.create_publisher(OccupancyGrid, '/fusion/local_map', 1)
+
+        self.create_timer(1.0 / self.rate, self.update)
+        self.get_logger().info(
+            f"SensorFusion started (地磁気={'使う' if self.use_mag else '使わない'}, "
+            f"格子={self.grid.nx}x{self.grid.ny}@{self.grid.res}m)")
+
+    # -----------------------------------------------------------------
+    def _now(self):
+        return self.get_clock().now().nanoseconds * 1e-9
+
+    def _fresh(self, t):
+        """採用済みデータの stamp が新しいか。"""
+        return (self._now() - t) < self.timeout
+
+    def _stamp_s(self, header):
+        return header.stamp.sec + header.stamp.nanosec * 1e-9
+
+    def _accept(self, header, max_age=None):
+        """
+        タイムスタンプ基準で受け取るか判断する。
+
+        戻り値: 採用するなら stamp[s]、古すぎるなら None。
+        stamp が 0 (未設定) のときは受信時刻で代用する。
+        """
+        t = self._stamp_s(header)
+        now = self._now()
+        if t <= 0.0:
+            return now
+        age = now - t
+        if age > (self.max_age if max_age is None else max_age):
+            self.n_dropped += 1
+            return None
+        # 未来のスタンプ (別クロック) は現在時刻に丸める
+        return min(t, now)
+
+    # -----------------------------------------------------------------
+    def cb_gyro(self, msg: Float32):
+        now = self._now()
+        dt = now - self._last_predict
+        self._last_predict = now
+        self.gyro = float(msg.data)
+        self.t_gyro = now
+        self.ekf.predict(self.gyro, dt)
+
+    def cb_mag(self, msg: MagneticField):
+        t = self._accept(msg.header)
+        if t is None:
+            return
+        self.t_mag = t
+        if not self.use_mag:
+            self._mag_ok = False
+            return
+        bx = msg.magnetic_field.x * 1e6      # T → uT
+        by = msg.magnetic_field.y * 1e6
+        if self.auto_hi:
+            self.hard_iron.add(bx, by)
+            if not self.hard_iron.ready:
+                self._mag_ok = False
+                return
+            bx, by = self.hard_iron.corrected(bx, by)
+        mag = math.hypot(bx, by)
+        # ① 磁場の大きさが期待から外れていたら鉄骨などの擾乱とみなす
+        if abs(mag - self.mag_nom) > self.mag_tol * self.mag_nom:
+            self._mag_ok = False
+            return
+        # ② 残差が大きすぎるものも棄却 (EKF 内でゲート)
+        z = wrap_pi(mag_heading(bx, by) + self.mag_decl)
+        self._mag_ok = self.ekf.update_heading(
+            z, max_innovation=self.mag_max_inno)
+
+    def cb_wheel(self, msg: Float32):
+        self.t_wheel = self._now()
+        # /sensors/wheel_distance は 20Hz 相当の距離増分を速度換算した値
+        self.wheel_speed = float(msg.data)
+
+    def cb_ground_speed(self, msg: Float32):
+        self.t_gs = self._now()
+        self.ground_speed = float(msg.data)
+
+    def cb_surface(self, msg: SurfaceState):
+        # surface_estimator のスリップ率は参考値として使う (初期値の当て込み)
+        if msg.slip_ratio > 0.0:
+            self.slip = 0.7 * self.slip + 0.3 * float(msg.slip_ratio)
+
+    def cb_range(self, msg: Range, name, angle):
+        t = self._accept(msg.header)
+        if t is None:
+            return          # 古い測距はそのまま捨てる (格子に入れない)
+        self.ranges[name] = (angle, float(msg.range), float(msg.max_range))
+        if name == 'sonar':
+            self.t_sonar = t
+        else:
+            self.t_tof = t
+
+    def cb_scan(self, msg: LaserScan):
+        t = self._accept(msg.header, self.max_age_scan)
+        if t is None:
+            return
+        self.t_lidar = t
+        self.scan = msg
+
+    def cb_odom_init(self, msg: Odometry):
+        if self._pose_init:
+            return
+        self.x = msg.pose.pose.position.x
+        self.y = msg.pose.pose.position.y
+        q = msg.pose.pose.orientation
+        yaw0 = math.atan2(2.0 * (q.w * q.z + q.x * q.y),
+                          1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+        self.ekf.yaw = yaw0
+        self._pose_init = True
+        self.get_logger().info(
+            f"自己位置の初期値を /odom から取得: "
+            f"({self.x:.2f}, {self.y:.2f}) yaw={math.degrees(yaw0):.1f}deg")
+
+    def cb_lane(self, msg: LaneInfo):
+        t = self._accept(msg.header, self.max_age_cam)
+        if t is None:
+            return
+        self.t_cam = t
+        self.lane = msg
+
+    def cb_opp(self, msg: OpponentInfo):
+        t = self._accept(msg.header, self.max_age_cam)
+        if t is None:
+            return
+        self.t_opp = t
+        self.opponent = msg
+
+    # =================================================================
+    def update(self):
+        now = self._now()
+        dt = 1.0 / self.rate
+
+        ok_imu = self._fresh(self.t_gyro)
+        ok_wheel = self._fresh(self.t_wheel)
+        ok_mag = self._fresh(self.t_mag) and self._mag_ok
+        ok_tof = self._fresh(self.t_tof)
+        ok_sonar = self._fresh(self.t_sonar)
+        ok_lidar = self._fresh(self.t_lidar)
+        ok_cam = self._fresh(self.t_cam) and self.lane is not None and self.lane.valid
+
+        # --- 速度とスリップ ---
+        speed, self.slip = blend_speed(
+            self.wheel_speed if ok_wheel else self.speed,
+            self.ground_speed, self._fresh(self.t_gs), self.slip)
+        self.speed = speed
+
+        # --- 位置 (融合ヨーによるデッドレコニング) ---
+        yaw = self.ekf.yaw
+        self.x += speed * math.cos(yaw) * dt
+        self.y += speed * math.sin(yaw) * dt
+        self.distance += abs(speed) * dt
+
+        # --- ローカル格子 ---
+        self.grid.clear()
+        n_sources = 0
+        if ok_lidar and self.scan is not None:
+            s = self.scan
+            angles = s.angle_min + np.arange(len(s.ranges)) * s.angle_increment
+            self.grid.add_scan(angles, np.asarray(s.ranges, float),
+                               s.range_max, self.lidar_r, self.lidar_stride)
+            n_sources += 1
+        if ok_tof:
+            for name, (ang, dist, mx) in self.ranges.items():
+                if name == 'sonar':
+                    continue
+                self.grid.add_ray(ang, dist, mx, self.tof_r)
+            n_sources += 1
+        if ok_sonar and 'sonar' in self.ranges:
+            ang, dist, mx = self.ranges['sonar']
+            # 超音波は指向性が甘い。±10度に広げて塗る (見落としより安全側)
+            for a in (ang - 0.17, ang, ang + 0.17):
+                self.grid.add_ray(a, dist, mx, self.sonar_r)
+            n_sources += 1
+        # カメラのコリドーは「測距が届かない所を埋める」補助に留める。
+        # LiDAR が生きているときは測距だけで走路が決まるので入れない
+        # (通常走行は測距主体、という方針)。
+        if (ok_cam and self.use_corridor and not ok_lidar
+                and self.lane.corridor_width_m > 0.1):
+            self.grid.add_corridor(0.5 * self.lane.corridor_width_m,
+                                   self.lane.cross_track_error_m,
+                                   self.lane.heading_error_rad,
+                                   length=min(2.0, self.grid.x_max))
+            n_sources += 1
+        # 進入したくない路面の境界を仮想の壁として置く
+        if (self.keepout_areas and self.match_fit >= self.keepout_min_fit):
+            self._add_keepouts()
+        if (self.opponent is not None and self.opponent.stable_detected
+                and self._fresh(self.t_opp)):
+            ox = self.opponent.distance_m * math.cos(self.opponent.bearing_rad)
+            oy = self.opponent.distance_m * math.sin(self.opponent.bearing_rad)
+            self.grid.add_point(ox, oy, self.opp_r)
+        self.grid.finish()
+
+        # --- 地図スキャンマッチングで位置とヨーを締める ---
+        if (self.use_match and self.matcher is not None and ok_lidar
+                and self.scan is not None
+                and (now - self._t_match) > self.match_period):
+            self._t_match = now
+            self._run_scan_match()
+
+        free_ahead = self.grid.free_ahead(0.0)
+        clr_l, clr_r = self.grid.side_clearance()
+
+        # --- 出力 ---
+        stamp = self.get_clock().now().to_msg()
+
+        odom = Odometry()
+        odom.header.stamp = stamp
+        odom.header.frame_id = 'odom'
+        odom.child_frame_id = 'base_link'
+        odom.pose.pose.position.x = self.x
+        odom.pose.pose.position.y = self.y
+        odom.pose.pose.orientation = yaw_to_quat(yaw)
+        odom.pose.covariance[35] = self.ekf.p00
+        odom.twist.twist.linear.x = speed
+        odom.twist.twist.angular.z = self.gyro - self.ekf.bias
+        self.pub_odom.publish(odom)
+
+        st = FusionState()
+        st.header.stamp = stamp
+        st.header.frame_id = 'base_link'
+        st.yaw_rad = float(yaw)
+        st.yaw_rate_radps = float(self.gyro - self.ekf.bias)
+        st.gyro_bias_radps = float(self.ekf.bias)
+        st.speed_mps = float(speed)
+        st.slip_ratio = float(self.slip)
+        st.yaw_sigma_rad = float(self.ekf.yaw_sigma)
+        st.free_ahead_m = float(free_ahead)
+        st.clearance_left_m = float(clr_l)
+        st.clearance_right_m = float(clr_r)
+        st.corridor_width_m = float(
+            self.lane.corridor_width_m if ok_cam else (clr_l + clr_r))
+        st.ok_wheel = ok_wheel
+        st.ok_imu = ok_imu
+        st.ok_mag = ok_mag
+        st.ok_tof = ok_tof
+        st.ok_sonar = ok_sonar
+        st.ok_lidar = ok_lidar
+        st.ok_camera = ok_cam
+        st.range_sources = int(n_sources)
+
+        # --- データ鮮度を 1 つの指標にまとめる ---
+        # 「何本のセンサが」「どれくらい新しい情報を」出しているかで決める。
+        # 下流 (経路計画) はこれを速度に掛ける。センサが薄いときや更新が
+        # 遅れているときに、見えていないまま飛ばさないようにするため。
+        ages = [now - t for t in (self.t_lidar, self.t_tof, self.t_sonar)
+                if t > 0.0 and self._fresh(t)]
+        worst = max(ages) if ages else self.timeout
+        fresh_f = max(0.5, min(1.0, 1.0 - worst / max(1e-3, self.timeout)))
+        src_f = {0: 0.0, 1: 0.75}.get(n_sources, 1.0)
+        pose_f = 1.0 if ok_imu else 0.7
+        st.worst_age_s = float(worst)
+        st.data_health = float(max(0.0, min(1.0, fresh_f * src_f * pose_f)))
+        st.n_dropped = int(self.n_dropped)
+        self.pub_state.publish(st)
+
+        if self.pub_grid_on:
+            self.publish_grid(stamp)
+
+    # -----------------------------------------------------------------
+    def _add_keepouts(self):
+        """
+        地図上の「入りたくない領域」の境界を、車体座標に直して格子へ置く。
+
+        面ごと塗り潰すのではなく **境界線だけ** を置く。塗り潰すと領域の
+        向こう側へ抜ける経路まで消えてしまい、いざ入ってしまったときに
+        出られなくなる。
+        """
+        c, s = math.cos(-self.ekf.yaw), math.sin(-self.ekf.yaw)
+        step = max(self.grid.res, 0.05)
+        for name, x0, y0, x1, y1 in self.keepout_areas:
+            pts = []
+            nx = max(2, int((x1 - x0) / step))
+            ny = max(2, int((y1 - y0) / step))
+            for i in range(nx + 1):
+                x = x0 + (x1 - x0) * i / nx
+                pts.append((x, y0))
+                pts.append((x, y1))
+            for j in range(ny + 1):
+                y = y0 + (y1 - y0) * j / ny
+                pts.append((x0, y))
+                pts.append((x1, y))
+            for gx, gy in pts:
+                dx, dy = gx - self.x, gy - self.y
+                if abs(dx) > 4.0 or abs(dy) > 4.0:
+                    continue
+                lx = dx * c - dy * s
+                ly = dx * s + dy * c
+                if self.grid.in_bounds(lx, ly):
+                    self.grid.add_point(lx, ly, 0.02)
+
+    def _run_scan_match(self):
+        """
+        推測航法の姿勢を初期値に、LiDAR を壁地図へ合わせて補正する。
+
+        採用条件を厳しめにしてあるのは、合わない姿勢に飛ぶと
+        参照ラインごと壊れるため。適合度が低い / 補正量が大きすぎる
+        ものは捨て、採用時も alpha で徐々に寄せる。
+        """
+        s = self.scan
+        angles = s.angle_min + np.arange(len(s.ranges)) * s.angle_increment
+        pts = scan_to_points(angles, np.asarray(s.ranges, float),
+                             s.range_max, stride=4)
+        pose0 = (self.x, self.y, self.ekf.yaw)
+        pose, cost, fit = self.matcher.search(pose0, pts)
+        self.match_fit = float(fit)
+        dx, dy = pose[0] - pose0[0], pose[1] - pose0[1]
+        if fit < self.match_min_fit or math.hypot(dx, dy) > self.match_max_corr:
+            self.n_match_ng += 1
+            return
+        a = self.match_alpha
+        self.x += a * dx
+        self.y += a * dy
+        dyaw = wrap_pi(pose[2] - pose0[2])
+        self.ekf.yaw = wrap_pi(self.ekf.yaw + a * dyaw)
+        self.n_match_ok += 1
+
+    def publish_grid(self, stamp):
+        g = OccupancyGrid()
+        g.header.stamp = stamp
+        g.header.frame_id = 'base_link'
+        g.info.resolution = self.grid.res
+        g.info.width = self.grid.nx      # x 方向 (格子は転置して並べる)
+        g.info.height = self.grid.ny
+        g.info.origin.position.x = self.grid.x_min
+        g.info.origin.position.y = self.grid.y_min
+        g.info.origin.orientation.w = 1.0
+        g.data = self.grid.to_int8().tolist()
+        self.pub_map.publish(g)
+
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = SensorFusion()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()

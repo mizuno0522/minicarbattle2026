@@ -40,6 +40,11 @@ class BehaviorTreeNode(Node):
         self.declare_parameter('publish_ascii_tree', True)
         self.declare_parameter('ascii_rate_hz', 2.0)
         self.declare_parameter('log_transitions', True)
+        # 経路計画の枝 (採否のしきい値/ヒステリシスは BTContext が持つ)
+        self.declare_parameter('use_planner', True)
+        self.declare_parameter('plan_min_sources', 1)
+        self.declare_parameter('planner_in_tunnel', True)
+        self.declare_parameter('overtake_distance_m', 1.0)
 
         p = self.get_parameter
         tick_hz = float(p('tick_rate_hz').value)
@@ -51,6 +56,10 @@ class BehaviorTreeNode(Node):
 
         self.root = build_tree(self.ctx, {
             'lane_min_confidence': float(p('lane_min_confidence').value),
+            'use_planner': bool(p('use_planner').value),
+            'plan_min_sources': int(p('plan_min_sources').value),
+            'planner_in_tunnel': bool(p('planner_in_tunnel').value),
+            'overtake_distance_m': float(p('overtake_distance_m').value),
         })
         self.tree = py_trees.trees.BehaviourTree(self.root)
         self.tree.setup(timeout=5.0)

@@ -29,6 +29,7 @@ import numpy as np
 
 import rclpy
 from rclpy.node import Node
+from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy
 
 from std_msgs.msg import Float32, Float64, String
 from sensor_msgs.msg import Range
@@ -75,6 +76,15 @@ class ZoneEstimator(Node):
 
         # ⑥矢印信号
         self.declare_parameter('arrow_gate_distance_m', 3.0)
+        # 標識は近づくと ROI から外れて検出が途切れる。ゲート区間が
+        # そこで NORMAL に落ちると lane_follow の寄せ (gate_offset) が
+        # 分岐の手前で 0 に戻り、指示された側へ入れない。進入後は
+        # 最短距離と検出ロスト猶予の間だけ区間を保持する。
+        self.declare_parameter('arrow_gate_min_distance_m', 0.8)
+        self.declare_parameter('arrow_gate_hold_s', 2.0)
+        # 保持の上限。狭い道が現れないまま延々ゲート扱いになるのを防ぐ
+        # (標識の誤検出で ⑦②④ の判定を長く潰さないための保険)。
+        self.declare_parameter('arrow_gate_max_distance_m', 5.0)
 
         # 共通
         self.declare_parameter('min_zone_distance_m', 0.30)
@@ -97,6 +107,9 @@ class ZoneEstimator(Node):
         self.narrow_out = float(p('narrow_exit_width_m').value)
         self.vehicle_width = float(p('vehicle_width_m').value)
         self.arrow_dist = float(p('arrow_gate_distance_m').value)
+        self.arrow_min_d = float(p('arrow_gate_min_distance_m').value)
+        self.arrow_hold_s = float(p('arrow_gate_hold_s').value)
+        self.arrow_max_d = float(p('arrow_gate_max_distance_m').value)
         self.min_zone_d = float(p('min_zone_distance_m').value)
         self.manage_exposure = bool(p('manage_exposure').value)
 
@@ -118,10 +131,14 @@ class ZoneEstimator(Node):
         self.prev_zone = ZoneState.ZONE_UNKNOWN
         self.zone_entry_distance = 0.0
         self.current_profile = 'normal'
+        self.arrow_seen_t = -1e9      # 矢印を最後に「見えている」と判定した時刻 [s]
 
         self.create_subscription(Float32, '/camera/brightness', self.cb_bright, 10)
-        self.create_subscription(Range, '/sensors/tof_left', self.cb_tof_l, 10)
-        self.create_subscription(Range, '/sensors/tof_right', self.cb_tof_r, 10)
+        # ToF は実機ドライバに合わせ BEST_EFFORT で購読する
+        sensor_qos = QoSProfile(reliability=QoSReliabilityPolicy.BEST_EFFORT,
+                                history=QoSHistoryPolicy.KEEP_LAST, depth=1)
+        self.create_subscription(Range, '/sensors/tof_left', self.cb_tof_l, sensor_qos)
+        self.create_subscription(Range, '/sensors/tof_right', self.cb_tof_r, sensor_qos)
         self.create_subscription(LaneInfo, '/lane_info', self.cb_lane, 10)
         self.create_subscription(SurfaceState, '/surface_state', self.cb_surface, 10)
         self.create_subscription(ArrowSign, '/arrow_sign', self.cb_arrow, 10)
@@ -179,6 +196,11 @@ class ZoneEstimator(Node):
             return self.tof_l + self.tof_r + self.vehicle_width
         return float('nan')
 
+    def _narrow_cue(self):
+        """狭い道の進入条件を満たしているか (ゲート区間の打ち切りにも使う)。"""
+        w = self._corridor_width()
+        return bool(np.isfinite(w) and w < self.narrow_in)
+
     def _brightness_std(self):
         if len(self.bright_hist) < self.bright_hist.maxlen // 2:
             return 0.0
@@ -202,10 +224,21 @@ class ZoneEstimator(Node):
         elif self.brightness < self.tunnel_in:
             return ZoneState.ZONE_TUNNEL
 
-        # ⑥ 矢印信号ゲート: 標識が見えていて近い
-        if (self.arrow is not None and self.arrow.detected
-                and self.arrow.stable_direction != ArrowSign.DIR_UNKNOWN
-                and 0.0 < self.arrow.distance_m < self.arrow_dist):
+        # ⑥ 矢印信号ゲート: 標識が見えていて近い。
+        # 進入後は検出が途切れても保持し、狭い道に着いた時点で明け渡す
+        # (寄せの指示を分岐の手前で失わないため)。
+        arrow_ok = (self.arrow is not None and self.arrow.detected
+                    and self.arrow.stable_direction != ArrowSign.DIR_UNKNOWN
+                    and 0.0 < self.arrow.distance_m < self.arrow_dist)
+        now = self.get_clock().now().nanoseconds * 1e-9
+        if arrow_ok:
+            self.arrow_seen_t = now
+        if self.zone == ZoneState.ZONE_ARROW_GATE:
+            hold = (in_zone_d < self.arrow_min_d
+                    or (now - self.arrow_seen_t) < self.arrow_hold_s)
+            if hold and in_zone_d < self.arrow_max_d and not self._narrow_cue():
+                return ZoneState.ZONE_ARROW_GATE
+        elif arrow_ok:
             return ZoneState.ZONE_ARROW_GATE
 
         # ⑦ でこぼこ道
@@ -267,8 +300,7 @@ class ZoneEstimator(Node):
 
         msg.cue_dark = self.brightness < self.tunnel_in
         msg.cue_color_unstable = self._brightness_std() > self.light_std_th
-        w = self._corridor_width()
-        msg.cue_narrow = bool(np.isfinite(w) and w < self.narrow_in)
+        msg.cue_narrow = self._narrow_cue()
         msg.cue_pitch = bool(self.surface is not None and self.surface.on_slope)
         msg.cue_vibration = bool(
             self.surface is not None

@@ -7,7 +7,27 @@ vehicle_sim:
     accel_time_constant: 0.35
     sensor_noise_m: 0.004
     publish_ground_truth: true
-    low_mu_slip: 0.30         # ④ 低μ区間で注入するスリップ率
+    # 配信レート (物理の刻み rate_hz とは別)。rclpy のコールバックは
+    # 1 回約 1ms かかるので、購読者の多いトピックほどレートが効く。
+    odom_rate_hz: 50.0        # /odom, TF, IMU (制御は 20〜50Hz なので十分)
+    slow_rate_hz: 20.0        # /distance, /sim/time, /sim/mu 等
+    # --- 路面ごとの摩擦係数 (4輪それぞれの位置で引く) ---
+    # 実測値ではなく、材質からの見積り。試走会で車体の限界旋回半径を
+    # 測ったら mu_carpet から順に合わせ込むこと。
+    mu_carpet: 0.85           # パンチカーペット (通常路)
+    mu_turf: 1.05             # ④人工芝 (高μ)
+    mu_slip_plate: 0.25       # ④滑り板 (低μ)
+    mu_rough: 0.55            # ⑦でこぼこ (接地が断続するぶん下がる)
+    mu_slope: 0.70            # ②坂道の白ボード
+    traction_share: 0.85      # 前後加速に使えるグリップの割合
+    slide_damp_ratio: 0.35    # 横滑りを止める力 / μg
+    slide_share: 0.35         # 横力不足のうち横滑りに回る割合
+    rough_drag_per_s: 0.9     # ⑦の速度比例抵抗
+    rough_yaw_noise: 0.12     # ⑦のヨー外乱 (rad/s)
+    slope_grade: 0.08         # ②の勾配 (dz/dx)
+    vehicle_half_width_m: 0.11
+    slip_elastic: 0.12        # 限界グリップ時の車輪スリップ率 (ゴムタイヤ)
+    slip_runaway: 0.60        # 限界を超えたぶんの空転係数
     inject_stuck_at_s: -1.0   # 正の値にするとその秒数でスタックさせる
     stuck_duration_s: 3.0
     # 仮想他車 (決勝の追い越し検証)。spawn_opponent:=true で有効化
@@ -19,13 +39,36 @@ vehicle_sim:
     # 走行ルート: true=②坂道ショートカット経由(③ライトかく乱を通らない/28.3m)
     #             false=外周経路(③を通る/38.1m)
     use_shortcut: true
+    # LiDAR は 1081点/40Hz だと sim のレイキャストだけで CPU を食い切る。
+    # 実機の UST-20LX は 40Hz だが、検証では 20Hz / 0.5度 で十分。
+    lidar_rate_hz: 20.0
+    lidar_res_deg: 0.5
+    # --- 合成カメラ (use_camera:=true のとき) ---
+    # ここが幾何の唯一の定義元。sim.launch.py が focal_px を、
+    # scripts/make_bev_sim.py が BEV ホモグラフィをこの値から導く。
+    cam_width: 320
+    cam_height: 240
+    # 実機は IMX219 + 魚眼。合成側はピンホールだが、車体直前の左右まで
+    # 見えないと lane_detector の手前側スキャンが画角で切れてしまうので
+    # 広角にしてある (X=0.35m で ±0.61m 見える)。
+    cam_fov_deg: 120.0
+    cam_mount_height_m: 0.12
+    cam_pitch_deg: 12.0
+    cam_rate_hz: 10.0             # 負荷削減 (矢印/駐車の検出には十分)
+    arrow_random_each_lap: true   # 矢印信号を周回ごとに引き直す
+    cam_draw_walls: true
+    cam_floor_speckle: true
 
 sim_viz:
   ros__parameters:
-    rate_hz: 10.0             # RViz マーカーの更新レート
+    rate_hz: 5.0              # RViz マーカーの更新レート (負荷削減)
     vehicle_length_m: 0.47    # 車体表示サイズ (レギュレーション上限)
     vehicle_width_m: 0.22
-    use_shortcut: true        # vehicle_sim と揃えること
+    use_shortcut: true
+    # LiDAR は 1081点/40Hz だと sim のレイキャストだけで CPU を食い切る。
+    # 実機の UST-20LX は 40Hz だが、検証では 20Hz / 0.5度 で十分。
+    lidar_rate_hz: 20.0
+    lidar_res_deg: 0.5        # vehicle_sim と揃えること
     wheelbase_m: 0.257        # TT-02。前輪の位置とタイヤ描画に使う
     max_steer_rad: 0.42       # 舵角いっぱい。前輪の傾きに反映
     speed_color_max_mps: 2.5  # 走行軌跡が赤になる速度 (これ以上は赤)

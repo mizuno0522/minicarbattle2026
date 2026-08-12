@@ -25,6 +25,7 @@
 
 import math
 
+from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy
 from std_msgs.msg import Bool, String, UInt8
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import Range
@@ -111,7 +112,10 @@ class ParkingController(ControllerBase):
         self.create_subscription(ParkingTarget, '/parking_target',
                                  self.cb_target, 10)
         self.create_subscription(Odometry, '/odom', self.cb_odom, 10)
-        self.create_subscription(Range, '/sensors/sonar_front', self.cb_front, 10)
+        # 超音波は実機ドライバに合わせ BEST_EFFORT で購読する
+        sensor_qos = QoSProfile(reliability=QoSReliabilityPolicy.BEST_EFFORT,
+                                history=QoSHistoryPolicy.KEEP_LAST, depth=1)
+        self.create_subscription(Range, '/sensors/sonar_front', self.cb_front, sensor_qos)
 
         self.pub_done = self.create_publisher(Bool, '/behavior/parking_done', 10)
         self.pub_state = self.create_publisher(String, '/behavior/parking_state', 10)

@@ -1,0 +1,95 @@
+local_planner:
+  ros__parameters:
+    rate_hz: 15.0                 # 格子の更新レートに合わせる
+    path_length_m: 1.0000            # 短いほど参照に忠実 (精度重視)
+    # 候補は円弧 (曲率サンプリング)。多項式だと終端が車体と平行になり、
+    # ①トンネルのヘアピン (90度以上) を表現できないため。
+    n_curvatures: 15
+    max_curvature_1pm: 1.7        # 最小回転半径 0.58m (TT-02 の舵角 0.42rad)
+    narrow_curvature_scale: 0.55  # ⑤狭い道では曲率の振り幅を絞る
+    # 評価の重み (小さいほど良い経路)
+    w_clearance: 0.6000              # 安全域を割った量
+    w_reference: 9.3901              # 参照走路からのずれ。精度重視で最重視する
+    w_offset: 1.2                 # 参照が無いときの終端横位置のずれ
+    w_curvature: 0.0300             # 曲がりの強さ。円弧候補は |k| が O(1) なので
+                                  # 多項式時代の 0.35 だと参照追従に勝ってしまう
+    w_switch: 0.5913                 # 前回選択からの乗り換え (ふらつき抑制。強め)
+    w_reach: 1.9596                  # 途中で塞がる経路を嫌う重み
+    # 経路は車体中心で評価するので、クリアランスは必ず車体半幅 (0.11m) より
+    # 大きく取る。0.085 だと経路自体が壁に擦る設定になっていた (実測で衝突)。
+    safety_margin_m: 0.2270         # これ以上のクリアランスは同点扱い
+    min_clearance_m: 0.1548         # これを割る経路は不採用 (半幅0.11+余裕0.02)
+    min_reach_m: 0.35             # これだけ進めない候補は不採用 (ヘアピンは短い弧しか取れない)
+    # 速度
+    v_max: 0.9266                    # 精度重視。速度より参照ラインへの追従を優先
+    v_min: 0.35
+    ay_limit: 2.0496                 # 横加速度上限も控えめに
+    decel: 2.5
+    stop_margin_m: 0.18
+    tight_clearance_m: 0.1800       # 横がこれより狭いと減速する
+    tight_speed_floor: 0.45       # 狭くても速度をこの割合までしか落とさない
+    extra_ahead_m: 0.6            # 経路が最後まで通ったときに足す見通し
+    # 直線とコーナーで速度上限を分ける。区間名 (ゾーン) ではなく大域走路の
+    # 曲率で連続的に決める。L12 スクリーニングで v_max 単独の寄与は 5% しか
+    # なかったが、それは「全区間同じ上限」だったため。
+    v_max_straight: 1.5448
+    straight_curvature_th: 0.3500
+    # データ鮮度 (FusionState.data_health) を速度に反映する。
+    # センサが減っている/更新が遅れているときは自動的に慎重に走る。
+    health_speed_gain: 1.0
+    health_speed_floor: 0.45
+    # 意図
+    gate_offset_m: 0.16           # ⑥矢印ゲートで寄せる量
+    overtake_offset_m: 0.26       # 他車を避ける量
+    map_timeout_s: 0.5
+    max_age_map_s: 0.20           # stamp 基準でこれより古い格子は捨てる
+    max_age_lane_s: 0.40
+    lane_timeout_s: 0.5
+    # 通常走行の主参照は測距 (LiDAR/ToF/超音波) の占有格子から抽出した走路。
+    # カメラは⑥矢印・⑧駐車・他車検出・姿勢補正が主用途なので、走路の参照は
+    # 測距が取れないときの予備に留める。
+    # 参照の優先順: ① 大域走路 (route_guide) ② 測距の格子 ③ カメラのコリドー
+    use_route_reference: true
+    max_age_route_s: 0.30
+    use_camera_reference: true
+    ref_max_lateral_m: 0.75
+    ref_min_width_m: 0.22
+    shrink_steps: 3
+
+path_follow_controller:
+  ros__parameters:
+    wheelbase_m: 0.257
+    lookahead_m: 0.5500             # 0.60 に伸ばしたら悪化した (実測: 壁警告303回)
+    lookahead_speed_gain: 0.2600
+    max_steer_rad: 0.42
+    steer_scale: 2.4
+    plan_timeout_s: 0.4
+    v_min: 0.5
+    f_low_mu: 0.65
+    f_high_mu: 0.9
+    f_rough: 0.7
+    f_narrow: 0.75
+    f_light: 0.85
+    f_slope: 0.9
+    start_ramp_s: 1.0
+    v_start: 0.7
+
+route_guide:
+  ros__parameters:
+    rate_hz: 20.0
+    route_file: route.yaml
+    route_name: shortcut          # shortcut=②坂道ショートカット経由 / outer=外周
+    preview_m: 2.5                # 参照として出す前方距離
+    sample_step_m: 0.15
+    # 参照ラインの精度は自己位置の精度で決まる。融合オドメトリは
+    # ヨー誤差8度・位置補正なしで1周あたり1m級にドリフトするため、
+    # いまは既存の odometry_node (/odom) を使う。
+    # 本命は「既知の壁地図に LiDAR をスキャンマッチングして位置を補正」する
+    # 測位モジュール。それが入るまでは参照ラインは粗い誘導用と割り切る。
+    odom_topic: /odom
+    fallback_odom_topic: /odom
+    lost_distance_m: 2.5          # ルートからこれ以上離れたら参照を無効化。
+                                  # 小さすぎると一度外れたきり戻れなくなる
+                                  # (0.9 で実測: 復帰できず迷走した)
+    odom_timeout_s: 0.5
+    search_window_m: 2.0          # 弧長の探索窓。隣の逆走レーンへの吸着を防ぐ

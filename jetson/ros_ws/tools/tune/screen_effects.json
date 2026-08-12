@@ -1,0 +1,68 @@
+[
+  {
+    "factor": "w_switch",
+    "effect": 85.5549409609083,
+    "share": 0.2505167669197783,
+    "recommend": 0.6
+  },
+  {
+    "factor": "w_reference",
+    "effect": -55.8351395534533,
+    "share": 0.16349305468911468,
+    "recommend": 8.0
+  },
+  {
+    "factor": "w_reach",
+    "effect": -52.596899349636516,
+    "share": 0.15401103696742055,
+    "recommend": 2.2
+  },
+  {
+    "factor": "tight_clearance_m",
+    "effect": 42.92571864513663,
+    "share": 0.12569247470582917,
+    "recommend": 0.22
+  },
+  {
+    "factor": "w_curvature",
+    "effect": 22.86048491233008,
+    "share": 0.06693867947465536,
+    "recommend": 0.03
+  },
+  {
+    "factor": "ay_limit",
+    "effect": 22.396948446648423,
+    "share": 0.06558138023012607,
+    "recommend": 1.8
+  },
+  {
+    "factor": "v_max",
+    "effect": 18.202864773772447,
+    "share": 0.05330051988332274,
+    "recommend": 1.1
+  },
+  {
+    "factor": "path_length_m",
+    "effect": 15.858435836785034,
+    "share": 0.04643570587058656,
+    "recommend": 1.0
+  },
+  {
+    "factor": "w_clearance",
+    "effect": 13.317485942089633,
+    "share": 0.03899545115969739,
+    "recommend": 0.6
+  },
+  {
+    "factor": "lookahead_speed_gain",
+    "effect": -6.983892718650889,
+    "share": 0.020449809265725746,
+    "recommend": 0.26
+  },
+  {
+    "factor": "lookahead_m",
+    "effect": -4.98102050086818,
+    "share": 0.014585120833743413,
+    "recommend": 0.55
+  }
+]

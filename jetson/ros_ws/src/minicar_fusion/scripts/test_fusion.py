@@ -1,0 +1,265 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+フュージョンの単体テスト (ROS 不要)。
+
+    python3 test_fusion.py
+
+検証する性質:
+  - ジャイロ積分だけではバイアスぶんドリフトする / EKF は地磁気で戻す
+  - 地磁気が擾乱したとき (残差が大きい) は棄却してヨーが飛ばない
+  - ハードアイアンを走行中に推定できる
+  - スリップ率と融合速度
+  - 占有格子: ビーム/点の書き込み、クリアランス、前方空き
+"""
+
+import math
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from fusion_ekf import YawEkf, HardIron, mag_heading, blend_speed, wrap_pi
+from local_grid import LocalGrid
+
+FAILS = []
+
+
+def check(cond, label, detail=''):
+    if cond:
+        print(f'[OK  ] {label}')
+    else:
+        print(f'[FAIL] {label}  {detail}')
+        FAILS.append(label)
+
+
+# =====================================================================
+def test_gyro_drift_vs_ekf():
+    """バイアス 0.7deg/s を 60 秒。素の積分はずれ、EKF は地磁気で戻す。"""
+    dt = 0.02
+    bias = math.radians(0.7)
+    true_yaw = 0.0
+    raw_yaw = 0.0
+    ekf = YawEkf()
+    for k in range(int(60.0 / dt)):
+        # 実際のヨーレート: ゆっくり左右に振る
+        w = 0.6 * math.sin(k * dt * 0.25)
+        true_yaw = wrap_pi(true_yaw + w * dt)
+        meas = w + bias
+        raw_yaw = wrap_pi(raw_yaw + meas * dt)
+        ekf.predict(meas, dt)
+        if k % 5 == 0:                      # 10Hz で地磁気更新
+            ekf.update_heading(true_yaw, max_innovation=math.radians(35))
+    raw_err = abs(wrap_pi(raw_yaw - true_yaw))
+    ekf_err = abs(wrap_pi(ekf.yaw - true_yaw))
+    bias_err = abs(ekf.bias - bias)
+    print(f'       素の積分誤差={math.degrees(raw_err):.1f}deg / '
+          f'EKF誤差={math.degrees(ekf_err):.2f}deg / '
+          f'バイアス推定誤差={math.degrees(bias_err):.3f}deg/s')
+    check(raw_err > math.radians(20), '素のジャイロ積分は 60 秒で 20 度以上ドリフトする',
+          f'{math.degrees(raw_err):.1f}deg')
+    check(ekf_err < math.radians(3), 'EKF は誤差 3 度以内に収める',
+          f'{math.degrees(ekf_err):.2f}deg')
+    check(bias_err < math.radians(0.15), 'ジャイロバイアスを 0.15deg/s 以内で推定',
+          f'{math.degrees(bias_err):.3f}deg/s')
+
+
+def test_mag_disturbance_rejected():
+    """擾乱で 90 度飛んだ地磁気を入れてもヨーが引きずられないこと。"""
+    ekf = YawEkf()
+    for _ in range(200):
+        ekf.predict(0.0, 0.02)
+        ekf.update_heading(0.0, max_innovation=math.radians(35))
+    before = ekf.yaw
+    used = [ekf.update_heading(math.radians(90), max_innovation=math.radians(35))
+            for _ in range(20)]
+    check(not any(used), '残差 90 度の地磁気は全て棄却される')
+    check(abs(wrap_pi(ekf.yaw - before)) < math.radians(0.5),
+          '棄却したのでヨーは動かない')
+
+
+def test_hard_iron():
+    """オフセット (1.5, -2.0) uT を一周ぶんの観測から推定できること。"""
+    hi = HardIron()
+    for k in range(720):
+        h = math.radians(k * 0.5)
+        bx = 46.0 * math.cos(h) + 1.5
+        by = 46.0 * math.sin(h) - 2.0
+        hi.add(bx, by)
+    ox, oy = hi.offset
+    check(hi.ready, 'ハードアイアン推定が有効になる')
+    check(abs(ox - 1.5) < 0.6 and abs(oy + 2.0) < 0.6,
+          'ハードアイアンを 0.6uT 以内で推定', f'({ox:.2f}, {oy:.2f})')
+
+
+def test_mag_heading_convention():
+    """車体が +30 度を向いたときの磁場から方位が復元できること。"""
+    yaw = math.radians(30.0)
+    bx = 46.0 * math.cos(yaw)
+    by = -46.0 * math.sin(yaw)
+    check(abs(wrap_pi(mag_heading(bx, by) - yaw)) < 1e-6,
+          '磁場ベクトル → 方位の符号が正しい')
+
+
+def test_speed_blend():
+    """低μでの空転: 車輪 2.0 / 対地 1.4 → スリップ 0.3 付近。"""
+    slip = 0.0
+    speed = 0.0
+    for _ in range(30):
+        speed, slip = blend_speed(2.0, 1.4, True, slip)
+    check(abs(slip - 0.3) < 0.05, 'スリップ率を 0.3 付近で推定', f'{slip:.3f}')
+    check(1.35 < speed < 1.65, '融合速度は対地速度寄り', f'{speed:.2f}')
+    # 対地速度が途切れたら直前のスリップで車輪速を補正する
+    speed2, slip2 = blend_speed(2.0, 0.0, False, slip)
+    check(abs(speed2 - 2.0 * (1.0 - slip)) < 1e-6,
+          '対地速度が無いときは直前のスリップで補正')
+
+
+# =====================================================================
+def test_grid_basic():
+    """幅 0.6m の廊下を左右 ToF で入れたとき、中心のクリアランスが 0.3m。"""
+    g = LocalGrid()
+    g.clear()
+    g.add_ray(math.pi / 2, 0.30, 1.3, 0.04)     # 左壁
+    g.add_ray(-math.pi / 2, 0.30, 1.3, 0.04)    # 右壁
+    g.finish()
+    c = g.clearance_at(0.0, 0.0)
+    check(0.22 < c < 0.32, '廊下中心のクリアランスが左右壁までの距離になる',
+          f'{c:.3f}m')
+
+
+def test_grid_front_obstacle():
+    """前方 1.0m の障害物を超音波で入れたら free_ahead が 1.0m 付近。"""
+    g = LocalGrid()
+    g.clear()
+    g.add_ray(0.0, 1.0, 4.0, 0.10)
+    g.finish()
+    fa = g.free_ahead(0.0)
+    check(0.85 < fa < 1.02, '前方の空き距離が障害物手前で止まる', f'{fa:.2f}m')
+
+
+def test_grid_scan_and_point():
+    """LiDAR スキャン一括投入と、他車の点。"""
+    import numpy as np
+    g = LocalGrid()
+    g.clear()
+    angles = np.linspace(-math.pi / 2, math.pi / 2, 181)
+    ranges = np.full(181, 1.2)
+    g.add_scan(angles, ranges, 20.0, 0.03, stride=1)
+    g.add_point(0.8, 0.0, 0.14)                 # 前方の他車
+    g.finish()
+    # 原点の最近傍は前方 0.8m の他車 (半径 0.14 で膨らませてある)
+    c0 = g.clearance_at(0.0, 0.0)
+    check(0.60 < c0 < 0.72, '原点のクリアランスは他車までの距離になる', f'{c0:.2f}m')
+    # 他車を避けた横は、スキャンの当たり (半径 1.2m) まで空いている
+    c_side = g.clearance_at(0.5, 0.45)
+    check(c_side > 0.30, '避ける側の横は空いている', f'{c_side:.2f}m')
+    fa = g.free_ahead(0.0)
+    check(0.55 < fa < 0.75, '他車の手前で前方距離が詰まる', f'{fa:.2f}m')
+    check(g.clearance_at(0.8, 0.0) < 0.02, '他車セルはクリアランス 0')
+
+
+def test_grid_camera_corridor():
+    """カメラのコリドー (幅0.6m, 中心が左に0.1m) を壁として入れる。"""
+    g = LocalGrid()
+    g.clear()
+    g.add_corridor(0.30, -0.10, 0.0, length=1.5)   # cte=-0.1 → 中心は左 +0.1
+    g.finish()
+    c_center = g.clearance_at(0.5, 0.10)
+    c_wall = g.clearance_at(0.5, 0.40)
+    check(c_center > 0.25, 'コリドー中心は空いている', f'{c_center:.2f}m')
+    check(c_wall < 0.05, 'コリドー端は塞がっている', f'{c_wall:.2f}m')
+
+
+# =====================================================================
+# スキャンマッチング (自己位置補正)
+# =====================================================================
+def _sim_scan(walls, pose, n=270, fov=math.radians(270), max_range=20.0):
+    """コース壁に対するレイキャストで LiDAR スキャンを合成する。"""
+    sys.path.insert(0, '/home/jetson/ros_ws/src/minicar_sim/scripts')
+    from course import raycast_multi
+    import numpy as np
+    x, y, th = pose
+    ang = np.linspace(-fov / 2, fov / 2, n)
+    r = raycast_multi(np.asarray(walls, float), x, y, th + ang, max_range)
+    return ang, r
+
+
+def test_scan_match():
+    """
+    既知の壁地図に対して、ずれた初期姿勢からスキャンを合わせられるか。
+
+    推測航法のドリフトを模して (0.25m, -0.18m, 6度) ずらした初期姿勢を与え、
+    真値へ戻せることを確認する。
+    """
+    sys.path.insert(0, '/home/jetson/ros_ws/src/minicar_sim/scripts')
+    from course import WALLS_M, default_course
+    from scan_match import DistanceField, ScanMatcher, scan_to_points
+    import numpy as np
+
+    course = default_course(True)
+    field = DistanceField(WALLS_M, res=0.02)
+    matcher = ScanMatcher(field)
+
+    errs_before, errs_after, yaw_after, fits = [], [], [], []
+    for k in (5, 40, 90, 140, 200, 300, 380, 440):
+        x, y = course.center[k % len(course.center)]
+        nx, ny = course.center[(k + 1) % len(course.center)]
+        th = math.atan2(ny - y, nx - x)
+        ang, r = _sim_scan(WALLS_M, (x, y, th))
+        pts = scan_to_points(ang, r, 20.0, stride=3)
+        # ドリフトを模した初期姿勢
+        p0 = (x + 0.25, y - 0.18, th + math.radians(6.0))
+        p1, cost, fit = matcher.search(p0, pts)
+        errs_before.append(math.hypot(0.25, 0.18))
+        errs_after.append(math.hypot(p1[0] - x, p1[1] - y))
+        yaw_after.append(abs(wrap_pi(p1[2] - th)))
+        fits.append(fit)
+
+    import numpy as np
+    eb, ea = np.mean(errs_before), np.mean(errs_after)
+    ya = math.degrees(np.mean(yaw_after))
+    print(f'       位置誤差 {eb:.3f}m → {ea:.3f}m / ヨー誤差 {ya:.2f}deg / '
+          f'適合度 {np.mean(fits):.2f}')
+    check(ea < 0.06, 'スキャンマッチで位置誤差を 6cm 未満に詰める', f'{ea:.3f}m')
+    check(ya < 2.0, 'ヨー誤差を 2 度未満に詰める', f'{ya:.2f}deg')
+    check(np.mean(fits) > 0.6, '適合度が十分高い', f'{np.mean(fits):.2f}')
+
+
+def test_scan_match_rejects_bad():
+    """全く違う場所のスキャンには低い適合度を返すこと (誤補正の防止)。"""
+    sys.path.insert(0, '/home/jetson/ros_ws/src/minicar_sim/scripts')
+    from course import WALLS_M, default_course
+    from scan_match import DistanceField, ScanMatcher, scan_to_points
+    course = default_course(True)
+    field = DistanceField(WALLS_M, res=0.02)
+    matcher = ScanMatcher(field)
+    x, y = course.center[100]
+    th = 0.0
+    ang, r = _sim_scan(WALLS_M, (x, y, th))
+    pts = scan_to_points(ang, r, 20.0, stride=3)
+    # 2m ずれた初期姿勢 (探索範囲外) では合わない
+    p1, cost, fit = matcher.search((x + 2.0, y + 1.5, th + 1.0), pts)
+    check(fit < 0.5, '遠すぎる初期姿勢では適合度が低い (誤補正を防ぐ)', f'{fit:.2f}')
+
+
+# =====================================================================
+if __name__ == '__main__':
+    test_gyro_drift_vs_ekf()
+    test_mag_disturbance_rejected()
+    test_hard_iron()
+    test_mag_heading_convention()
+    test_speed_blend()
+    test_grid_basic()
+    test_grid_front_obstacle()
+    test_grid_scan_and_point()
+    test_grid_camera_corridor()
+    test_scan_match()
+    test_scan_match_rejects_bad()
+    print()
+    if FAILS:
+        print(f'=== {len(FAILS)} 件失敗: {FAILS} ===')
+        sys.exit(1)
+    print('=== 全テスト成功 ===')
+
+

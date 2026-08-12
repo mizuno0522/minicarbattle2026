@@ -20,13 +20,15 @@ import math
 import time
 from collections import deque
 
+from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy
 from std_msgs.msg import Bool, String, Int8, Float32
 from sensor_msgs.msg import Range
 from nav_msgs.msg import Odometry
 
 from minicar_msgs.msg import (LaneInfo, ArrowSign, SurfaceState, ZoneState,
                               RaceStatus, ParkingTarget, DriveCommand,
-                              VehicleStatus, OpponentInfo)
+                              VehicleStatus, OpponentInfo, PlanStatus,
+                              FusionState)
 
 
 class BTContext:
@@ -45,9 +47,26 @@ class BTContext:
         d('stuck_position_delta_m', 0.06)
         d('oscillation_window_s', 2.0)
         d('oscillation_count', 4)              # 前後進の反転回数
+        # 位置窓内でこの距離以上前進していれば「実際に走れている」とみなし、
+        # スロットル符号の揺れ(急減速時のPI/トラクション制御)による
+        # 見かけ上の振動スタック誤検出を抑える。低μ区間や発進直後の誤発火対策。
+        d('progress_min_delta_m', 0.20)
         d('data_timeout_s', 0.6)
         # 他車追走中はスタック発火をこの秒数だけ遅らせる
         d('opponent_stuck_grace_s', 1.2)
+        # 指令速度に関係なく「走行中なのに止まったまま」を掴む。
+        # cmd_arbiter は前方が近いと速度上限を 0 まで絞るので、
+        # 壁に鼻先を付けた状態だと「指令も 0・実速度も 0」になり、
+        # 指令ベースのスタック判定では永久に検出できない。
+        d('deadlock_time_s', 2.0)
+        # --- 経路計画を使ってよいかの判定 (ヒステリシス付き) ---
+        # 格子はセンサノイズで毎フレーム少し変わるので、素で判定すると
+        # path_follow と反応制御が 10Hz で入れ替わり、そのたびに
+        # コントローラが再起動して走りが乱れる。ツリーの複数の枝が同じ
+        # 判定を参照するので、状態はここ (ctx) に 1 つだけ持つ。
+        d('plan_min_clearance_m', 0.10)
+        d('plan_on_ticks', 3)
+        d('plan_off_ticks', 6)
 
         g = node.get_parameter
         self.stuck_speed_th = float(g('stuck_speed_threshold').value)
@@ -57,8 +76,17 @@ class BTContext:
         self.pos_delta = float(g('stuck_position_delta_m').value)
         self.osc_window = float(g('oscillation_window_s').value)
         self.osc_count = int(g('oscillation_count').value)
+        self.progress_delta = float(g('progress_min_delta_m').value)
         self.data_timeout = float(g('data_timeout_s').value)
         self.opponent_stuck_grace = float(g('opponent_stuck_grace_s').value)
+        self.deadlock_time = float(g('deadlock_time_s').value)
+        self._deadlock_since = None
+        self.plan_min_clearance = float(g('plan_min_clearance_m').value)
+        self.plan_on_ticks = int(g('plan_on_ticks').value)
+        self.plan_off_ticks = int(g('plan_off_ticks').value)
+        self.plan_usable = False
+        self._plan_ok_n = 0
+        self._plan_ng_n = 0
 
         # ---------------- 最新データ ----------------
         self.run = False
@@ -72,6 +100,10 @@ class BTContext:
         self.vehicle = None
         self.opponent = None
         self.opponent_time = 0.0
+        self.plan = None
+        self.plan_time = 0.0
+        self.fusion = None
+        self.fusion_time = 0.0
 
         self.speed = 0.0
         self.pos = (0.0, 0.0)
@@ -112,9 +144,12 @@ class BTContext:
         node.create_subscription(ParkingTarget, '/parking_target', self._cb_parking, 10)
         node.create_subscription(VehicleStatus, '/vehicle_status', self._cb_vehicle, 10)
         node.create_subscription(Odometry, '/odom', self._cb_odom, 20)
-        node.create_subscription(Range, '/sensors/sonar_front', self._cb_front, 10)
-        node.create_subscription(Range, '/sensors/tof_left', self._cb_tof_l, 10)
-        node.create_subscription(Range, '/sensors/tof_right', self._cb_tof_r, 10)
+        # センサ (ToF / 超音波) は実機ドライバに合わせ BEST_EFFORT で購読する
+        sensor_qos = QoSProfile(reliability=QoSReliabilityPolicy.BEST_EFFORT,
+                                history=QoSHistoryPolicy.KEEP_LAST, depth=1)
+        node.create_subscription(Range, '/sensors/sonar_front', self._cb_front, sensor_qos)
+        node.create_subscription(Range, '/sensors/tof_left', self._cb_tof_l, sensor_qos)
+        node.create_subscription(Range, '/sensors/tof_right', self._cb_tof_r, sensor_qos)
         node.create_subscription(DriveCommand, '/actuator_cmd', self._cb_actuator, 10)
         node.create_subscription(Bool, '/behavior/recovery_done',
                                  self._cb_recovery_done, 10)
@@ -124,6 +159,8 @@ class BTContext:
                                  self._cb_speed_target, 10)
         node.create_subscription(OpponentInfo, '/opponent_info',
                                  self._cb_opponent, 10)
+        node.create_subscription(PlanStatus, '/plan/status', self._cb_plan, 10)
+        node.create_subscription(FusionState, '/fusion/state', self._cb_fusion, 10)
 
         # ツリーが毎ティック書き換える出力。
         # ティック中は値を溜めるだけにして、ティック後に 1 回だけ publish する。
@@ -135,15 +172,43 @@ class BTContext:
     # =================================================================
     # コールバック
     # =================================================================
+    def _too_old(self, header):
+        """
+        メッセージのタイムスタンプで鮮度を見る (受信時刻では見ない)。
+
+        到着が遅れた古い状態でツリーを分岐させると、実際にはもう変わって
+        いる状況に対して行動を選んでしまう。stamp が未設定 (0) のものは
+        判定できないので通す。
+        """
+        t = header.stamp.sec + header.stamp.nanosec * 1e-9
+        if t <= 0.0:
+            return False
+        now = self.node.get_clock().now().nanoseconds * 1e-9
+        return (now - t) > self.data_timeout
     def _cb_run(self, msg):
         self.run = bool(msg.data)
 
     def _cb_lane(self, msg):
+        if self._too_old(msg.header):
+            return
         self.lane = msg
         self.lane_time = time.monotonic()
 
     def _cb_arrow(self, msg):
         self.arrow = msg
+
+    def _cb_plan(self, msg):
+        # 鮮度は stamp 基準。古い計画は受け取らない (= 枝が成立しない)
+        if self._too_old(msg.header):
+            return
+        self.plan = msg
+        self.plan_time = time.monotonic()
+
+    def _cb_fusion(self, msg):
+        if self._too_old(msg.header):
+            return
+        self.fusion = msg
+        self.fusion_time = time.monotonic()
 
     def _cb_surface(self, msg):
         self.surface = msg
@@ -212,6 +277,26 @@ class BTContext:
         if time.monotonic() - self.lane_time > self.data_timeout:
             return False
         return bool(self.lane.valid)
+
+    @property
+    def plan_valid(self):
+        """ローカル経路計画が新しくて使えるか。"""
+        if self.plan is None:
+            return False
+        if time.monotonic() - self.plan_time > self.data_timeout:
+            return False
+        return bool(self.plan.valid)
+
+    @property
+    def plan_blocked(self):
+        return (self.plan is not None
+                and time.monotonic() - self.plan_time <= self.data_timeout
+                and bool(self.plan.blocked))
+
+    @property
+    def fusion_fresh(self):
+        return (self.fusion is not None
+                and time.monotonic() - self.fusion_time <= self.data_timeout)
 
     @property
     def zone_id(self):
@@ -286,11 +371,35 @@ class BTContext:
         # --- 判定C: 前後進の繰り返し (レギュレーションのスタック定義そのもの) ---
         stuck_c = len(self._dir_hist) >= self.osc_count
 
-        new_stuck = stuck_a or stuck_b or stuck_c
+        # --- 判定D: 走行中なのに止まったまま (指令に関係なく) ---
+        # cmd_arbiter は前方が近いと速度上限を 0 まで絞る。壁に鼻先を
+        # 付けてしまうと「指令 0・実速度 0」で判定A〜Cが全て空振りし、
+        # 永久に止まったままになる (実測で確認)。ここで拾って脱出へ回す。
+        racing = (self.run and self.race is not None
+                  and self.race.phase == RaceStatus.PHASE_RACING)
+        if racing and not moving:
+            if self._deadlock_since is None:
+                self._deadlock_since = now
+        else:
+            self._deadlock_since = None
+        stuck_d = (self._deadlock_since is not None
+                   and now - self._deadlock_since > self.deadlock_time + grace)
+
+        # 実際に前進できているか (位置窓内の正味移動量)。十分進んでいれば、
+        # スロットル符号の揺れによる見かけの振動は誤検出なので発火させない。
+        progressing = False
+        if len(self._pos_hist) >= 2:
+            t0, x0, y0 = self._pos_hist[0]
+            if now - t0 >= self.pos_window * 0.5:
+                net = math.hypot(self.pos[0] - x0, self.pos[1] - y0)
+                progressing = net > self.progress_delta
+
+        new_stuck = ((stuck_a or stuck_b or stuck_c) and not progressing) or stuck_d
         if new_stuck and not self.stuck:
             self.stuck_reason = (
                 'no_wheel_motion' if stuck_a else
-                'no_progress' if stuck_b else 'oscillation'
+                'no_progress' if stuck_b else
+                'oscillation' if stuck_c else 'deadlock'
             )
             self.log.warn(f"スタック検出: {self.stuck_reason}")
             self._pub_bool(self.pub_recovery_started, True)
@@ -300,6 +409,7 @@ class BTContext:
     def clear_stuck(self):
         self.stuck = False
         self._not_moving_since = None
+        self._deadlock_since = None
         self._pos_hist.clear()
         self._dir_hist.clear()
         self._last_dir = 0
@@ -309,9 +419,26 @@ class BTContext:
     # アクション
     # =================================================================
     def begin_tick(self):
-        """ティック開始時に出力をリセットする。"""
+        """ティック開始時に出力をリセットし、経路計画の採否を更新する。"""
         self.active_controller = ''
         self.gate_direction = 0
+        self._update_plan_gate()
+
+    def _update_plan_gate(self):
+        """経路計画を使ってよいか (ヒステリシス付き) を 1 ティックに 1 回決める。"""
+        raw = (self.plan_valid
+               and self.plan.clearance_m >= self.plan_min_clearance)
+        if raw:
+            self._plan_ok_n += 1
+            self._plan_ng_n = 0
+        else:
+            self._plan_ng_n += 1
+            self._plan_ok_n = 0
+        if self.plan_usable:
+            if self._plan_ng_n >= self.plan_off_ticks:
+                self.plan_usable = False
+        elif self._plan_ok_n >= self.plan_on_ticks:
+            self.plan_usable = True
 
     def end_tick(self):
         """ティック終了時に、確定した出力を publish する。"""

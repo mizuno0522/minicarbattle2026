@@ -1,0 +1,277 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+1 本の走行を、レギュレーションに沿って採点する (ベンチマークの計測係)。
+
+  python3 bench_eval.py --laps 3 --timeout 180 --out /tmp/run.json
+
+なぜ専用に作るか:
+  「55 秒で何周したか」のような自作指標では、競技の成績と直結しない。
+  予選は **タイム + 手動復帰ペナルティ** で決まる。ここではその形で測る。
+
+  救済 (手動復帰) の判定はレギュレーション定義に合わせる:
+    「3 秒以上のスタック / 走行不能」→ 救済 → 予選 +5 秒/回
+  自動脱出が 3 秒以内に終わればペナルティなし。つまり
+  「スタック検出の回数」ではなく「3 秒を超えた回数」を数える。
+
+出力 (JSON):
+  laps / lap_times / total_time_s        走行そのもの (シム時間)
+  rt_factor                              シム時間 / 実時間 (1.0 なら実時間)
+  rescues / penalty_s / score_s          レギュレーション上の成績
+  contacts / min_clearance_m             壁への接近
+  wrong_way_s                            逆走していた時間
+  ref_err_mean / ref_err_max             参照ラインからのズレ
+  on_mu_low / on_rough / straddle        踏みたくない路面に乗った割合
+  plan_valid / data_health               計画と融合の健全性
+"""
+
+import argparse
+import json
+import math
+import os
+import sys
+import time
+
+import numpy as np
+import rclpy
+from rclpy.node import Node
+from std_msgs.msg import Bool, Float32
+
+from nav_msgs.msg import Odometry
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from course import default_course, surface_at
+
+from minicar_msgs.msg import PlanStatus, FusionState
+
+RESCUE_STUCK_S = 3.0        # レギュレーション: これ以上のスタックは救済扱い
+QUALIFY_PENALTY_S = 5.0     # 予選: 手動復帰 1 回につき +5 秒
+
+
+class BenchEval(Node):
+
+    def __init__(self, target_laps, warmup, divider, shortcut=True):
+        super().__init__('bench_eval')
+        # ★ 経路で全長が違う (ショートカット 28.27m / 外周 38.07m)。
+        #   ここを間違えると周回数の数え方がずれ、外周が 26% 速く見える。
+        self.course = default_course(shortcut, narrow_divider=divider)
+        self.target_laps = float(target_laps)
+        self.warmup = float(warmup)
+
+        # 計時はシミュレーション時間で行う。壁時計だと CPU 負荷で
+        # シムが遅れたぶんがタイムに乗り、構成の差より大きくなる。
+        self.sim_now = None
+        self.sim_at_t0 = None
+        self.wall_t0 = None
+        self._mono0 = time.monotonic()
+        self.t0 = None
+        self.t_start = None
+        self.start_delay = 0.0
+        self.finished_t = None
+        self.prev = None
+        self.dist = 0.0
+        self.lap_marks = []          # 各周の完了時刻
+
+        self.ref_err = []
+        self.contacts = 0
+        self.in_contact = False
+        self.min_clear = 9.9
+        self.stuck_since = None
+        self.rescues = 0
+        self.stuck_episodes = 0
+        self.wrong_way_s = 0.0
+        self.t_prev_route = None
+        self.plan_ok = 0
+        self.plan_n = 0
+        self.health = []
+        self.speeds = []
+        self.n_pose = 0
+        self.on_mu_low = 0
+        self.on_rough = 0
+        self.straddle = 0
+
+        self.create_subscription(Float32, '/sim/time', self.cb_simtime, 20)
+        self.create_subscription(Odometry, '/odom', self.cb_odom, 20)
+        self.create_subscription(PlanStatus, '/route/status', self.cb_route, 20)
+        self.create_subscription(PlanStatus, '/plan/status', self.cb_plan, 20)
+        self.create_subscription(FusionState, '/fusion/state', self.cb_fusion, 20)
+        self.create_subscription(Bool, '/behavior/stuck', self.cb_stuck, 10)
+
+    # -----------------------------------------------------------------
+    def cb_simtime(self, m):
+        self.sim_now = float(m.data)
+        if self.sim_at_t0 is None:
+            self.sim_at_t0 = self.sim_now
+            self.wall_t0 = time.monotonic()
+
+    def _now(self):
+        """計時の基準。シムが /sim/time を出していればシム時間、
+        無ければ壁時計 (古い sim との後方互換)。
+
+        どちらも「開始からの経過秒」に揃えること。壁時計の絶対値
+        (1e6 秒台) とシム時間 (0 から) を混ぜると、先に届いたほうで
+        基準時刻が決まり、以後の差が負になって計測が一切進まなくなる。
+        """
+        if self.sim_now is not None:
+            return self.sim_now
+        return time.monotonic() - self._mono0
+
+    def _clock_ready(self):
+        """シム時計を少し待つ。3 秒来なければ壁時計で続行する。"""
+        return (self.sim_now is not None
+                or time.monotonic() - self._mono0 > 3.0)
+
+    def cb_odom(self, m):
+        if not self._clock_ready():
+            return
+        now = self._now()
+        if self.t0 is None:
+            self.t0 = now
+        x, y = m.pose.pose.position.x, m.pose.pose.position.y
+        if now - self.t0 < self.warmup:
+            self.prev = (x, y)
+            return
+        # 計時は「実際に動き出した瞬間」から。固定のウォームアップ後に
+        # 開始すると、アーム指令が届くまでの停止時間が成績に丸ごと乗る
+        # (旧ベンチで実際に起きて、条件差より大きな見かけの差になった)。
+        if self.t_start is None:
+            if abs(m.twist.twist.linear.x) < 0.05:
+                self.prev = (x, y)
+                self.start_delay = now - self.t0 - self.warmup
+                return
+            self.t_start = now
+        if self.prev is not None:
+            self.dist += math.hypot(x - self.prev[0], y - self.prev[1])
+        self.prev = (x, y)
+        self.speeds.append(abs(m.twist.twist.linear.x))
+
+        # 周回の記録
+        lap = self.dist / self.course.total_length
+        while len(self.lap_marks) < int(lap):
+            self.lap_marks.append(now - self.t_start)
+        if self.finished_t is None and lap >= self.target_laps:
+            self.finished_t = now
+
+        # 壁への接近と、踏みたくない路面
+        clr = self.course.clearance(x, y)
+        self.min_clear = min(self.min_clear, clr)
+        if clr < 0.06 and not self.in_contact:
+            self.contacts += 1
+            self.in_contact = True
+        elif clr > 0.10:
+            self.in_contact = False
+
+        q = m.pose.pose.orientation
+        yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y),
+                         1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+        nx, ny = -math.sin(yaw), math.cos(yaw)
+        sl = surface_at(x + nx * 0.11, y + ny * 0.11)
+        sr = surface_at(x - nx * 0.11, y - ny * 0.11)
+        self.n_pose += 1
+        if 'MU_LOW' in (sl, sr):
+            self.on_mu_low += 1
+        if 'ROUGH' in (sl, sr):
+            self.on_rough += 1
+        if sl != sr and ('MU_LOW' in (sl, sr) or 'ROUGH' in (sl, sr)):
+            self.straddle += 1
+
+    def cb_route(self, m):
+        now = self._now()
+        if m.valid:
+            self.ref_err.append(abs(m.lateral_offset_m))
+        if self.t_prev_route is not None and m.blocked:
+            self.wrong_way_s += now - self.t_prev_route
+        self.t_prev_route = now
+
+    def cb_plan(self, m):
+        self.plan_n += 1
+        self.plan_ok += 1 if m.valid else 0
+
+    def cb_fusion(self, m):
+        self.health.append(m.data_health)
+
+    def cb_stuck(self, m):
+        now = self._now()
+        if m.data:
+            if self.stuck_since is None:
+                self.stuck_since = now
+                self.stuck_episodes += 1
+        else:
+            if self.stuck_since is not None:
+                if now - self.stuck_since >= RESCUE_STUCK_S:
+                    self.rescues += 1     # 3秒を超えた = 救済 (ペナルティ)
+                self.stuck_since = None
+
+    # -----------------------------------------------------------------
+    def result(self):
+        now = self._now()
+        if self.stuck_since is not None and now - self.stuck_since >= RESCUE_STUCK_S:
+            self.rescues += 1
+        t_used = ((self.finished_t or now) - (self.t_start or now))
+        laps = self.dist / self.course.total_length
+        e = np.array(self.ref_err) if self.ref_err else np.array([float('nan')])
+        v = np.array(self.speeds) if self.speeds else np.array([0.0])
+        h = np.array(self.health) if self.health else np.array([float('nan')])
+        completed = self.finished_t is not None
+        # シム時間 / 実時間。1.0 を大きく下回るなら CPU が足りていない
+        rt = 1.0
+        if self.sim_at_t0 is not None and self.wall_t0 is not None:
+            wall = time.monotonic() - self.wall_t0
+            if wall > 1.0:
+                rt = (self.sim_now - self.sim_at_t0) / wall
+        penalty = QUALIFY_PENALTY_S * self.rescues
+        return dict(
+            completed=bool(completed),
+            laps=round(laps, 3),
+            total_time_s=round(t_used, 2),
+            start_delay_s=round(self.start_delay, 2),
+            rt_factor=round(rt, 3),
+            lap_time_s=round(t_used / max(0.01, laps), 2),
+            lap_times=[round(t, 2) for t in self.lap_marks],
+            rescues=self.rescues,
+            stuck_episodes=self.stuck_episodes,
+            penalty_s=round(penalty, 1),
+            score_s=round(t_used + penalty, 2) if completed else None,
+            contacts=self.contacts,
+            min_clearance_m=round(self.min_clear, 3),
+            wrong_way_s=round(self.wrong_way_s, 2),
+            ref_err_mean=round(float(np.nanmean(e)), 4),
+            ref_err_max=round(float(np.nanmax(e)), 4),
+            on_mu_low=round(self.on_mu_low / max(1, self.n_pose), 4),
+            on_rough=round(self.on_rough / max(1, self.n_pose), 4),
+            straddle=round(self.straddle / max(1, self.n_pose), 4),
+            plan_valid=round(self.plan_ok / max(1, self.plan_n), 3),
+            data_health=round(float(np.nanmean(h)), 3),
+            speed_mean=round(float(v.mean()), 3),
+        )
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--laps', type=float, default=3.0)
+    ap.add_argument('--timeout', type=float, default=180.0)
+    ap.add_argument('--warmup', type=float, default=4.0)
+    ap.add_argument('--no-divider', action='store_true',
+                    help='⑤狭い道の中央仕切りが無い条件 (予選)')
+    ap.add_argument('--no-shortcut', action='store_true',
+                    help='②坂道ショートカットを使わない外周経路 (全長が違う)')
+    ap.add_argument('--out', default='/tmp/bench_run.json')
+    a = ap.parse_args()
+
+    rclpy.init()
+    n = BenchEval(a.laps, a.warmup, not a.no_divider, not a.no_shortcut)
+    t_end = time.monotonic() + a.timeout
+    while rclpy.ok() and time.monotonic() < t_end:
+        rclpy.spin_once(n, timeout_sec=0.1)
+        if n.finished_t is not None:
+            break
+    res = n.result()
+    with open(a.out, 'w') as f:
+        json.dump(res, f, ensure_ascii=False)
+    print(json.dumps(res, ensure_ascii=False))
+    n.destroy_node()
+    rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()

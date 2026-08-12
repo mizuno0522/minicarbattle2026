@@ -45,9 +45,13 @@ class Course:
     """壁 (線分の集合) と走行中心線で表したコース。"""
 
     def __init__(self, centerline, walls, width_m=0.60, gimmicks=None,
+                 wall_colors=None,
                  slots=None):
         self.center = np.asarray(centerline, dtype=np.float64)
         self.walls = np.asarray(walls, dtype=np.float64)   # (N,4) x0,y0,x1,y1
+        # 板ごとの色 ('red' / 'white')。合成カメラの描画に使う。
+        self.wall_colors = (list(wall_colors) if wall_colors is not None
+                            else ['white'] * len(self.walls))
         self.width = float(width_m)
         self.half = self.width / 2.0
         self.gimmicks = gimmicks or []
@@ -134,6 +138,33 @@ def raycast(segs, ox, oy, angle, max_range):
     return float(min(max_range, np.min(t[hit])))
 
 
+def raycast_multi(segs, ox, oy, angles, max_range):
+    """
+    複数レイの一括レイキャスト (LiDAR スキャンの模擬)。
+    angles(rad) 各方向について最近交点までの距離を返す (len(angles) の配列)。
+    交点が無い方向は max_range を返す。ROS 非依存。
+    """
+    angles = np.asarray(angles, dtype=np.float64)
+    dx = np.cos(angles)[:, None]                 # (B,1)
+    dy = np.sin(angles)[:, None]
+    x1 = segs[:, 0][None, :]                      # (1,S)
+    y1 = segs[:, 1][None, :]
+    ex = (segs[:, 2] - segs[:, 0])[None, :]
+    ey = (segs[:, 3] - segs[:, 1])[None, :]
+
+    denom = dx * ey - dy * ex                     # (B,S)
+    num_t = (x1 - ox) * ey - (y1 - oy) * ex       # (1,S) → broadcast
+    num_u = (x1 - ox) * dy - (y1 - oy) * dx       # (B,S)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        t = num_t / denom
+        u = num_u / denom
+
+    hit = (np.abs(denom) > 1e-12) & (t > 0.0) & (u >= 0.0) & (u <= 1.0)
+    t = np.where(hit, t, np.inf)
+    r = np.min(t, axis=1)                         # (B,)
+    return np.minimum(r, max_range)
+
+
 # =====================================================================
 # p.24 から抽出した壁ボード (単位 m)。x0,y0 - x1,y1 の線分。
 # =====================================================================
@@ -170,8 +201,90 @@ WALLS_M = [
     (1.750, 4.261, 2.573, 4.736), (4.513, 4.743, 2.593, 4.743),
     (6.442, 4.743, 4.522, 4.743), (8.404, 4.743, 6.484, 4.743),
     # --- 内壁: ⑤狭い道 の仕切り (⑥矢印信号のゲート) ---
+    # ★予選ラウンドではこの仕切りが無い (矢印は進行方向のみ)。
+    #   default_course(narrow_divider=False) で外せる。
     (5.034, 5.557, 3.114, 5.557),
 ]
+
+# 板の色 (WALLS_M と同じ並び)。レギュレーション p.24 の図面から
+# 各板の描画色を読み取って割り当てた。実物は「赤板」「白板」を 1 枚ずつ
+# 並べたもので、1 枚の中で赤白に塗り分けられているわけではない
+# (SPF1x4 材: 赤180cm x10 / 白180cm x12 / 赤90cm x6 / 白90cm x6 / 白45cm x4)。
+# 合成カメラ (vehicle_sim) はこの色でウォールを描画する。
+# 注: ④低μ/高μ路まわり (右上の八角コーナー) の斜め板 2 枚 (#19, #33) は、
+#     白板の両側に濃い縁が描かれていて自動判定が赤に振れていた。図面を
+#     拡大して目視で白板と確認済み。これで赤は仕様どおり 16 枚になる
+#     (白は 23 枚で仕様 22 枚より 1 枚多い = 壁線分の分割が 1 箇所多い)。
+WALL_COLORS = (
+    'white', 'red', 'white', 'red', 'red', 'red', 'red', 'white',
+    'white', 'white', 'white', 'white', 'white', 'white', 'white',
+    'white', 'red', 'white', 'red', 'white', 'white', 'red', 'white',
+    'red', 'red', 'white', 'red', 'white', 'white', 'red', 'white',
+    'red', 'red', 'white', 'red', 'white', 'red', 'white', 'white'
+)
+
+# =====================================================================
+# ギミックの領域 (レギュレーション p.24 の図から実測)。可視化と、
+# 「どの路面の上を走っているか」の判定に使う。(name, x0, y0, x1, y1)
+# =====================================================================
+# ③ライトかく乱のライト本体の位置 (曲がり角中心、高さ 40cm)。
+# レギュレーション p.28「設置位置は曲がり角中心、高さ40cm地点」より。
+#
+# 実物は 190cm と (190+100)cm の SUS 材を十字に渡し、その交点にライトを
+# 載せる (脚は四隅の壁に立つ)。写真の寸法は交点から壁まで
+# 95cm / 140cm x2 で、これは内側ヘアピンの U ターン部
+#   x 1.731 (仕切りの西端) 〜 3.310 (仕切り 29 の西端)
+#   y 1.893 〜 4.743 (上下の仕切り)
+# の中心と一致する。つまり柱は走路の外 (壁の上) で、ライトだけが
+# 走路の上空 40cm に浮く。
+#   x = 1.731 + 0.95 (西の仕切りから 95cm)
+#   y = (1.893 + 4.743) / 2 → 上下の仕切りまで 140cm ずつ
+LIGHT_POS = (2.68, 3.32, 0.40)
+LIGHT_RIG = dict(bar_ew=1.90, bar_ns=2.85, bar_z=0.38, leg_r=0.012)
+
+# ⑥矢印信号 (レギュレーション p.24 の図面と p.30 の寸法写真)。
+# 掲示板は⑤狭い道をまたぐ門型フレームに吊られ、支柱は道の左右の
+# 紅白の板 (外壁) の上に立つ。走路の中に柱は立たない。
+#   LED 掲示板 93cm x 19cm / 下端 65cm / 支柱 155cm (100cm+45cm SUS を連結)
+#   足元は 30cm の SUS 材を壁の上に載せてクランプで固定する。
+# 図面実測: フレームの帯は x 4.64〜4.91 (中心 4.775)。掲示板は左右の
+# 支柱の中央 = 狭い道の中央 (仕切り y=5.557 の上) に来る。
+ARROW_SIGN = dict(
+    x=4.775,
+    post_y=(4.743, 6.340),
+    board_w=0.93, board_h=0.19, board_z0=0.65,
+    post_h=1.55, post_r=0.012,
+)
+
+GIMMICK_AREAS = (
+    # ④ 低μ/高μ路: 外側が人工芝(高μ)、その内側に滑り板(低μ)が置かれる。
+    #    境界を跨ぐと左右輪の摩擦が変わってスピンするので、走路は芝側に寄せる。
+    ('MU_HIGH',  8.44, 3.24, 10.23, 6.33),   # 人工芝
+    ('MU_LOW',   8.40, 3.93,  9.36, 5.52),   # 滑り板 (芝の内側)
+    # ⑦ でこぼこ道: 内側のみ。外側を通れば避けられる。
+    #    実物は 40x80cm の「お風呂すべり止めマット(ブルー)」4枚 = 80x160cm
+    #    (レギュレーション p.31)。色は明るい水色。
+    ('ROUGH',    0.92, 2.61,  1.71, 4.15),
+    # ② 坂道ショートカット
+    ('SLOPE',    6.14, 2.84,  7.81, 3.70),
+    # ① トンネル (SUS骨組み+漆黒シート)。右下の八角部を覆う。
+    ('TUNNEL',   8.43, 0.60, 10.20, 3.16),
+    # ③ ライトかく乱ゾーン: 照らされる範囲はレギュレーション p.28 の赤枠。
+    #    赤枠は内側ヘアピンの U ターン部そのもの (四方を仕切りに囲まれた
+    #    区画) で、その中心にライトが吊られる。
+    ('LIGHT',    1.73, 1.89,  3.31, 4.74),
+)
+
+
+def surface_at(x, y):
+    """(x, y) がどのギミック路面の上か。重なりは内側 (低μ) を優先。"""
+    hits = [n for n, x0, y0, x1, y1 in GIMMICK_AREAS
+            if x0 <= x <= x1 and y0 <= y <= y1]
+    for name in ('MU_LOW', 'ROUGH', 'SLOPE', 'TUNNEL', 'MU_HIGH', 'LIGHT'):
+        if name in hits:
+            return name
+    return None
+
 
 # =====================================================================
 # 走行中心線。p.21 の矢印の向きに合わせた蛇行ライン。
@@ -273,7 +386,10 @@ def _smooth(poly, iters=6, alpha=0.35):
     return p
 
 
-def default_course(use_shortcut=True):
+NARROW_DIVIDER_INDEX = 38      # WALLS_M の中の ⑤狭い道 中央仕切り
+
+
+def default_course(use_shortcut=True, narrow_divider=True):
     """
     レギュレーション p.24 の実寸形状を再現したコース。
 
@@ -281,6 +397,11 @@ def default_course(use_shortcut=True):
                               ③ライトかく乱ゾーンは通らない。
     use_shortcut=False        左端まで回り込む外周経路。
                               ③ライトかく乱ゾーンを通る。
+
+    narrow_divider=False      ⑤狭い道の中央仕切りを外す。
+                              **予選ラウンドの条件** (矢印は進行方向のみで、
+                              中央の仕切りが無い)。試走会と決勝では仕切りが
+                              あるので既定は True。
 
     壁は両ルートで共通なので、比較走行はルート指定を変えるだけでできる。
     """
@@ -291,8 +412,16 @@ def default_course(use_shortcut=True):
     center = _smooth(_resample(np.vstack([pts, pts[:1]]), step=0.06))
     center = np.vstack([center, center[:1]])   # 閉ループ
 
-    course = Course(center, WALLS_M, width_m=0.60,
+    walls, colors = WALLS_M, WALL_COLORS
+    if not narrow_divider:
+        # 予選: ⑤狭い道の中央仕切りが無い (色配列も添字を揃えて外す)
+        walls = [w for i, w in enumerate(WALLS_M) if i != NARROW_DIVIDER_INDEX]
+        colors = [c for i, c in enumerate(WALL_COLORS)
+                  if i != NARROW_DIVIDER_INDEX]
+
+    course = Course(center, walls, width_m=0.60, wall_colors=colors,
                     gimmicks=[], slots=PARKING_SLOTS)
+    course.narrow_divider = bool(narrow_divider)
     course.use_shortcut = bool(use_shortcut)
 
     total = course.total_length

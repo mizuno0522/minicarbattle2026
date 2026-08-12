@@ -2,6 +2,19 @@ behavior_tree_node:
   ros__parameters:
     tick_rate_hz: 20.0
     lane_min_confidence: 0.25
+
+    # --- 経路計画の枝 (PlannedDrive) ---
+    # ギミック枝の下・反応制御の上に置く。false にすると従来どおり
+    # lane_follow / wall_follow だけで走る (A/B 比較用)。
+    # 経路計画の枝。まだ反応制御 (lane_follow/wall_follow) より安定しないため
+    # 既定は false。フュージョン層 (/fusion/*) と route_guide は動いたままで、
+    # 逆走判定や統合状態は使える。チューニングして勝てるようになったら true に。
+    use_planner: true
+    plan_min_clearance_m: 0.13    # 経路上のクリアランスがこれ未満なら譲る (車体半幅0.11)
+    plan_min_sources: 1           # 格子に寄与した測距センサ数の下限
+    plan_on_ticks: 3              # 連続でこの回数成立したら経路追従へ切替
+    plan_off_ticks: 6             # 連続でこの回数不成立になるまで戻さない
+    planner_in_tunnel: true       # ①トンネルも測距の経路計画で走る (ダメなら wall_follow)
     publish_ascii_tree: true
     ascii_rate_hz: 2.0
     log_transitions: true
@@ -9,6 +22,10 @@ behavior_tree_node:
     # --- スタック検出 (BTContext) ---
     # レギュレーション上「3秒以上のスタック」で救済(=ペナルティ)になるので、
     # そのはるか手前で検出して自動脱出に入る
+    # 指令に関係なく「走行中なのに止まったまま」を拾う保険。
+    # 前方が近いと cmd_arbiter が速度上限を 0 に絞るため、壁に鼻先を
+    # 付けると指令ベースの判定が全て空振りする。
+    deadlock_time_s: 2.0
     stuck_speed_threshold: 0.08
     stuck_time_s: 0.8
     stuck_cmd_threshold: 0.20

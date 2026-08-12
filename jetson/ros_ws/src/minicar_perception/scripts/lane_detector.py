@@ -227,14 +227,6 @@ class LaneDetector(Node):
 
         free = ((d_ab < self.ab_th) & (d_l < self.l_th)).astype(np.uint8) * 255
 
-        # --- 壁を明示的に除去 ---
-        hsv = cv2.cvtColor(bev, cv2.COLOR_BGR2HSV)
-        H, S, V = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
-        red = (((H <= self.red_lo) | (H >= self.red_hi)) & (S >= self.red_sat))
-        white = ((S <= self.white_sat) & (V >= self.white_val))
-        wall = (red | white).astype(np.uint8) * 255
-        free[wall > 0] = 0
-
         # --- BEV の変換外領域 (黒縁) を除外 ---
         valid_area = (cv2.cvtColor(bev, cv2.COLOR_BGR2GRAY) > 3).astype(np.uint8) * 255
         free = cv2.bitwise_and(free, valid_area)
@@ -243,6 +235,19 @@ class LaneDetector(Node):
         k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
         free = cv2.morphologyEx(free, cv2.MORPH_OPEN, k)
         free = cv2.morphologyEx(free, cv2.MORPH_CLOSE, k)
+
+        # --- 壁を明示的に除去 (必ずノイズ除去の後で) ---
+        # ウォールは高さ 89mm しかないので、BEV では手前ほど細い線になる。
+        # 先に消してしまうと CLOSE がその線を埋めてしまい、壁の向こう側の
+        # 床と地続きになってコリドーが倍近くに化ける。最後に、少し太らせて
+        # から引くことで「壁は必ず走行不可」を保証する。
+        hsv = cv2.cvtColor(bev, cv2.COLOR_BGR2HSV)
+        H, S, V = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
+        red = (((H <= self.red_lo) | (H >= self.red_hi)) & (S >= self.red_sat))
+        white = ((S <= self.white_sat) & (V >= self.white_val))
+        wall = (red | white).astype(np.uint8) * 255
+        wall = cv2.dilate(wall, cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3)))
+        free[wall > 0] = 0
         return free
 
     # =================================================================
