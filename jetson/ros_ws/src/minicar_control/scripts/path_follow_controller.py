@@ -55,7 +55,7 @@ class PathFollowController(ControllerBase):
                          PRIORITY_LANE_FOLLOW, rate_hz=30.0)
 
         d = self.declare_parameter
-        d('wheelbase_m', 0.257)
+        d('wheelbase_m', 0.210)
         d('lookahead_m', 0.45)
         d('lookahead_speed_gain', 0.18)   # 速いほど遠くを見る
         d('max_steer_rad', 0.42)

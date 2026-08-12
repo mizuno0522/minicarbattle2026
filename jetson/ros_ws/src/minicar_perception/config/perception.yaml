@@ -87,7 +87,7 @@ zone_estimator:
     # 実測ベースにしたら一度も成立しなくなった。
     narrow_enter_width_m: 0.85
     narrow_exit_width_m: 1.00
-    vehicle_width_m: 0.22        # 左右ToFから通路幅を出す際に足す車幅
+    vehicle_width_m: 0.19        # 左右ToFから通路幅を出す際に足す車幅 (M-05)
     arrow_gate_distance_m: 3.0
     arrow_gate_min_distance_m: 0.8   # 標識が近づいてROIから外れても寄せを維持する
     arrow_gate_hold_s: 2.0           # 検出ロストの猶予 (狭い道の分岐に着けば即明け渡す)
@@ -138,6 +138,6 @@ parking_detector:
     min_tape_area_px: 120
     min_line_length_m: 0.20
     smooth_alpha: 0.4
-    vehicle_half_width_m: 0.11
+    vehicle_half_width_m: 0.095
     debug_view: false
     process_rate_hz: 8.0         # 駐車は最後の1回だけなので低レートで足りる

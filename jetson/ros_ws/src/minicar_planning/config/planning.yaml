@@ -5,7 +5,7 @@ local_planner:
     # 候補は円弧 (曲率サンプリング)。多項式だと終端が車体と平行になり、
     # ①トンネルのヘアピン (90度以上) を表現できないため。
     n_curvatures: 15
-    max_curvature_1pm: 1.7        # 最小回転半径 0.58m (TT-02 の舵角 0.42rad)
+    max_curvature_1pm: 2.12       # 最小回転半径 0.47m (M-05: 0.210/tan(0.42))
     narrow_curvature_scale: 0.55  # ⑤狭い道では曲率の振り幅を絞る
     # 評価の重み (小さいほど良い経路)
     w_clearance: 0.6000              # 安全域を割った量
@@ -18,7 +18,7 @@ local_planner:
     # 経路は車体中心で評価するので、クリアランスは必ず車体半幅 (0.11m) より
     # 大きく取る。0.085 だと経路自体が壁に擦る設定になっていた (実測で衝突)。
     safety_margin_m: 0.2270         # これ以上のクリアランスは同点扱い
-    min_clearance_m: 0.1548         # これを割る経路は不採用 (半幅0.11+余裕0.02)
+    min_clearance_m: 0.1398         # これを割る経路は不採用 (半幅0.095+余裕0.045)
     min_reach_m: 0.35             # これだけ進めない候補は不採用 (ヘアピンは短い弧しか取れない)
     # 速度
     v_max: 0.9266                    # 精度重視。速度より参照ラインへの追従を優先
@@ -58,7 +58,7 @@ local_planner:
 
 path_follow_controller:
   ros__parameters:
-    wheelbase_m: 0.257
+    wheelbase_m: 0.210
     lookahead_m: 0.5500             # 0.60 に伸ばしたら悪化した (実測: 壁警告303回)
     lookahead_speed_gain: 0.2600
     max_steer_rad: 0.42

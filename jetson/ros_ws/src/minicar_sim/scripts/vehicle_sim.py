@@ -4,7 +4,7 @@
 車両シミュレータ。実車なしで BT・コントローラ・アービタを検証するためのもの。
 
 模擬する範囲:
-  - 自転車モデルによる車両運動 (Tamiya TT-02 相当のホイールベース)
+  - 自転車モデルによる車両運動 (Tamiya M-05 相当。前輪駆動)
   - VL53L1X x2 / HC-SR04 のレイキャスト
   - RPM センサ由来の車輪距離 (低μ区間ではスリップを注入)
   - IMU (ヨーレート / ピッチ / 振動 / 横加速度)
@@ -73,11 +73,14 @@ class VehicleSim(Node):
         # そのぶん制御が有利になり、ノードを足すたびに走りが変わってしまう。
         self.declare_parameter('realtime', True)
         self.declare_parameter('max_step_dt_s', 0.03)
-        self.declare_parameter('wheelbase_m', 0.257)      # TT-02
+        self.declare_parameter('wheelbase_m', 0.210)      # M-05
         self.declare_parameter('max_steer_rad', 0.42)
         self.declare_parameter('max_speed_mps', 3.0)
         self.declare_parameter('accel_time_constant', 0.35)
         self.declare_parameter('sensor_noise_m', 0.004)
+        # 後方センサ: 超音波 x1 (真後ろ) + 45 度 ToF x2 (左後ろ/右後ろ)
+        self.declare_parameter('rear_sonar_max_m', 2.0)
+        self.declare_parameter('rear_tof_max_m', 2.0)
         self.declare_parameter('publish_ground_truth', True)
         # 配信レートは物理の刻みと分けて持つ。rclpy はコールバック 1 回に
         # 約 1ms かかるので、100Hz の /odom を 9 ノードが購読すると
@@ -94,8 +97,10 @@ class VehicleSim(Node):
         self.declare_parameter('mu_slip_plate', 0.25)  # ④滑り板 (低μ)
         self.declare_parameter('mu_rough', 0.55)       # ⑦でこぼこ (接地が断続)
         self.declare_parameter('mu_slope', 0.70)       # ②坂道の白ボード
-        # 駆動輪の荷重配分と転がり抵抗をまとめた係数 (前後加速に使える割合)
-        self.declare_parameter('traction_share', 0.85)
+        # 駆動方式。M-05 は前輪駆動 (FF) で、前輪が加速と旋回を兼ねる。
+        self.declare_parameter('drivetrain', 'front')      # front/rear/all
+        self.declare_parameter('drive_load_share', 0.60)   # 駆動輪の荷重割合
+        self.declare_parameter('vehicle_length_m', 0.40)   # ヨー慣性の計算に使う
         self.declare_parameter('slide_damp_ratio', 0.35)   # 横滑りを止める力 / μg
         self.declare_parameter('slide_share', 0.35)        # 横力不足のうち横滑りに回る割合
         self.declare_parameter('rough_drag_per_s', 0.9)    # ⑦の速度比例抵抗
@@ -196,6 +201,8 @@ class VehicleSim(Node):
         self.max_speed = float(p('max_speed_mps').value)
         self.tau = float(p('accel_time_constant').value)
         self.noise = float(p('sensor_noise_m').value)
+        self.rear_sonar_max = float(p('rear_sonar_max_m').value)
+        self.rear_tof_max = float(p('rear_tof_max_m').value)
         self.odom_period = 1.0 / max(1e-3, float(p('odom_rate_hz').value))
         self.slow_period = 1.0 / max(1e-3, float(p('slow_rate_hz').value))
         self._t_odom_pub = 0.0
@@ -209,13 +216,21 @@ class VehicleSim(Node):
             'ROUGH': float(p('mu_rough').value),
             'SLOPE': float(p('mu_slope').value),
         }
-        self.traction_share = float(p('traction_share').value)
+        self.drive = str(p('drivetrain').value).strip().lower()
+        self.drive_load = float(p('drive_load_share').value)
+        self.veh_len = float(p('vehicle_length_m').value)
+        self._a_x_prev = 0.0
         self.slide_damp = float(p('slide_damp_ratio').value)
         self.slide_share = float(p('slide_share').value)
         self.rough_drag = float(p('rough_drag_per_s').value)
         self.rough_yaw_noise = float(p('rough_yaw_noise').value)
         self.slope_grade = float(p('slope_grade').value)
         self.half_w = float(p('vehicle_half_width_m').value)
+        # 左右μ差のヨーモーメント係数 = (トレッド/2) / (Iz/m)。
+        # Iz/m ≒ (長さ² + 幅²)/12 なので、車体寸法から出す
+        # (TT-02 で 4.9、M-05 は小さいぶん大きくなる)。
+        self.yaw_split_k = self.half_w / max(
+            1e-6, (self.veh_len ** 2 + (2 * self.half_w) ** 2) / 12.0)
         self.slip_elastic = float(p('slip_elastic').value)
         self.slip_runaway = float(p('slip_runaway').value)
         self.vy = 0.0            # 車体横方向の滑り速度 (左が正)
@@ -310,6 +325,13 @@ class VehicleSim(Node):
         self.pub_tof_fl = self.create_publisher(Range, '/sensors/tof_fl', sensor_qos)
         self.pub_tof_fr = self.create_publisher(Range, '/sensors/tof_fr', sensor_qos)
         self.pub_sonar = self.create_publisher(Range, '/sensors/sonar_front', sensor_qos)
+        # 後方センサ (超音波 + ToF)。前方マウントの LiDAR は後ろ 90 度が
+        # 死角なので、後退時に見えるのはこの 2 つだけになる。
+        self.pub_sonar_rear = self.create_publisher(
+            Range, '/sensors/sonar_rear', sensor_qos)
+        # 後方 45 度の ToF (左右)。前方の tof_fl/tof_fr と同じ構成。
+        self.pub_tof_rl = self.create_publisher(Range, '/sensors/tof_rl', sensor_qos)
+        self.pub_tof_rr = self.create_publisher(Range, '/sensors/tof_rr', sensor_qos)
         self.pub_scan = self.create_publisher(LaserScan, '/scan', sensor_qos)
         self.pub_cam = self.create_publisher(Image, '/camera/image_raw', sensor_qos)
         self.pub_wheel = self.create_publisher(Float32, '/sensors/wheel_distance', 10)
@@ -468,18 +490,34 @@ class VehicleSim(Node):
         self._mu_now = mu
         v = self.v
 
+        # --- 駆動輪の縦方向使用率 → その軸の横力が減る ---
+        # M-05 は前輪駆動なので、前輪が加速と旋回を兼ねる。加速するほど
+        # 前輪の横力の余力が減り、曲がらなくなる (FF のアンダーステア)。
+        # RC の ESC ブレーキも駆動輪にしか効かないので減速側も同じ。
+        # 前ステップの a_x を使うのは、a_x と横力が相互に依存して解けない
+        # ため (100Hz なので 1 ステップの遅れは実質問題にならない)。
+        mu_drive = mu_f if self.drive == 'front' else (
+            mu_r if self.drive == 'rear' else mu)
+        a_x_pure = mu_drive * g * self.drive_load
+        util_x_drive = min(1.0, abs(self._a_x_prev) / max(1e-6, a_x_pure))
+        shrink = math.sqrt(max(0.0, 1.0 - util_x_drive ** 2))
+        mu_f_eff = mu_f * (shrink if self.drive == 'front' else 1.0)
+        mu_r_eff = mu_r * (shrink if self.drive == 'rear' else 1.0)
+        if self.drive == 'all':
+            mu_f_eff, mu_r_eff = mu_f * shrink, mu_r * shrink
+
         # --- 横方向: 要求横加速度とタイヤが出せる横加速度 ---
         yaw_rate_kin = v / self.L * math.tan(self.steer)
         a_y_req = v * yaw_rate_kin
-        a_y_cap = mu * g
+        a_y_cap = 0.5 * (mu_f_eff + mu_r_eff) * g
         a_y_tire = max(-a_y_cap, min(a_y_cap, a_y_req))
         util_y = min(1.0, abs(a_y_req) / max(1e-6, a_y_cap))
 
-        # --- 前後方向: 摩擦円の残りが使える ---
+        # --- 前後方向: 駆動輪の摩擦円の残りが使える ---
         a_cmd = (target_v - v) / self.tau
-        a_x_cap = mu * g * self.traction_share * math.sqrt(
-            max(0.0, 1.0 - util_y ** 2))
+        a_x_cap = a_x_pure * math.sqrt(max(0.0, 1.0 - util_y ** 2))
         a_x = max(-a_x_cap, min(a_x_cap, a_cmd))
+        self._a_x_prev = a_x
         # 重力と転がり抵抗はグリップと無関係にかかる
         self._pitch = self._slope_pitch()
         a_x += -g * math.sin(self._pitch)
@@ -492,15 +530,18 @@ class VehicleSim(Node):
         yaw_rate = a_y_tire / max(0.15, abs(v)) * (1.0 if v >= 0 else -1.0)
         if abs(v) < 0.15:
             yaw_rate = yaw_rate_kin
-        # 後軸のほうが先に飽和したら巻き込む (オーバーステア)
-        if abs(a_y_req) > mu_r * g and mu_r < mu_f:
-            over = (abs(a_y_req) - mu_r * g) / max(1e-6, mu_r * g)
+        # 後軸のほうが先に飽和したら巻き込む (オーバーステア)。
+        # 前輪駆動では前軸の余力が先に減るので、通常はこちらは成立せず
+        # アンダーステア側に出る。
+        if abs(a_y_req) > mu_r_eff * g and mu_r_eff < mu_f_eff:
+            over = (abs(a_y_req) - mu_r_eff * g) / max(1e-6, mu_r_eff * g)
             yaw_rate += math.copysign(min(2.0, over) * 0.6, a_y_req)
 
         # --- 左右μ差 (跨ぎ) によるヨーモーメント ---
         # 片輪あたりの前後力 (加速度換算 |a_x|/2) が弱い側の限界 μg/2 を
         # 超えると、その分だけ左右で押す力に差が出てヨーモーメントになる。
-        # M = m・Δa・(トレッド/2)、Iz ≈ m(l²+w²)/12 なので係数は約 4.9。
+        # M = m・Δa・(トレッド/2)、Iz ≈ m(l²+w²)/12。係数は車体寸法から出す
+        # (self.yaw_split_k)。
         # 一次遅れにしてあるのは、車が回り始めるとタイヤに横滑り角がついて
         # 戻す力が出るため (そのまま積分するとスピンし続けてしまう)。
         mu_weak, mu_strong = min(mu_l, mu_rt), max(mu_l, mu_rt)
@@ -511,7 +552,8 @@ class VehicleSim(Node):
             d_a = min(a_x_side - cap_weak, (mu_strong - mu_weak) * g / 2.0)
             side = 1.0 if mu_l > mu_rt else -1.0     # グリップの高い側
             # 加速中は高μ側が強く押して逆へ、減速中は高μ側が引いて同じ側へ
-            yaw_acc_split = -side * math.copysign(1.0, a_x) * 4.9 * d_a
+            yaw_acc_split = (-side * math.copysign(1.0, a_x)
+                             * self.yaw_split_k * d_a)
         self._yaw_split += (yaw_acc_split - self._yaw_split / 0.12) * dt
         yaw_rate += self._yaw_split
 
@@ -547,7 +589,7 @@ class VehicleSim(Node):
         self.y += (self.v * s + self.vy * c) * dt
 
         # --- 車輪スリップ率 (オドメトリに乗る誤差) ---
-        util_x = abs(a_cmd) / max(1e-6, mu * g * self.traction_share)
+        util_x = abs(a_cmd) / max(1e-6, a_x_pure)
         self._slip_ratio = min(0.9,
                                self.slip_elastic * min(1.0, util_x) ** 2
                                + self.slip_runaway * max(0.0, util_x - 1.0))
@@ -717,6 +759,23 @@ class VehicleSim(Node):
     # =================================================================
     def publish_sensors(self):
         stamp = self.get_clock().now().to_msg()
+
+        # --- 後方 (超音波 + ToF)。LiDAR は前方マウントで後ろが死角なので、
+        #     use_lidar の有無に関わらず必ず配信する。脱出の後退で使う。
+        d_rear = raycast(self.segs, self.x, self.y, self.yaw + math.pi,
+                         self.rear_sonar_max)
+        opp = getattr(self, '_opp_rel', None)
+        if opp is not None and not opp['ahead'] and abs(opp['ly']) < 0.18:
+            d_rear = min(d_rear, math.hypot(opp['lx'], opp['ly']))
+        self._pub_range(self.pub_sonar_rear, stamp, 'sonar_rear', d_rear,
+                        self.rear_sonar_max, Range.ULTRASOUND)
+        # 後方 45 度 (左後ろ = yaw+135度, 右後ろ = yaw-135度)
+        d_rl = raycast(self.segs, self.x, self.y,
+                       self.yaw + 3.0 * math.pi / 4.0, self.rear_tof_max)
+        d_rr = raycast(self.segs, self.x, self.y,
+                       self.yaw - 3.0 * math.pi / 4.0, self.rear_tof_max)
+        self._pub_range(self.pub_tof_rl, stamp, 'tof_rl', d_rl, self.rear_tof_max)
+        self._pub_range(self.pub_tof_rr, stamp, 'tof_rr', d_rr, self.rear_tof_max)
 
         # 測距センサ。use_lidar のときは publish_lidar が /scan から仮想 ToF を
         # 生成して同じトピックに流すので、ここでは配信しない。

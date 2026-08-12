@@ -43,7 +43,7 @@ lane_follow_controller:
     stanley_k: 1.6
     stanley_eps: 0.5
     heading_gain: 0.9
-    max_steer_rad: 0.42            # ★ TT-02 の実舵角上限を実測して設定
+    max_steer_rad: 0.42            # ★ M-05 の実舵角上限を実測して設定
     steer_norm_per_rad: 2.38       # = 1.0 / max_steer_rad
 
     v_max: 2.6                     # ★ prog33はwall_followで曲がりきる設計なのでvmaxは直線専用に上げられる
@@ -98,8 +98,11 @@ recovery_controller:
     # --- 後退の切り上げ (Gemini 提案の幾何アプローチ) ---
     steer_preset_s: 0.15          # 動く前に舵を切り切る (アクチュエータ遅れ)
     target_yaw_change_rad: 0.61   # 約35度。これだけ向きが変われば前進へ
-    rear_clear_m: 0.12            # 後方の最低余裕 (LiDAR がある場合に判定)
-    use_scan_rear: true
+    # 後方は専用センサ (超音波x1 + 45度ToFx2) で見る。LiDAR は前方マウントで
+    # 後ろ 90 度が死角なので /scan は既定で使わない。
+    rear_clear_m: 0.12            # 後方の最低余裕
+    use_rear_sensors: true
+    use_scan_rear: false
     # 「3秒以上のスタック」で救済扱いになるため、
     # BACK + TURN + VERIFY の 1 サイクルを 1.7 秒以内に収めている
     back_time_s: 0.55
@@ -128,7 +131,7 @@ overtake_controller:
     follow_gap_m: 0.35        # 追走で保つ車間
     follow_kp: 1.2
     # 追い越し判断
-    vehicle_width_m: 0.22
+    vehicle_width_m: 0.19        # M シャーシ
     pass_clearance_m: 0.10    # 他車の横にこれ+車幅の空きがあれば抜く
     commit_offset_m: 0.20     # 寄せる横オフセット量
     offset_slew_mps: 0.6      # オフセットの変化率 (急な横移動を防ぐ)

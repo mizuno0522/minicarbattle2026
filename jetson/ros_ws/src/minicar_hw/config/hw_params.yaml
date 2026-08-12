@@ -14,14 +14,21 @@ arduino_bridge:
     throttle_max_us: 1900
     throttle_min_us: 1100
 
-    # ★ ドライブトレイン (TT-02 標準: 内部2.6 x スパー70/ピニオン22 = 8.27)
-    tire_diameter_m: 0.063
+    # ★ ドライブトレイン (M-05)。TT-02 の値 (内部2.6 x スパー70/ピニオン22
+    #    = 8.27) から要変更。M-05 は内部減速比もスパー/ピニオンの標準構成も
+    #    違うので、**実車のギヤ構成を数えて入れ直すこと**。
+    #    確認方法: 車輪を手で 10 回転させ、RPM センサのパルス数から逆算する。
+    # ★ タイヤ径も M シャーシ用 (60mm 前後) に合わせること。TT-02 は 63mm。
+    tire_diameter_m: 0.060
     gear_ratio_total: 8.27
     pulses_per_motor_rev: 2.0
 
     # ★ センサ取付位置 (base_link 基準)
     tof_side_offset_m: 0.09
     sonar_forward_offset_m: 0.15
+    # 後方センサ (FW v3.0)。後退の停止判断に使うので実測すること。
+    sonar_rear_offset_m: -0.15      # 車体後端からの前後位置 (負=後ろ)
+    tof_rear_offset_m: -0.13
 
     cmd_timeout_s: 0.25
     publish_rate_hz: 100.0

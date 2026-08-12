@@ -55,7 +55,7 @@ class LocalPlanner(Node):
         d('rate_hz', 20.0)
         d('path_length_m', 1.3)
         d('n_curvatures', 15)
-        d('max_curvature_1pm', 1.7)      # 最小回転半径 0.58m 相当 (TT-02 の舵角)
+        d('max_curvature_1pm', 2.12)     # 最小回転半径 0.47m 相当 (M-05 の舵角)
         d('w_reference', 6.0)            # 参照走路からのずれの重み (主コスト)
         d('w_clearance', 1.0)
         d('w_offset', 1.2)

@@ -7,6 +7,12 @@ bool tof_left_ok
 bool tof_right_ok
 bool sonar_ok
 bool rpm_ok
+# FW v3.0 で追加した測距センサ (前方45度x2 / 後方45度x2 / 後方超音波)
+bool tof_fl_ok
+bool tof_fr_ok
+bool tof_rl_ok
+bool tof_rr_ok
+bool sonar_rear_ok
 
 uint16 steer_pwm_us
 uint16 throttle_pwm_us

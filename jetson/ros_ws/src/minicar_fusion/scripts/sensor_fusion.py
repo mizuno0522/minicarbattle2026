@@ -9,7 +9,8 @@
   IMU (ジャイロ)   /imu/yaw_rate                ヨー角の予測
   地磁気           /imu/mag                     ヨー角の絶対補正 (擾乱時は棄却)
   ToF x4           /sensors/tof_{left,right,fl,fr}
-  超音波           /sensors/sonar_front
+  超音波           /sensors/sonar_front, /sensors/sonar_rear
+  後方ToF(45度)    /sensors/tof_rl, /sensors/tof_rr
   LiDAR            /scan                        (無制限クラス)
   RGB カメラ       /lane_info, /opponent_info, /perception/ground_speed
   路面推定         /surface_state               スリップ率の補助
@@ -226,7 +227,13 @@ class SensorFusion(Node):
                 ('/sensors/tof_right', 'tof_right', -math.pi / 2, 1.3),
                 ('/sensors/tof_fl', 'tof_fl', math.pi / 4, 2.0),
                 ('/sensors/tof_fr', 'tof_fr', -math.pi / 4, 2.0),
-                ('/sensors/sonar_front', 'sonar', 0.0, 4.0)):
+                ('/sensors/sonar_front', 'sonar', 0.0, 4.0),
+                # 後方 (超音波 x1 + 45度 ToF x2)。前方マウントの LiDAR は
+                # 後ろが死角なので、占有格子の後ろ側はこの 3 本だけが埋める。
+                # 後退時の安全確認と、狭い場所での切り返しに効く。
+                ('/sensors/sonar_rear', 'sonar_rear', math.pi, 2.0),
+                ('/sensors/tof_rl', 'tof_rl', 3.0 * math.pi / 4.0, 2.0),
+                ('/sensors/tof_rr', 'tof_rr', -3.0 * math.pi / 4.0, 2.0)):
             self.create_subscription(
                 Range, topic,
                 lambda m, n=name, a=ang: self.cb_range(m, n, a), sensor_qos)

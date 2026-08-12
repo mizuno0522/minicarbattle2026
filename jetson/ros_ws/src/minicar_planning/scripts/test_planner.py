@@ -178,7 +178,7 @@ def test_end_slope():
     check(abs(dy - 0.3) < 0.02, '終端の傾きが end_slope と一致', f'{dy:.3f}')
     check(c1.ys[8] < 0.0, '左へ向き直る経路は途中で右へ膨らむ',
           f'{c1.ys[8]:.3f}')
-    steer, _ = pure_pursuit_steer(c1.xs, c1.ys, 0.5, 0.257, 0.42)
+    steer, _ = pure_pursuit_steer(c1.xs, c1.ys, 0.5, 0.210, 0.42)
     check(steer < 0.0, '向き直りの初動は逆側の舵になる', f'{steer:+.3f}')
 
 
@@ -239,13 +239,13 @@ def test_arc_reference_tracking():
 
 def test_pure_pursuit():
     c = make_candidate(+0.2, 1.6)
-    steer, tgt = pure_pursuit_steer(c.xs, c.ys, 0.5, 0.257, 0.42)
+    steer, tgt = pure_pursuit_steer(c.xs, c.ys, 0.5, 0.210, 0.42)
     check(steer > 0.0, '左へ寄せる経路には左舵', f'{steer:+.3f}rad')
     c2 = make_candidate(-0.2, 1.6)
-    steer2, _ = pure_pursuit_steer(c2.xs, c2.ys, 0.5, 0.257, 0.42)
+    steer2, _ = pure_pursuit_steer(c2.xs, c2.ys, 0.5, 0.210, 0.42)
     check(steer2 < 0.0, '右へ寄せる経路には右舵', f'{steer2:+.3f}rad')
     straight = make_candidate(0.0, 1.6)
-    s3, _ = pure_pursuit_steer(straight.xs, straight.ys, 0.5, 0.257, 0.42)
+    s3, _ = pure_pursuit_steer(straight.xs, straight.ys, 0.5, 0.210, 0.42)
     check(abs(s3) < 1e-9, '直線経路では舵中立')
 
 
@@ -259,8 +259,8 @@ def test_controller_copy_matches():
     ok = True
     for off in (-0.3, -0.1, 0.0, 0.15, 0.35):
         c = make_candidate(off, 1.6)
-        a, _ = pure_pursuit_steer(c.xs, c.ys, 0.45, 0.257, 0.42)
-        b, _ = ctrl_pp(c.xs, c.ys, 0.45, 0.257, 0.42)
+        a, _ = pure_pursuit_steer(c.xs, c.ys, 0.45, 0.210, 0.42)
+        b, _ = ctrl_pp(c.xs, c.ys, 0.45, 0.210, 0.42)
         ok &= abs(a - b) < 1e-12
     check(ok, 'コントローラ側の複製が本体と一致する')
 

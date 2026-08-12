@@ -4,32 +4,43 @@
  *
  *  役割:
  *    - ステアリングサーボ / ESC の PWM 出力
- *    - VL53L1X x2 (左右) の距離計測
- *    - HC-SR04 x1 (前方) の距離計測 (ノンブロッキング)
+ *    - VL53L1X x6 の距離計測
+ *        前: 左90度 / 右90度 / 左前45度 / 右前45度
+ *        後: 左後45度 / 右後45度
+ *    - HC-SR04 x2 (前方 / 後方) の距離計測 (ノンブロッキング・交互発振)
  *    - RPM センサのパルスカウント
  *    - 指令途絶時のフェイルセーフ (自律停止)
  *    - ESC 逆転シーケンス (駐車チャレンジのバック用)
  *
- *  IMU (MPU-9250) は Jetson 側の I2C に直結するため本FWでは扱わない。
+ *  IMU (MPU-9250) と LiDAR (UST-20LX) は Jetson に直結するため本FWでは扱わない。
+ *  LiDAR は前方マウントで後ろ 90 度が死角になるため、後方は本FWの
+ *  超音波 x1 + 45度 ToF x2 だけが見ている (脱出の後退で使う)。
  *
  *  必要ライブラリ:
  *    - Servo            (Arduino 標準)
  *    - VL53L1X          (Pololu 版: ライブラリマネージャで "VL53L1X" Pololu)
  *
  *  配線:
- *    D2  : (予備)
- *    D4  : VL53L1X 左  XSHUT
- *    D5  : VL53L1X 右  XSHUT
- *    D7  : HC-SR04 TRIG
- *    D8  : HC-SR04 ECHO   (PB0 / PCINT0)
- *    D11 : RPM センサ入力 (PB3 / PCINT3, オープンドレイン想定)
+ *    D2  : VL53L1X 左前45度 XSHUT   (I2C 0x30)
+ *    D3  : VL53L1X 右前45度 XSHUT   (I2C 0x31)
+ *    D4  : VL53L1X 左90度   XSHUT   (I2C 0x32)
+ *    D5  : VL53L1X 右90度   XSHUT   (I2C 0x33)
+ *    D6  : VL53L1X 左後45度 XSHUT   (I2C 0x34)
+ *    D9  : VL53L1X 右後45度 XSHUT   (I2C 0x35)
+ *    D7  : HC-SR04 前 TRIG
+ *    D8  : HC-SR04 前 ECHO  (PB0 / PCINT0)
+ *    A0  : HC-SR04 後 TRIG  (デジタル出力として使用)
+ *    D10 : HC-SR04 後 ECHO  (PB2 / PCINT2)
+ *    D11 : RPM センサ入力   (PB3 / PCINT3, オープンドレイン想定)
  *    D12 : ステアリングサーボ 信号
  *    D13 : ESC 信号
- *    A4  : I2C SDA (VL53L1X x2)
+ *    A4  : I2C SDA (VL53L1X x6)
  *    A5  : I2C SCL
  *
  *  ※ HC-SR04 の ECHO は 5V。Nano は 5V ロジックのため直結可。
  *  ※ VL53L1X は 3.3V モジュール。I2C レベル変換付きの基板を使うこと。
+ *  ※ 超音波 2 個は同時に鳴らすと互いの反射を拾う (クロストーク) ので、
+ *     前→後→前… と交互にトリガする。
  * ===================================================================== */
 
 #include <Wire.h>
@@ -38,13 +49,15 @@
 
 // ============================ 設定 ==================================
 
-#define FW_VERSION            0x0201   // v2.1
+#define FW_VERSION            0x0300   // v3.0 (ToF x6 / 超音波 x2)
 
 // --- ピン定義 ---
-static const uint8_t PIN_XSHUT_L   = 4;
-static const uint8_t PIN_XSHUT_R   = 5;
+// ToF の XSHUT。配列の並びは TOF_* の index と一致させること。
+static const uint8_t PIN_XSHUT[6]  = { 2, 3, 4, 5, 6, 9 };
 static const uint8_t PIN_SONAR_TRG = 7;
 static const uint8_t PIN_SONAR_ECH = 8;   // PB0 / PCINT0
+static const uint8_t PIN_SONAR_R_TRG = A0;
+static const uint8_t PIN_SONAR_R_ECH = 10;  // PB2 / PCINT2
 static const uint8_t PIN_RPM       = 11;  // PB3 / PCINT3
 static const uint8_t PIN_STEER     = 12;
 static const uint8_t PIN_ESC       = 13;
@@ -62,8 +75,9 @@ static const uint16_t THROTTLE_DEADBAND_US = 25;
 
 // --- タイミング ---
 static const uint16_t FAILSAFE_MS      = 300;  // 指令途絶でフェイルセーフ
-static const uint16_t TOF_PERIOD_MS    = 20;   // 左右交互 → 各 40ms (25Hz)
-static const uint16_t SONAR_PERIOD_MS  = 60;   // HC-SR04 は最短 60ms 周期
+static const uint16_t TOF_PERIOD_MS    = 8;    // 6本を順に → 各 48ms (約20Hz)
+static const uint16_t SONAR_PERIOD_MS  = 40;   // 前後交互 → 各 80ms (HC-SR04 は
+                                               // 自身の再トリガに 60ms 必要)
 static const uint16_t RPM_PERIOD_MS    = 50;   // 20Hz
 static const uint16_t STATUS_PERIOD_MS = 200;  // 5Hz
 
@@ -93,6 +107,11 @@ static const uint8_t CH_SONAR      = 0x13;  // mm
 static const uint8_t CH_RPM        = 0x14;  // 直近周期のパルス数
 static const uint8_t CH_STATUS     = 0x15;  // ビットフィールド
 static const uint8_t CH_VERSION    = 0x16;  // FW バージョン
+static const uint8_t CH_TOF_FL     = 0x17;  // mm 左前45度
+static const uint8_t CH_TOF_FR     = 0x18;  // mm 右前45度
+static const uint8_t CH_TOF_RL     = 0x19;  // mm 左後45度
+static const uint8_t CH_TOF_RR     = 0x1A;  // mm 右後45度
+static const uint8_t CH_SONAR_REAR = 0x1B;  // mm 後方超音波
 
 // STATUS ビット
 static const uint16_t ST_ARMED     = 1 << 0;
@@ -102,16 +121,27 @@ static const uint16_t ST_TOF_R_OK  = 1 << 3;
 static const uint16_t ST_SONAR_OK  = 1 << 4;
 static const uint16_t ST_RPM_OK    = 1 << 5;
 static const uint16_t ST_REVERSING = 1 << 6;
+static const uint16_t ST_TOF_FL_OK = 1 << 7;
+static const uint16_t ST_TOF_FR_OK = 1 << 8;
+static const uint16_t ST_TOF_RL_OK = 1 << 9;
+static const uint16_t ST_TOF_RR_OK = 1 << 10;
+static const uint16_t ST_SONAR_R_OK = 1 << 11;
 
 // ============================ 状態 ==================================
 
 Servo esc;
 Servo steering;
 
-VL53L1X tofL;
-VL53L1X tofR;
-bool tofL_ok = false;
-bool tofR_ok = false;
+// ToF の並び (PIN_XSHUT / TOF_CH と対応させる)
+enum { TOF_FL = 0, TOF_FR, TOF_L, TOF_R, TOF_RL, TOF_RR, TOF_N };
+VL53L1X tof[TOF_N];
+bool    tof_ok[TOF_N] = { false, false, false, false, false, false };
+static const uint8_t TOF_CH[TOF_N] = {
+  CH_TOF_FL, CH_TOF_FR, CH_TOF_LEFT, CH_TOF_RIGHT, CH_TOF_RL, CH_TOF_RR
+};
+// 45 度センサは経路が長いので Long モード (最大約 3.6m)、真横は Short
+// (最大 1.3m だが外光に強い)。狭い道の壁は真横で見るので Short が適する。
+static const bool TOF_LONG[TOF_N] = { true, true, false, false, true, true };
 
 // 受信ステートマシン
 enum RxState { WAIT_STX, READ_CMD, READ_HIGH, READ_LOW, READ_CHK, WAIT_ETX };
@@ -135,13 +165,15 @@ static bool     esc_last_forward = true;
 static uint16_t out_steer_us    = STEER_CENTER_US;
 static uint16_t out_throttle_us = THROTTLE_NEUTRAL_US;
 
-// 超音波 (ISR で計測)
-volatile uint32_t sonar_rise_us   = 0;
-volatile uint32_t sonar_width_us  = 0;
-volatile bool     sonar_ready     = false;
-volatile bool     sonar_measuring = false;
+// 超音波 (ISR で計測)。前後 2 個。index 0=前, 1=後。
+volatile uint32_t sonar_rise_us[2]   = { 0, 0 };
+volatile uint32_t sonar_width_us[2]  = { 0, 0 };
+volatile bool     sonar_ready[2]     = { false, false };
+volatile bool     sonar_measuring[2] = { false, false };
 static uint32_t   sonar_trig_ms   = 0;
-static bool       sonar_ok        = false;
+static uint8_t    sonar_turn      = 0;      // 次に鳴らす方 (0=前, 1=後)
+static bool       sonar_ok        = false;  // 前方
+static bool       sonar_r_ok      = false;  // 後方
 
 // RPM (ISR でカウント)
 volatile uint32_t rpm_pulses = 0;
@@ -157,7 +189,7 @@ static uint32_t checksum_errors = 0;
 
 // タイマ
 static uint32_t t_tof = 0, t_sonar = 0, t_rpm = 0, t_status = 0;
-static uint8_t  tof_turn = 0;
+static uint8_t  tof_turn = 0;   // 0..TOF_N-1 を順に読む
 
 // ========================= ユーティリティ ===========================
 
@@ -175,22 +207,34 @@ static void sendFrame(uint8_t ch, uint16_t value) {
   Serial.write(buf, 6);
 }
 
-// ==================== PCINT0 (PB0=D8 ECHO, PB3=D11 RPM) ==============
+// ============ PCINT0 (PB0=D8 前ECHO, PB2=D10 後ECHO, PB3=D11 RPM) =====
 
 ISR(PCINT0_vect) {
   uint8_t now_b = PINB;
   uint8_t changed = now_b ^ pinb_prev;
   pinb_prev = now_b;
 
-  // --- HC-SR04 ECHO (PB0) ---
+  // --- HC-SR04 前 ECHO (PB0) ---
   if (changed & (1 << PB0)) {
     if (now_b & (1 << PB0)) {
-      sonar_rise_us = micros();
-      sonar_measuring = true;
-    } else if (sonar_measuring) {
-      sonar_width_us = micros() - sonar_rise_us;
-      sonar_measuring = false;
-      sonar_ready = true;
+      sonar_rise_us[0] = micros();
+      sonar_measuring[0] = true;
+    } else if (sonar_measuring[0]) {
+      sonar_width_us[0] = micros() - sonar_rise_us[0];
+      sonar_measuring[0] = false;
+      sonar_ready[0] = true;
+    }
+  }
+
+  // --- HC-SR04 後 ECHO (PB2) ---
+  if (changed & (1 << PB2)) {
+    if (now_b & (1 << PB2)) {
+      sonar_rise_us[1] = micros();
+      sonar_measuring[1] = true;
+    } else if (sonar_measuring[1]) {
+      sonar_width_us[1] = micros() - sonar_rise_us[1];
+      sonar_measuring[1] = false;
+      sonar_ready[1] = true;
     }
   }
 
@@ -206,35 +250,28 @@ static void initToF() {
   Wire.begin();
   Wire.setClock(400000);
 
-  pinMode(PIN_XSHUT_L, OUTPUT);
-  pinMode(PIN_XSHUT_R, OUTPUT);
-  digitalWrite(PIN_XSHUT_L, LOW);
-  digitalWrite(PIN_XSHUT_R, LOW);
-  delay(20);
-
-  // --- 左センサを起動してアドレス 0x30 に変更 ---
-  digitalWrite(PIN_XSHUT_L, HIGH);
-  delay(20);
-  tofL.setTimeout(100);
-  if (tofL.init()) {
-    tofL.setAddress(0x30);
-    // Short モード: 最大約 1.3m, 外光に強い。狭い道の壁検出に最適。
-    tofL.setDistanceMode(VL53L1X::Short);
-    tofL.setMeasurementTimingBudget(20000);  // 20ms
-    tofL.startContinuous(20);
-    tofL_ok = true;
+  // 全部を XSHUT=LOW で寝かせてから 1 本ずつ起こし、既定アドレス 0x29 の
+  // 競合を避けながら 0x30 以降へ振り分ける。1 本でも欠けたら残りは動くので、
+  // 失敗しても続行する (tof_ok で欠落を Jetson へ伝える)。
+  for (uint8_t i = 0; i < TOF_N; i++) {
+    pinMode(PIN_XSHUT[i], OUTPUT);
+    digitalWrite(PIN_XSHUT[i], LOW);
   }
-
-  // --- 右センサを起動 (アドレスはデフォルト 0x29 のまま 0x31 へ) ---
-  digitalWrite(PIN_XSHUT_R, HIGH);
   delay(20);
-  tofR.setTimeout(100);
-  if (tofR.init()) {
-    tofR.setAddress(0x31);
-    tofR.setDistanceMode(VL53L1X::Short);
-    tofR.setMeasurementTimingBudget(20000);
-    tofR.startContinuous(20);
-    tofR_ok = true;
+
+  for (uint8_t i = 0; i < TOF_N; i++) {
+    digitalWrite(PIN_XSHUT[i], HIGH);
+    delay(20);
+    tof[i].setTimeout(100);
+    if (tof[i].init()) {
+      tof[i].setAddress(0x30 + i);
+      tof[i].setDistanceMode(TOF_LONG[i] ? VL53L1X::Long : VL53L1X::Short);
+      // 6 本を 8ms 間隔で順に読むので、1 本あたりの更新は 48ms。
+      // タイミングバジェットはそれより短くしておく。
+      tof[i].setMeasurementTimingBudget(33000);
+      tof[i].startContinuous(40);
+      tof_ok[i] = true;
+    }
   }
 }
 
@@ -242,6 +279,9 @@ static void initSonar() {
   pinMode(PIN_SONAR_TRG, OUTPUT);
   digitalWrite(PIN_SONAR_TRG, LOW);
   pinMode(PIN_SONAR_ECH, INPUT);
+  pinMode(PIN_SONAR_R_TRG, OUTPUT);
+  digitalWrite(PIN_SONAR_R_TRG, LOW);
+  pinMode(PIN_SONAR_R_ECH, INPUT);
 }
 
 static void initRpm() {
@@ -366,34 +406,27 @@ static void updateToF(uint32_t now) {
   if (now - t_tof < TOF_PERIOD_MS) return;
   t_tof = now;
 
-  if (tof_turn == 0) {
-    uint16_t mm = 0xFFFF;
-    if (tofL_ok && tofL.dataReady()) {
-      mm = tofL.read(false);
-      if (tofL.timeoutOccurred() || tofL.ranging_data.range_status != VL53L1X::RangeValid) {
-        mm = 0xFFFF;
-      }
+  uint8_t i = tof_turn;
+  tof_turn = (uint8_t)((tof_turn + 1) % TOF_N);
+
+  uint16_t mm = 0xFFFF;
+  if (tof_ok[i] && tof[i].dataReady()) {
+    mm = tof[i].read(false);
+    if (tof[i].timeoutOccurred() ||
+        tof[i].ranging_data.range_status != VL53L1X::RangeValid) {
+      mm = 0xFFFF;
     }
-    sendFrame(CH_TOF_LEFT, mm);
-  } else {
-    uint16_t mm = 0xFFFF;
-    if (tofR_ok && tofR.dataReady()) {
-      mm = tofR.read(false);
-      if (tofR.timeoutOccurred() || tofR.ranging_data.range_status != VL53L1X::RangeValid) {
-        mm = 0xFFFF;
-      }
-    }
-    sendFrame(CH_TOF_RIGHT, mm);
   }
-  tof_turn ^= 1;
+  sendFrame(TOF_CH[i], mm);
 }
 
 static void updateSonar(uint32_t now) {
-  // 計測完了フレームの送出
-  if (sonar_ready) {
+  // 計測完了フレームの送出 (前後それぞれ)
+  for (uint8_t i = 0; i < 2; i++) {
+    if (!sonar_ready[i]) continue;
     noInterrupts();
-    uint32_t w = sonar_width_us;
-    sonar_ready = false;
+    uint32_t w = sonar_width_us[i];
+    sonar_ready[i] = false;
     interrupts();
 
     uint16_t mm = 0xFFFF;
@@ -402,28 +435,32 @@ static void updateSonar(uint32_t now) {
       uint32_t d = (w * 343UL) / 2000UL;
       if (d >= 20 && d <= 4000) mm = (uint16_t)d;
     }
-    sonar_ok = (mm != 0xFFFF);
-    sendFrame(CH_SONAR, mm);
+    if (i == 0) { sonar_ok   = (mm != 0xFFFF); sendFrame(CH_SONAR, mm); }
+    else        { sonar_r_ok = (mm != 0xFFFF); sendFrame(CH_SONAR_REAR, mm); }
   }
 
-  // 次のトリガ
+  // 次のトリガ。前後を交互に鳴らす (同時に鳴らすと互いの反射を拾う)。
   if (now - sonar_trig_ms < SONAR_PERIOD_MS) return;
   sonar_trig_ms = now;
 
+  uint8_t i = sonar_turn;
+  sonar_turn ^= 1;
+
   // 前回の計測が返ってこなかった場合はタイムアウト扱い
-  if (sonar_measuring) {
+  if (sonar_measuring[i]) {
     noInterrupts();
-    sonar_measuring = false;
+    sonar_measuring[i] = false;
     interrupts();
-    sonar_ok = false;
-    sendFrame(CH_SONAR, 0xFFFF);
+    if (i == 0) { sonar_ok = false;   sendFrame(CH_SONAR, 0xFFFF); }
+    else        { sonar_r_ok = false; sendFrame(CH_SONAR_REAR, 0xFFFF); }
   }
 
-  digitalWrite(PIN_SONAR_TRG, LOW);
+  uint8_t trg = (i == 0) ? PIN_SONAR_TRG : PIN_SONAR_R_TRG;
+  digitalWrite(trg, LOW);
   delayMicroseconds(3);
-  digitalWrite(PIN_SONAR_TRG, HIGH);
+  digitalWrite(trg, HIGH);
   delayMicroseconds(10);
-  digitalWrite(PIN_SONAR_TRG, LOW);
+  digitalWrite(trg, LOW);
 }
 
 static void updateRpm(uint32_t now) {
@@ -448,9 +485,14 @@ static void updateStatus(uint32_t now) {
   uint16_t st = 0;
   if (armed)                     st |= ST_ARMED;
   if (failsafe)                  st |= ST_FAILSAFE;
-  if (tofL_ok)                   st |= ST_TOF_L_OK;
-  if (tofR_ok)                   st |= ST_TOF_R_OK;
+  if (tof_ok[TOF_L])             st |= ST_TOF_L_OK;
+  if (tof_ok[TOF_R])             st |= ST_TOF_R_OK;
+  if (tof_ok[TOF_FL])            st |= ST_TOF_FL_OK;
+  if (tof_ok[TOF_FR])            st |= ST_TOF_FR_OK;
+  if (tof_ok[TOF_RL])            st |= ST_TOF_RL_OK;
+  if (tof_ok[TOF_RR])            st |= ST_TOF_RR_OK;
   if (sonar_ok)                  st |= ST_SONAR_OK;
+  if (sonar_r_ok)                st |= ST_SONAR_R_OK;
   if (rpm_ok)                    st |= ST_RPM_OK;
   if (esc_phase == ESC_REV_NEUTRAL) st |= ST_REVERSING;
 
@@ -471,10 +513,10 @@ void setup() {
   initRpm();
   initToF();
 
-  // PCINT0 グループ (PB0=D8 ECHO, PB3=D11 RPM) を有効化
+  // PCINT0 グループ (PB0=D8 前ECHO, PB2=D10 後ECHO, PB3=D11 RPM) を有効化
   pinb_prev = PINB;
   PCICR  |= (1 << PCIE0);
-  PCMSK0 |= (1 << PCINT0) | (1 << PCINT3);
+  PCMSK0 |= (1 << PCINT0) | (1 << PCINT2) | (1 << PCINT3);
 
   last_cmd_ms = millis();
 

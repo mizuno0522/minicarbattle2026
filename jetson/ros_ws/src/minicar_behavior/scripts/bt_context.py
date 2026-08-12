@@ -59,6 +59,12 @@ class BTContext:
         # 壁に鼻先を付けた状態だと「指令も 0・実速度も 0」になり、
         # 指令ベースのスタック判定では永久に検出できない。
         d('deadlock_time_s', 2.0)
+        # スタート直後は「まだ動いていない」のが正常なので、判定Dは
+        # 一度でも動き出すまで (または下記の猶予が過ぎるまで) 抑える。
+        # 抑えないと、レース開始 2 秒後に必ず脱出動作へ入り、脱出と
+        # 通常走行が 2Hz で入れ替わって前にも後ろにも進まなくなる
+        # (実測: 起動直後に毎回スタック検出、M-05 では救済に発展)。
+        d('deadlock_start_grace_s', 4.0)
         # --- 経路計画を使ってよいかの判定 (ヒステリシス付き) ---
         # 格子はセンサノイズで毎フレーム少し変わるので、素で判定すると
         # path_follow と反応制御が 10Hz で入れ替わり、そのたびに
@@ -81,6 +87,9 @@ class BTContext:
         self.opponent_stuck_grace = float(g('opponent_stuck_grace_s').value)
         self.deadlock_time = float(g('deadlock_time_s').value)
         self._deadlock_since = None
+        self.deadlock_start_grace = float(g('deadlock_start_grace_s').value)
+        self._racing_since = None
+        self._ever_moved = False
         self.plan_min_clearance = float(g('plan_min_clearance_m').value)
         self.plan_on_ticks = int(g('plan_on_ticks').value)
         self.plan_off_ticks = int(g('plan_off_ticks').value)
@@ -377,7 +386,18 @@ class BTContext:
         # 永久に止まったままになる (実測で確認)。ここで拾って脱出へ回す。
         racing = (self.run and self.race is not None
                   and self.race.phase == RaceStatus.PHASE_RACING)
-        if racing and not moving:
+        if not racing:
+            self._racing_since = None
+            self._ever_moved = False
+        elif self._racing_since is None:
+            self._racing_since = now
+        if moving:
+            self._ever_moved = True
+        # 走り出す前の静止は正常。動き出すか猶予が切れるまで判定Dは持たない。
+        started = self._ever_moved or (
+            self._racing_since is not None
+            and now - self._racing_since > self.deadlock_start_grace)
+        if racing and started and not moving:
             if self._deadlock_since is None:
                 self._deadlock_since = now
         else:

@@ -40,6 +40,12 @@ CH_SONAR = 0x13
 CH_RPM = 0x14
 CH_STATUS = 0x15
 CH_VERSION = 0x16
+# FW v3.0 で追加 (ToF x6 / 超音波 x2)
+CH_TOF_FL = 0x17          # 左前45度
+CH_TOF_FR = 0x18          # 右前45度
+CH_TOF_RL = 0x19          # 左後45度
+CH_TOF_RR = 0x1A          # 右後45度
+CH_SONAR_REAR = 0x1B      # 後方超音波
 
 ST_ARMED = 1 << 0
 ST_FAILSAFE = 1 << 1
@@ -48,6 +54,11 @@ ST_TOF_R_OK = 1 << 3
 ST_SONAR_OK = 1 << 4
 ST_RPM_OK = 1 << 5
 ST_REVERSING = 1 << 6
+ST_TOF_FL_OK = 1 << 7
+ST_TOF_FR_OK = 1 << 8
+ST_TOF_RL_OK = 1 << 9
+ST_TOF_RR_OK = 1 << 10
+ST_SONAR_R_OK = 1 << 11
 
 INVALID = 0xFFFF
 
@@ -69,7 +80,7 @@ class ArduinoBridge(Node):
         self.declare_parameter('throttle_max_us', 1900)  # throttle_norm = +1.0
         self.declare_parameter('throttle_min_us', 1100)  # throttle_norm = -1.0
 
-        # ドライブトレイン (TT-02 系). ★実測較正必須★
+        # ドライブトレイン (M-05 前輪駆動). ★実測較正必須★
         #   docs/calibration.md の「車輪速較正」手順で求めること。
         self.declare_parameter('tire_diameter_m', 0.063)
         self.declare_parameter('gear_ratio_total', 8.27)      # 内部2.6 x スパー70/ピニオン22
@@ -137,6 +148,15 @@ class ArduinoBridge(Node):
         self.pub_tof_l = self.create_publisher(Range, '/sensors/tof_left', sensor_qos)
         self.pub_tof_r = self.create_publisher(Range, '/sensors/tof_right', sensor_qos)
         self.pub_sonar = self.create_publisher(Range, '/sensors/sonar_front', sensor_qos)
+        # 前方 45 度 ToF (斜め)
+        self.pub_tof_fl = self.create_publisher(Range, '/sensors/tof_fl', sensor_qos)
+        self.pub_tof_fr = self.create_publisher(Range, '/sensors/tof_fr', sensor_qos)
+        # 後方 (45 度 ToF x2 + 超音波 x1)。前方マウントの LiDAR は後ろが
+        # 死角なので、後退時に見えるのはこの 3 本だけ。
+        self.pub_tof_rl = self.create_publisher(Range, '/sensors/tof_rl', sensor_qos)
+        self.pub_tof_rr = self.create_publisher(Range, '/sensors/tof_rr', sensor_qos)
+        self.pub_sonar_rear = self.create_publisher(
+            Range, '/sensors/sonar_rear', sensor_qos)
         self.pub_wheel = self.create_publisher(Float32, '/sensors/wheel_distance', 10)
         self.pub_status = self.create_publisher(VehicleStatus, '/vehicle_status', 10)
 
@@ -240,6 +260,22 @@ class ArduinoBridge(Node):
                                 min_r=0.04, max_r=1.30, fov=0.47)
         elif ch == CH_SONAR:
             self._publish_range(self.pub_sonar, 'sonar_front', value,
+                                min_r=0.02, max_r=4.00, fov=0.26,
+                                rtype=Range.ULTRASOUND)
+        elif ch == CH_TOF_FL:
+            self._publish_range(self.pub_tof_fl, 'tof_fl', value,
+                                min_r=0.04, max_r=3.60, fov=0.47)
+        elif ch == CH_TOF_FR:
+            self._publish_range(self.pub_tof_fr, 'tof_fr', value,
+                                min_r=0.04, max_r=3.60, fov=0.47)
+        elif ch == CH_TOF_RL:
+            self._publish_range(self.pub_tof_rl, 'tof_rl', value,
+                                min_r=0.04, max_r=3.60, fov=0.47)
+        elif ch == CH_TOF_RR:
+            self._publish_range(self.pub_tof_rr, 'tof_rr', value,
+                                min_r=0.04, max_r=3.60, fov=0.47)
+        elif ch == CH_SONAR_REAR:
+            self._publish_range(self.pub_sonar_rear, 'sonar_rear', value,
                                 min_r=0.02, max_r=4.00, fov=0.26,
                                 rtype=Range.ULTRASOUND)
         elif ch == CH_RPM:
@@ -347,6 +383,11 @@ class ArduinoBridge(Node):
         m.tof_right_ok = bool(self.status_bits & ST_TOF_R_OK)
         m.sonar_ok = bool(self.status_bits & ST_SONAR_OK)
         m.rpm_ok = bool(self.status_bits & ST_RPM_OK)
+        m.tof_fl_ok = bool(self.status_bits & ST_TOF_FL_OK)
+        m.tof_fr_ok = bool(self.status_bits & ST_TOF_FR_OK)
+        m.tof_rl_ok = bool(self.status_bits & ST_TOF_RL_OK)
+        m.tof_rr_ok = bool(self.status_bits & ST_TOF_RR_OK)
+        m.sonar_rear_ok = bool(self.status_bits & ST_SONAR_R_OK)
         m.steer_pwm_us = int(self.cur_steer_us)
         m.throttle_pwm_us = int(self.cur_thr_us)
         m.wheel_speed_mps = float(self.wheel_speed_mps)

@@ -1,11 +1,18 @@
 vehicle_sim:
   ros__parameters:
     rate_hz: 100.0
-    wheelbase_m: 0.257        # TT-02 のホイールベース
+    # --- 車体: タミヤ M-05 (前輪駆動) ---
+    # TT-02 (WB 257mm/4WD) から変更。ホイールベースが短いぶん小回りが利く:
+    #   最小回転半径 = L/tan(δmax) = 0.210/tan(0.42) = 0.47m (TT-02 は 0.58m)
+    # ★M-05 には M(225mm)/L(239mm) のバリエーションがある。実車に合わせること。
+    wheelbase_m: 0.210        # M-05 標準のホイールベース
     max_steer_rad: 0.42
     max_speed_mps: 3.0
     accel_time_constant: 0.35
     sensor_noise_m: 0.004
+    # 後方センサ (超音波 + ToF)。前方マウントの LiDAR の死角を埋める
+    rear_sonar_max_m: 2.0      # 真後ろ 1 本
+    rear_tof_max_m: 2.0        # 斜め45度なので経路が長い (前方と同じ扱い)
     publish_ground_truth: true
     # 配信レート (物理の刻み rate_hz とは別)。rclpy のコールバックは
     # 1 回約 1ms かかるので、購読者の多いトピックほどレートが効く。
@@ -19,13 +26,17 @@ vehicle_sim:
     mu_slip_plate: 0.25       # ④滑り板 (低μ)
     mu_rough: 0.55            # ⑦でこぼこ (接地が断続するぶん下がる)
     mu_slope: 0.70            # ②坂道の白ボード
-    traction_share: 0.85      # 前後加速に使えるグリップの割合
+    # 駆動方式。M-05 は前輪駆動なので、前輪が加速と旋回を兼ねる。
+    # 加速するほど前輪の横力の余力が減る (FF 特有のアンダーステア)。
+    # RC の ESC ブレーキも駆動輪にしか効かないので減速側も同じ扱い。
+    drivetrain: front         # front / rear / all
+    drive_load_share: 0.60    # ★駆動輪にかかる荷重の割合 (M-05 は前寄り)
     slide_damp_ratio: 0.35    # 横滑りを止める力 / μg
     slide_share: 0.35         # 横力不足のうち横滑りに回る割合
     rough_drag_per_s: 0.9     # ⑦の速度比例抵抗
     rough_yaw_noise: 0.12     # ⑦のヨー外乱 (rad/s)
     slope_grade: 0.08         # ②の勾配 (dz/dx)
-    vehicle_half_width_m: 0.11
+    vehicle_half_width_m: 0.095   # M シャーシ (トレッド約150mm + タイヤ)
     slip_elastic: 0.12        # 限界グリップ時の車輪スリップ率 (ゴムタイヤ)
     slip_runaway: 0.60        # 限界を超えたぶんの空転係数
     inject_stuck_at_s: -1.0   # 正の値にするとその秒数でスタックさせる
@@ -62,14 +73,14 @@ vehicle_sim:
 sim_viz:
   ros__parameters:
     rate_hz: 5.0              # RViz マーカーの更新レート (負荷削減)
-    vehicle_length_m: 0.47    # 車体表示サイズ (レギュレーション上限)
-    vehicle_width_m: 0.22
+    vehicle_length_m: 0.40    # ★M シャーシ + M ボディの実寸に合わせること
+    vehicle_width_m: 0.19
     use_shortcut: true
     # LiDAR は 1081点/40Hz だと sim のレイキャストだけで CPU を食い切る。
     # 実機の UST-20LX は 40Hz だが、検証では 20Hz / 0.5度 で十分。
     lidar_rate_hz: 20.0
     lidar_res_deg: 0.5        # vehicle_sim と揃えること
-    wheelbase_m: 0.257        # TT-02。前輪の位置とタイヤ描画に使う
+    wheelbase_m: 0.210        # M-05。前輪の位置とタイヤ描画に使う
     max_steer_rad: 0.42       # 舵角いっぱい。前輪の傾きに反映
     speed_color_max_mps: 2.5  # 走行軌跡が赤になる速度 (これ以上は赤)
     trail_max_points: 700     # 軌跡として保持する点数
