@@ -77,6 +77,8 @@ class MPU9250Node(Node):
         self.declare_parameter('enable_magnetometer', True)
         self.declare_parameter('calibration_file', 'mag_calib.yaml')
         self.declare_parameter('gyro_bias_samples', 400)
+        # 読み出し失敗がこの回数続いたら掴み直す (100Hz なら約 0.5 秒)
+        self.declare_parameter('read_fail_limit', 50)
         self.declare_parameter('still_gyro_threshold', 0.02)   # rad/s
         self.declare_parameter('still_accel_threshold', 0.35)  # m/s^2
 
@@ -89,21 +91,25 @@ class MPU9250Node(Node):
         self.still_g_th = float(p('still_gyro_threshold').value)
         self.still_a_th = float(p('still_accel_threshold').value)
 
-        self.bus = smbus2.SMBus(int(p('i2c_bus').value))
+        # enable_magnetometer は再接続のたびに読み直したいので、
+        # 「設定値」と「今回実際に使えているか」を分けて持つ。
+        self.use_mag_param = self.use_mag
+        self.use_mag = False
 
-        self.gyro_scale, self.accel_scale = self._configure(
-            int(p('gyro_range_dps').value),
-            int(p('accel_range_g').value),
-            int(p('dlpf_cfg').value),
-        )
-
+        # --- センサ接続 ---
+        # IMU が繋がっていなくてもノードは死なせない。以前は __init__ の
+        # _configure が OSError を投げてプロセスごと落ちていた (実測:
+        # Errno 121 Remote I/O error)。会場で接触不良が起きただけで自己位置が
+        # 丸ごと消えることになるので、LiDAR と同じく「大きく警告して起動は続行し、
+        # 裏で再接続を試み続ける」にする。
+        self.i2c_bus_no = int(p('i2c_bus').value)
+        self.read_fail_limit = int(p('read_fail_limit').value)
+        self._read_fail = 0
+        self.bus = None
+        self.ready = False
+        self.gyro_scale = 1.0
+        self.accel_scale = 1.0
         self.asa = np.ones(3)
-        if self.use_mag:
-            try:
-                self._init_ak8963()
-            except Exception as e:  # noqa: BLE001
-                self.get_logger().warn(f"AK8963 初期化失敗: {e} → 地磁気を無効化")
-                self.use_mag = False
 
         self.mag_offset = np.zeros(3)
         self.mag_softiron = np.eye(3)
@@ -123,13 +129,90 @@ class MPU9250Node(Node):
 
         self.create_subscription(Bool, '/imu/recalibrate', self.cb_recalib, 10)
 
+        self.pub_health = self.create_publisher(Bool, '/imu/ok', 10)
+
         self.create_timer(1.0 / self.rate, self.tick)
         self._mag_div = 0
 
+        # 初回接続。失敗しても起動は続け、2 秒ごとに再接続を試す。
+        self._connect_banner_shown = False
+        self._try_connect(first=True)
+        self.create_timer(2.0, self._reconnect_tick)
+
         self.get_logger().info(
-            f"MPU9250Node started (mag={self.use_mag}, {self.rate:.0f}Hz)。"
+            f"MPU9250Node started ({self.rate:.0f}Hz)。"
             f"静止させたまま {self.bias_samples} サンプル分ジャイロバイアスを推定します。"
         )
+
+    # =================================================================
+    def _close_bus(self):
+        if self.bus is not None:
+            try:
+                self.bus.close()
+            except Exception:       # noqa: BLE001
+                pass
+            self.bus = None
+
+    def _try_connect(self, first=False):
+        """I2C を開いて MPU9250 を初期化する。成功したら True。
+
+        失敗してもノードは生かしたまま False を返す。復帰したときに
+        バイアス推定をやり直せるよう、成功時に推定状態を初期化する。
+        """
+        p = self.get_parameter
+        try:
+            if self.bus is None:
+                self.bus = smbus2.SMBus(self.i2c_bus_no)
+            self.gyro_scale, self.accel_scale = self._configure(
+                int(p('gyro_range_dps').value),
+                int(p('accel_range_g').value),
+                int(p('dlpf_cfg').value),
+            )
+        except Exception as e:      # noqa: BLE001
+            self._close_bus()
+            self.ready = False
+            if first and not self._connect_banner_shown:
+                self._connect_banner_shown = True
+                self.get_logger().error(
+                    '\n'
+                    '*********************************************************\n'
+                    f'★ IMU (MPU-9250) に繋がりません: {e}\n'
+                    f'   i2c-{self.i2c_bus_no} / アドレス 0x{self.addr:02X}\n'
+                    '   起動は続行し、2 秒ごとに再接続を試みます。\n'
+                    '   復帰するまでヨー角は車輪オドメトリ頼りになります。\n'
+                    '   確認: sudo i2cdetect -y -r 1  (0x68 が見えるか)\n'
+                    '*********************************************************')
+            else:
+                self.get_logger().warn(f"IMU 再接続できません: {e}",
+                                       throttle_duration_sec=10.0)
+            return False
+
+        # --- 地磁気 (失敗しても IMU 本体は使う) ---
+        self.asa = np.ones(3)
+        self.use_mag = self.use_mag_param
+        if self.use_mag:
+            try:
+                self._init_ak8963()
+            except Exception as e:  # noqa: BLE001
+                self.get_logger().warn(f"AK8963 初期化失敗: {e} → 地磁気を無効化")
+                self.use_mag = False
+
+        # 一度落ちた後の復帰では、掴み直したセンサでバイアスを取り直す。
+        self.gyro_bias = np.zeros(3)
+        self.bias_buf = []
+        self.bias_ready = False
+        self.ready = True
+        self.get_logger().info(
+            f"IMU 接続{'' if first else '復帰'} (mag={self.use_mag})。"
+            f"静止させたまま {self.bias_samples} サンプル分バイアスを取り直します。")
+        return True
+
+    def _reconnect_tick(self):
+        m = Bool()
+        m.data = bool(self.ready)
+        self.pub_health.publish(m)
+        if not self.ready:
+            self._try_connect()
 
     # =================================================================
     def _configure(self, gyro_dps, accel_g, dlpf):
@@ -213,6 +296,8 @@ class MPU9250Node(Node):
             self.get_logger().info("ジャイロバイアスを再推定します (静止させてください)")
 
     def tick(self):
+        if not self.ready:
+            return
         now = self.get_clock().now().to_msg()
 
         try:
@@ -220,9 +305,18 @@ class MPU9250Node(Node):
             # (accel x3, temp, gyro x3)
             raw = self.bus.read_i2c_block_data(self.addr, REG_ACCEL_XOUT_H, 14)
         except Exception as e:  # noqa: BLE001
+            self._read_fail += 1
             self.get_logger().warn(f"I2C 読み出し失敗: {e}",
                                    throttle_duration_sec=2.0)
+            # 走行中に抜けた / 電源が飛んだ場合は掴み直さないと戻らない。
+            # 読み出し失敗を数え、続くようなら再接続側へ回す。
+            if self._read_fail >= self.read_fail_limit:
+                self.get_logger().error(
+                    f"IMU の読み出しが {self._read_fail} 回続けて失敗 → 再接続します")
+                self._close_bus()
+                self.ready = False
             return
+        self._read_fail = 0
 
         ax = to_int16(raw[0], raw[1]) / self.accel_scale * GRAVITY
         ay = to_int16(raw[2], raw[3]) / self.accel_scale * GRAVITY
