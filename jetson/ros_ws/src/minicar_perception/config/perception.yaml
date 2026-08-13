@@ -50,7 +50,7 @@ arrow_detector:
     sign_val_min: 90
     sat_boost: true
     peak_margin: 0.06
-    vote_window: 9
+    vote_window: 5
     vote_ratio: 0.6
     sign_width_m: 0.93
     focal_px: 530.0              # ★ キャリブレーション後の fx に合わせる
