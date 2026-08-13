@@ -372,21 +372,33 @@ def main():
         expect_controller='wall_follow', expect_state='TUNNEL_TOF',
         verbose=verbose))
 
+    # ⑥矢印ゲートは決勝だけの要素 (予選は仕切りが外れ、矢印は進行方向のみ)。
+    # したがってシナリオは決勝モードで与える。
     results.append(scenario(
         "⑥矢印=右 → 右へ寄せて lane_follow",
-        s(zone=ZoneState.ZONE_ARROW_GATE, arrow=ArrowSign.DIR_RIGHT),
+        s(mode=RaceStatus.MODE_FINAL,
+          zone=ZoneState.ZONE_ARROW_GATE, arrow=ArrowSign.DIR_RIGHT),
         expect_controller='lane_follow', expect_state='ARROW_GATE',
         expect_gate=-1, verbose=verbose))
 
     results.append(scenario(
         "⑥矢印=左 → 左へ寄せる",
-        s(zone=ZoneState.ZONE_ARROW_GATE, arrow=ArrowSign.DIR_LEFT),
+        s(mode=RaceStatus.MODE_FINAL,
+          zone=ZoneState.ZONE_ARROW_GATE, arrow=ArrowSign.DIR_LEFT),
         expect_gate=+1, verbose=verbose))
 
     results.append(scenario(
         "⑥矢印不明 → ゲート枝を飛ばして通常走行 (オフセットなし)",
-        s(zone=ZoneState.ZONE_ARROW_GATE, arrow=ArrowSign.DIR_UNKNOWN),
+        s(mode=RaceStatus.MODE_FINAL,
+          zone=ZoneState.ZONE_ARROW_GATE, arrow=ArrowSign.DIR_UNKNOWN),
         expect_controller='lane_follow', expect_state='LANE_FOLLOW',
+        expect_gate=0, verbose=verbose))
+
+    # 予選では矢印が確定していてもゲート枝ごと評価しない。
+    # (評価すると狭い道の片側へ寄せてタイムを落とすだけ)
+    results.append(scenario(
+        "⑥予選では矢印が出ていてもゲートに寄せない",
+        s(zone=ZoneState.ZONE_ARROW_GATE, arrow=ArrowSign.DIR_RIGHT),
         expect_gate=0, verbose=verbose))
 
     results.append(scenario(

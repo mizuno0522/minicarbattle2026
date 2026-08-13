@@ -39,7 +39,7 @@ import py_trees
 from minicar_msgs.msg import ZoneState
 
 from bt_behaviors import (IsRunning, IsStuck, IsParkingPhase, IsParkingDone,
-                          IsZone, IsLaneValid, HasArrowDirection,
+                          IsZone, IsLaneValid, HasArrowDirection, IsFinal,
                           IsOpponentAhead, IsPlanValid, IsFusionHealthy,
                           ActivateController, SetGateDirection,
                           RunRecovery, RunParking, StopVehicle)
@@ -171,11 +171,17 @@ def build_tree(ctx, params=None):
     # ⑥ 矢印信号: 指示された側の狭い道へ寄せる (+0.5周/回)
     # 寄せの意図 (SetGateDirection) は先に出しておく。プランナはそれを
     # /behavior/gate_direction 経由で受け取り、経路の終端条件に入れる。
+    #
+    # IsFinal を先頭に置き、**予選ではこの枝ごと評価しない**。予選には矢印
+    # ゲートが無く (仕切りが外れ、矢印は進行方向を示すだけ)、評価すると
+    # 狭い道の片側へ寄せてタイムを落とすだけになる。追い越し枝が
+    # IsOpponentAhead の中で is_final を見ているのと揃えた。
     arrow_gate = _planner_first(
         "ArrowGate", ctx, params, ZoneState.ZONE_ARROW_GATE, 'ARROW_PLAN',
         [ActivateController("DriveArrowGateCam", ctx,
                             CTRL_LANE_FOLLOW, 'ARROW_GATE')],
-        extra_head=[HasArrowDirection("HasArrowDirection", ctx),
+        extra_head=[IsFinal("IsFinalArrowGate", ctx),
+                    HasArrowDirection("HasArrowDirection", ctx),
                     SetGateDirection("SetGateDirection", ctx)])
 
     # ⑤ 狭い道: カメラが効いていればカメラ、ダメなら左右 ToF で中心維持

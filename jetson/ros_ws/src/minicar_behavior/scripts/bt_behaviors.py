@@ -135,6 +135,19 @@ class IsFusionHealthy(Condition):
         return self.ctx.fusion.range_sources >= self.min_sources
 
 
+class IsFinal(Condition):
+    """決勝ラウンドか。
+
+    予選には⑥矢印信号ゲートが無い (仕切りが外され、矢印は進行方向を示すだけ)
+    ので、予選では矢印の枝ごと評価しない。評価してしまうと、寄せの指示が出て
+    狭い道の片側へ振られ、タイムを落とすだけになる。
+    追い越し枝が IsOpponentAhead の中で is_final を見ているのと同じ考え方。
+    """
+
+    def check(self):
+        return self.ctx.is_final
+
+
 class HasArrowDirection(Condition):
     """矢印信号の左右が確定しているか。"""
 
