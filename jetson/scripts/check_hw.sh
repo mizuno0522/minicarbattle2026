@@ -60,7 +60,20 @@ fi
 
 echo ""
 echo "=== 電力モード (レースは MAXN) ==="
-sudo nvpmodel -q 2>/dev/null | sed 's/^/  /' || echo "  取得できません"
+# nvpmodel -q は sudo 無しで引ける。sudo を付けるとパスワード待ちで失敗し、
+# しかも sed へのパイプで終了ステータスが潰れて || が発火せず、
+# **何も出ないまま素通り**していた (走行前チェックとして機能していなかった)。
+if ! command -v nvpmodel >/dev/null; then
+  echo "  ★nvpmodel がありません"; ng=1
+else
+  pm=$(nvpmodel -q 2>/dev/null)
+  if [ -z "$pm" ]; then
+    echo "  ★取得できません"; ng=1
+  else
+    echo "$pm" | sed 's/^/  /'
+    echo "$pm" | grep -qi MAXN || { echo "  ★MAXN ではありません"; ng=1; }
+  fi
+fi
 
 echo ""
 echo "=== ROS ノード ==="
