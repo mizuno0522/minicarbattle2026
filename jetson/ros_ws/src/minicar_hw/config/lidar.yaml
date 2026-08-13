@@ -21,7 +21,10 @@ urg_node:
     publish_intensity: false      # 走行では使わない (帯域と CPU の節約)
     publish_multiecho: false
     calibrate_time: false         # 起動を速くする。時刻同期は stamp で足りる
-    default_user_latency: 0
+    # ★ 0 と書くと YAML が整数として渡し、urg_node は double を期待して
+    #    InvalidParameterTypeException で即死する (LiDAR 未接続とは別の問題で、
+    #    繋いでいても落ちる)。小数点を必ず付けること。
+    default_user_latency: 0.0
     diagnostics_tolerance: 0.05
     diagnostics_window_time: 5.0
     error_limit: 4
