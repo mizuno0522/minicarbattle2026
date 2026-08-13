@@ -116,6 +116,8 @@ class VehicleSim(Node):
         self.declare_parameter('slip_runaway', 0.60)
         self.declare_parameter('inject_stuck_at_s', -1.0)  # 秒。負なら無効
         self.declare_parameter('stuck_duration_s', 3.0)
+        # 縦方向の内訳ログ (発進しない件の追跡用)。既定 false。
+        self.declare_parameter('debug_motion', False)
 
         # --- 仮想他車 (決勝の追い越し検証用) ---
         # spawn_opponent=True で、自車の少し前を低速で走る相手を1台配置する。
@@ -247,6 +249,11 @@ class VehicleSim(Node):
         self._rough_frac = 0.0
         self.stuck_at = float(p('inject_stuck_at_s').value)
         self.stuck_dur = float(p('stuck_duration_s').value)
+        self.debug_motion = bool(p('debug_motion').value)
+        self._dbg_t = 0.0
+        self._dbg_wall0 = None
+        self._dbg_simt0 = 0.0
+        self._dbg_steps = 0
 
         self.spawn_opp = bool(p('spawn_opponent').value)
         self.opp_speed = float(p('opponent_speed_mps').value)
@@ -476,6 +483,34 @@ class VehicleSim(Node):
             return math.atan(grade * math.cos(self.yaw))
         return 0.0
 
+    def _dbg_motion(self, target_v, v, a_cmd, a_x_pure, a_x_cap, util_y,
+                    mu_drive, a_x):
+        """縦方向の内訳を 5Hz で出す (debug_motion:=true のときだけ)。
+
+        「指令は出ているのに車が動かない」を追うための一時的な観測点。
+        スロットル → target_v → a_cmd → a_x → v のどこで落ちるかを見る。
+        """
+        now = self.get_clock().now().nanoseconds * 1e-9
+        if now - self._dbg_t < 0.2:
+            return
+        # シム時刻が実時間からどれだけ遅れたか。CPU が足りず step() が
+        # 回らないと、車は「動いていない」のではなく「シム時間が進んで
+        # いない」だけになる。両者は外から見分けがつかないので必ず出す。
+        if self._dbg_wall0 is None:
+            self._dbg_wall0 = now
+            self._dbg_simt0 = self.sim_time
+        lag = (now - self._dbg_wall0) - (self.sim_time - self._dbg_simt0)
+        steps = self._dbg_steps
+        self._dbg_steps = 0
+        self._dbg_t = now
+        self.get_logger().info(
+            f"[MOTION] lag={lag:+.2f}s steps/s={steps / 0.2:.0f} "
+            f"armed={int(self.armed)} thr={self.cmd_throttle:+.3f} "
+            f"tgt_v={target_v:+.3f} v={v:+.4f} a_cmd={a_cmd:+.3f} "
+            f"a_pure={a_x_pure:.3f} a_cap={a_x_cap:.3f} util_y={util_y:.3f} "
+            f"mu_d={mu_drive:.3f} a_x={a_x:+.3f} pitch={self._pitch:+.4f} "
+            f"x={self.x:.3f} y={self.y:.3f}")
+
     def _integrate_motion(self, dt, target_v, stuck):
         """
         タイヤの摩擦限界つき自転車モデルを 1 ステップ進める。
@@ -532,6 +567,10 @@ class VehicleSim(Node):
             a_x -= self.rough_drag * rough * v
         if stuck:
             a_x = -v / max(1e-3, self.tau)
+
+        if self.debug_motion:
+            self._dbg_motion(target_v, v, a_cmd, a_x_pure, a_x_cap, util_y,
+                             mu_drive, a_x)
 
         # --- ヨー: 実際に曲がれる量 ---
         yaw_rate = a_y_tire / max(0.15, abs(v)) * (1.0 if v >= 0 else -1.0)
@@ -623,6 +662,7 @@ class VehicleSim(Node):
                 dt = max(dt, 1e-4)
             self._last_step_t = now
         self.sim_time += dt
+        self._dbg_steps += 1
 
         # --- スタックを注入して脱出動作を検証する ---
         stuck = (self.stuck_at > 0.0

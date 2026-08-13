@@ -9,6 +9,7 @@ vehicle_sim:
     max_steer_rad: 0.42
     max_speed_mps: 3.0
     accel_time_constant: 0.35
+    debug_motion: false       # 縦方向の内訳ログ。発進しない件の調査用
     sensor_noise_m: 0.004
     # 後方センサ (超音波 + ToF)。前方マウントの LiDAR の死角を埋める
     rear_sonar_max_m: 2.0      # 真後ろ 1 本
