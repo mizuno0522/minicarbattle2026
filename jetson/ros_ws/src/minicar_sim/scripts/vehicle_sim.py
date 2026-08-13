@@ -109,7 +109,22 @@ class VehicleSim(Node):
         self.declare_parameter('mu_slope', 0.70)       # ②坂道の白ボード
         # 駆動方式。M-05 は前輪駆動 (FF) で、前輪が加速と旋回を兼ねる。
         self.declare_parameter('drivetrain', 'front')      # front/rear/all
-        self.declare_parameter('drive_load_share', 0.60)   # 駆動輪の荷重割合
+        self.declare_parameter('drive_load_share', 0.60)   # 静止時の駆動輪荷重割合
+        # ★ 車両重量。摩擦限界 (a=μg) には質量が出てこないので、これが
+        #   効くのは motor_force_n との組でモーター律速を作るところ。
+        #   素の M-05 は 1.1〜1.3kg だが、Jetson / モバイルバッテリー /
+        #   DC-DC / LiDAR / センサ / マウントプレートで 1kg 以上増える。
+        self.declare_parameter('vehicle_mass_kg', 2.5)
+        # ★ 駆動輪が路面に出せる力 [N]。実測して合わせること。
+        #   既定 6.0N の根拠: 素のシャーシ (1.2kg) なら 5.0m/s² =
+        #   カーペットの摩擦限界ちょうどに届く、という仮定。
+        #   艤装後 2.5kg では 2.4m/s² となりモーター律速になる。
+        #   実測方法: 直線で 0→2.0m/s の到達時間 t を測り F = m・(2.0/t)。
+        self.declare_parameter('motor_force_n', 6.0)
+        # ★ 重心高 [m]。前後の荷重移動 (ΔW/W = a_x・h/(g・L)) に効く。
+        #   FF は加速すると駆動輪の荷重が抜けるので、高いほど加速が鈍る。
+        #   Jetson とプレートが上に載るぶん素のシャーシより高い。
+        self.declare_parameter('cog_height_m', 0.06)
         self.declare_parameter('vehicle_length_m', 0.40)   # ヨー慣性の計算に使う
         self.declare_parameter('slide_damp_ratio', 0.35)   # 横滑りを止める力 / μg
         self.declare_parameter('slide_share', 0.35)        # 横力不足のうち横滑りに回る割合
@@ -235,6 +250,9 @@ class VehicleSim(Node):
         }
         self.drive = str(p('drivetrain').value).strip().lower()
         self.drive_load = float(p('drive_load_share').value)
+        self.mass = float(p('vehicle_mass_kg').value)
+        self.motor_force = float(p('motor_force_n').value)
+        self.cog_h = float(p('cog_height_m').value)
         self.veh_len = float(p('vehicle_length_m').value)
         self._a_x_prev = 0.0
         self.slide_damp = float(p('slide_damp_ratio').value)
@@ -560,7 +578,24 @@ class VehicleSim(Node):
         # ため (100Hz なので 1 ステップの遅れは実質問題にならない)。
         mu_drive = mu_f if self.drive == 'front' else (
             mu_r if self.drive == 'rear' else mu)
-        a_x_pure = mu_drive * g * self.drive_load
+
+        # --- 前後の荷重移動 ---
+        # 加速すると荷重は後ろへ移る。**FF は駆動輪が前なので、加速するほど
+        # 駆動輪の荷重が抜けて加速できなくなる**という負のループになる。
+        # ΔW/W = a_x・h / (g・L)。drive_load_share は「静止時の」配分として扱う。
+        # 質量そのものは約分されて消える (F=μmg → a=μg) が、この配分の
+        # 移動量は重心高とホイールベースだけで決まるので効く。
+        shift = self._a_x_prev * self.cog_h / (g * self.L)
+        if self.drive == 'front':
+            drive_share = self.drive_load - shift
+        elif self.drive == 'rear':
+            drive_share = self.drive_load + shift
+        else:
+            drive_share = self.drive_load
+        # 荷重が完全に抜ける/全部乗ることは無いので端をクランプする
+        drive_share = max(0.10, min(0.90, drive_share))
+
+        a_x_pure = mu_drive * g * drive_share
         util_x_drive = min(1.0, abs(self._a_x_prev) / max(1e-6, a_x_pure))
         shrink = math.sqrt(max(0.0, 1.0 - util_x_drive ** 2))
         mu_f_eff = mu_f * (shrink if self.drive == 'front' else 1.0)
@@ -578,7 +613,14 @@ class VehicleSim(Node):
         # --- 前後方向: 駆動輪の摩擦円の残りが使える ---
         a_cmd = (target_v - v) / self.tau
         a_x_cap = a_x_pure * math.sqrt(max(0.0, 1.0 - util_y ** 2))
-        a_x = max(-a_x_cap, min(a_x_cap, a_cmd))
+        # ★ モーターの出せる力による上限。ここが無いと「重くしても速度が
+        #   変わらない」モデルになる (摩擦限界 a=μg には質量が出てこないため)。
+        #   実車は Jetson / バッテリー / LiDAR / プレートで素のシャーシから
+        #   1kg 以上増えるので、加速側はほぼこちらが律速する。
+        #   減速は ESC ブレーキ + 転がり抵抗なので、この上限は掛けない。
+        a_motor = self.motor_force / max(0.1, self.mass)
+        a_x_cap_accel = min(a_x_cap, a_motor)
+        a_x = max(-a_x_cap, min(a_x_cap_accel, a_cmd))
         self._a_x_prev = a_x
         # 重力と転がり抵抗はグリップと無関係にかかる
         self._pitch = self._slope_pitch()
