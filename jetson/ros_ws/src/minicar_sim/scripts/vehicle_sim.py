@@ -434,6 +434,16 @@ class VehicleSim(Node):
         if msg.data:
             self.distance = 0.0
             self.sim_time = 0.0
+            # 配信スケジュールも一緒に戻す。これを忘れると sim_time だけが
+            # 巻き戻り、publish_odom の間引き判定
+            #   sim_time - _t_odom_pub < odom_period
+            # が「巻き戻したぶんの秒数」ずっと成立し続けて **/odom が丸ごと
+            # 止まる**。race_manager はレース開始時に /odom/reset を出すので、
+            # 起動から開始までの待ち時間 (run_sim.sh は 9 秒) と同じ長さだけ
+            # 下流が盲目になり、実際には走っている車を BT がスタックと誤認して
+            # 脱出動作に入る。
+            self._t_odom_pub = 0.0
+            self._t_slow_pub = 0.0
 
     # =================================================================
     # 路面の摩擦と運動方程式
@@ -754,6 +764,12 @@ class VehicleSim(Node):
         # 物理は毎ステップ進めるが、配信は odom_rate_hz に間引く。
         # 次回時刻を period ずつ進める (sim_time で上書きすると、刻みの
         # 端数ぶん毎回遅れて実効レートが指定値を下回る)。
+        # sim_time が巻き戻った場合の保険。呼び出し元が戻し忘れても
+        # 配信が止まりっぱなしにならないようにする (止まると下流からは
+        # 「車が消えた」ように見え、原因の特定が非常に難しい)。
+        if self._t_odom_pub > self.sim_time:
+            self._t_odom_pub = self.sim_time
+            self._t_slow_pub = self.sim_time
         if self.sim_time - self._t_odom_pub < self.odom_period:
             return
         self._t_odom_pub += self.odom_period
