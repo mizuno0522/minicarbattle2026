@@ -90,6 +90,7 @@ class BTContext:
         self.deadlock_start_grace = float(g('deadlock_start_grace_s').value)
         self._racing_since = None
         self._ever_moved = False
+        self._started_prev = False
         self.plan_min_clearance = float(g('plan_min_clearance_m').value)
         self.plan_on_ticks = int(g('plan_on_ticks').value)
         self.plan_off_ticks = int(g('plan_off_ticks').value)
@@ -372,6 +373,7 @@ class BTContext:
         if not racing:
             self._racing_since = None
             self._ever_moved = False
+            self._started_prev = False       # 次の発進でもう一度捨てさせる
         elif self._racing_since is None:
             self._racing_since = now
         if moving:
@@ -379,6 +381,16 @@ class BTContext:
         started = self._ever_moved or (
             self._racing_since is not None
             and now - self._racing_since > self.deadlock_start_grace)
+        # 発進した瞬間に、それ以前の静止していた履歴を捨てる。
+        # 残すと判定B が「1.6秒窓の移動量」を発進前の位置と比べてしまい、
+        # 全力で加速している最中に no_progress で発火する
+        # (実測: 発進 0.16 秒後、v=0.47m/s まで上がっている時点で発火)。
+        # 判定C の前後進履歴も同じ理由で捨てる。
+        if started and not self._started_prev:
+            self._pos_hist.clear()
+            self._dir_hist.clear()
+            self._last_dir = 0
+        self._started_prev = started
 
         # --- 判定A: 動けと指令しているのに車輪が回っていない ---
         if wants_to_move and not moving:
