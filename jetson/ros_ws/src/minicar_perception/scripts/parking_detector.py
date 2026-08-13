@@ -28,7 +28,8 @@ import cv2
 
 import rclpy
 from rclpy.node import Node
-from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy
+from rclpy.qos import (QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy,
+                       QoSDurabilityPolicy)
 
 from cv_bridge import CvBridge
 from sensor_msgs.msg import Image
@@ -52,6 +53,15 @@ SLOT_NAMES = {ParkingTarget.SLOT_P1: 'P1(緑)',
               ParkingTarget.SLOT_P2: 'P2(赤)',
               ParkingTarget.SLOT_P3: 'P3(青)'}
 
+
+
+# race_manager がレース開始時に 1 回だけ送る制御トピック用。
+# 購読側も TRANSIENT_LOCAL にしないと、起動が間に合わなかったときに
+# 取りこぼす (実測: lap_counter が 0.296 秒遅れて enable を失った)。
+LATCHED = QoSProfile(depth=1,
+                     durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
+                     reliability=QoSReliabilityPolicy.RELIABLE,
+                     history=QoSHistoryPolicy.KEEP_LAST)
 
 class ParkingDetector(Node):
 
@@ -96,7 +106,8 @@ class ParkingDetector(Node):
         img_qos = QoSProfile(reliability=QoSReliabilityPolicy.BEST_EFFORT,
                              history=QoSHistoryPolicy.KEEP_LAST, depth=1)
         self.create_subscription(Image, '/camera/image_raw', self.cb_image, img_qos)
-        self.create_subscription(UInt8, '/parking/target_slot', self.cb_target, 10)
+        self.create_subscription(UInt8, '/parking/target_slot', self.cb_target,
+                                 LATCHED)
 
         self.pub = self.create_publisher(ParkingTarget, '/parking_target', 10)
         self.pub_debug = self.create_publisher(Image, '/parking/debug_image', 1)

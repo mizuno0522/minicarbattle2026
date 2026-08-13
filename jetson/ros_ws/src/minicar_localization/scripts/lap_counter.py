@@ -21,6 +21,8 @@ import math
 
 import rclpy
 from rclpy.node import Node
+from rclpy.qos import (QoSProfile, QoSDurabilityPolicy,
+                       QoSHistoryPolicy, QoSReliabilityPolicy)
 
 from nav_msgs.msg import Odometry
 from std_msgs.msg import Int32, Float32, Bool, Float64
@@ -31,6 +33,15 @@ from minicar_msgs.msg import ZoneState
 def wrap_pi(a):
     return (a + math.pi) % (2.0 * math.pi) - math.pi
 
+
+
+# race_manager がレース開始時に 1 回だけ送る制御トピック用。
+# 購読側も TRANSIENT_LOCAL にしないと、起動が間に合わなかったときに
+# 取りこぼす (実測: lap_counter が 0.296 秒遅れて enable を失った)。
+LATCHED = QoSProfile(depth=1,
+                     durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
+                     reliability=QoSReliabilityPolicy.RELIABLE,
+                     history=QoSHistoryPolicy.KEEP_LAST)
 
 class LapCounter(Node):
 
@@ -65,7 +76,8 @@ class LapCounter(Node):
         self.create_subscription(Odometry, '/odom', self.cb_odom, 20)
         self.create_subscription(Float64, '/distance', self.cb_distance, 10)
         self.create_subscription(ZoneState, '/zone_state', self.cb_zone, 10)
-        self.create_subscription(Bool, '/lap_counter/enable', self.cb_enable, 10)
+        self.create_subscription(Bool, '/lap_counter/enable', self.cb_enable,
+                                 LATCHED)
         self.create_subscription(Bool, '/lap_counter/reset', self.cb_reset, 10)
 
         self.pub_lap = self.create_publisher(Int32, '/lap_count', 10)

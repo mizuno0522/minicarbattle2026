@@ -30,7 +30,8 @@ import numpy as np
 
 import rclpy
 from rclpy.node import Node
-from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy
+from rclpy.qos import (QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy,
+                       QoSDurabilityPolicy)
 
 from std_msgs.msg import ColorRGBA, String, Int32, Bool
 from geometry_msgs.msg import Point, Quaternion
@@ -76,6 +77,15 @@ def speed_color(s, vmax):
     a = (t - 0.5) / 0.5  # 緑 → 赤
     return rgba(0.30 + 0.60 * a, 0.80 - 0.50 * a, 0.30 - 0.10 * a)
 
+
+
+# race_manager がレース開始時に 1 回だけ送る制御トピック用。
+# 購読側も TRANSIENT_LOCAL にしないと、起動が間に合わなかったときに
+# 取りこぼす (実測: lap_counter が 0.296 秒遅れて enable を失った)。
+LATCHED = QoSProfile(depth=1,
+                     durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
+                     reliability=QoSReliabilityPolicy.RELIABLE,
+                     history=QoSHistoryPolicy.KEEP_LAST)
 
 class SimViz(Node):
 
@@ -144,7 +154,7 @@ class SimViz(Node):
         self.create_subscription(Int32, '/lap_count', self.cb_lap, 10)
         self.create_subscription(Odometry, '/odom', self.cb_odom, 10)
         self.create_subscription(DriveCommand, '/actuator_cmd', self.cb_cmd, 10)
-        self.create_subscription(Bool, '/odom/reset', self.cb_reset, 10)
+        self.create_subscription(Bool, '/odom/reset', self.cb_reset, LATCHED)
 
         self.pub = self.create_publisher(MarkerArray, '/sim/markers', 1)
 

@@ -22,6 +22,15 @@
 
 import rclpy
 from rclpy.node import Node
+from rclpy.qos import (QoSProfile, QoSDurabilityPolicy, QoSHistoryPolicy,
+                       QoSReliabilityPolicy)
+
+# レース開始時に 1 回だけ送る制御トピック用。遅れて起動した購読者にも
+# 最後の値が届く (latched)。購読側も同じ durability にしないと効かない。
+LATCHED = QoSProfile(depth=1,
+                     durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
+                     reliability=QoSReliabilityPolicy.RELIABLE,
+                     history=QoSHistoryPolicy.KEEP_LAST)
 
 from std_msgs.msg import Bool, Int32, Float32, Float64, UInt8, String
 
@@ -84,10 +93,20 @@ class RaceManager(Node):
         self.create_subscription(ZoneState, '/zone_state', self.cb_zone, 10)
 
         # --- Publisher ---
+        # レース開始時の 3 つ (計測開始 / オドメトリリセット / 駐車枠) は
+        # **1 回しか送らない**。既定の VOLATILE だと、その瞬間に購読側の
+        # ノードがまだ起動しきっていないと**黙って消える**。
+        # 実測: レース開始が lap_counter の初期化より 0.296 秒早く、
+        # enable が届かず周回計測が最後まで始まらなかった
+        # (ラップタイムも予選終了判定も出ない = レースが終わらない)。
+        # ノードの起動順は負荷で前後するので、待ち時間で誤魔化さず
+        # latched (TRANSIENT_LOCAL) にして遅れて来た購読者にも届くようにする。
         self.pub_status = self.create_publisher(RaceStatus, '/race_status', 10)
-        self.pub_lap_enable = self.create_publisher(Bool, '/lap_counter/enable', 10)
-        self.pub_odom_reset = self.create_publisher(Bool, '/odom/reset', 10)
-        self.pub_slot = self.create_publisher(UInt8, '/parking/target_slot', 10)
+        self.pub_lap_enable = self.create_publisher(Bool, '/lap_counter/enable',
+                                                   LATCHED)
+        self.pub_odom_reset = self.create_publisher(Bool, '/odom/reset', LATCHED)
+        self.pub_slot = self.create_publisher(UInt8, '/parking/target_slot',
+                                              LATCHED)
         self.pub_summary = self.create_publisher(String, '/race/summary', 10)
 
         self.create_timer(1.0 / float(p('rate_hz').value), self.update)

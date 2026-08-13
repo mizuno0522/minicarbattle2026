@@ -38,7 +38,8 @@ import numpy as np
 
 import rclpy
 from rclpy.node import Node
-from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy
+from rclpy.qos import (QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy,
+                       QoSDurabilityPolicy)
 
 from std_msgs.msg import Float32, Float64, Bool
 from sensor_msgs.msg import Range, LaserScan, Image, MagneticField
@@ -60,6 +61,15 @@ _ARROW_DIR_CODES = {'left': ArrowSign.DIR_LEFT,
                     'center': 3}
 _ARROW_DIR_NAMES = {v: k.upper() for k, v in _ARROW_DIR_CODES.items()}
 
+
+
+# race_manager がレース開始時に 1 回だけ送る制御トピック用。
+# 購読側も TRANSIENT_LOCAL にしないと、起動が間に合わなかったときに
+# 取りこぼす (実測: lap_counter が 0.296 秒遅れて enable を失った)。
+LATCHED = QoSProfile(depth=1,
+                     durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
+                     reliability=QoSReliabilityPolicy.RELIABLE,
+                     history=QoSHistoryPolicy.KEEP_LAST)
 
 class VehicleSim(Node):
 
@@ -377,7 +387,7 @@ class VehicleSim(Node):
         self.tf = TransformBroadcaster(self)
 
         self.create_subscription(DriveCommand, '/actuator_cmd', self.cb_cmd, 10)
-        self.create_subscription(Bool, '/odom/reset', self.cb_reset, 10)
+        self.create_subscription(Bool, '/odom/reset', self.cb_reset, LATCHED)
 
         self.create_timer(self.dt, self.step)
         self.create_timer(0.05, self.publish_sensors)

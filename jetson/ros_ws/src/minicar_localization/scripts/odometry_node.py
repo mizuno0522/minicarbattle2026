@@ -20,6 +20,8 @@ import math
 
 import rclpy
 from rclpy.node import Node
+from rclpy.qos import (QoSProfile, QoSDurabilityPolicy,
+                       QoSHistoryPolicy, QoSReliabilityPolicy)
 from rclpy.duration import Duration
 
 from geometry_msgs.msg import TransformStamped, Quaternion
@@ -33,6 +35,15 @@ from minicar_msgs.msg import SurfaceState
 def yaw_to_quat(yaw):
     return (math.cos(yaw * 0.5), 0.0, 0.0, math.sin(yaw * 0.5))  # (w, x, y, z)
 
+
+
+# race_manager がレース開始時に 1 回だけ送る制御トピック用。
+# 購読側も TRANSIENT_LOCAL にしないと、起動が間に合わなかったときに
+# 取りこぼす (実測: lap_counter が 0.296 秒遅れて enable を失った)。
+LATCHED = QoSProfile(depth=1,
+                     durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
+                     reliability=QoSReliabilityPolicy.RELIABLE,
+                     history=QoSHistoryPolicy.KEEP_LAST)
 
 class OdometryNode(Node):
 
@@ -79,7 +90,7 @@ class OdometryNode(Node):
         self.create_subscription(Float32, '/imu/yaw', self.cb_yaw, 20)
         self.create_subscription(Float32, '/imu/yaw_rate', self.cb_yaw_rate, 20)
         self.create_subscription(SurfaceState, '/surface_state', self.cb_surface, 10)
-        self.create_subscription(Bool, '/odom/reset', self.cb_reset, 10)
+        self.create_subscription(Bool, '/odom/reset', self.cb_reset, LATCHED)
 
         # --- Publisher ---
         self.pub_odom = self.create_publisher(Odometry, '/odom', 20)
