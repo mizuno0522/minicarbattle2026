@@ -70,7 +70,7 @@ vehicle_sim:
     cam_fov_deg: 120.0
     cam_mount_height_m: 0.12
     cam_pitch_deg: 12.0
-    cam_rate_hz: 10.0             # 負荷削減 (矢印/駐車の検出には十分)
+    cam_rate_hz: 30.0             # 実機の publish_rate_hz と同値。10Hz では高速化後に矢印を確定できない
     arrow_random_each_lap: true   # 矢印信号を周回ごとに引き直す
     cam_draw_walls: true
     cam_floor_speckle: true
