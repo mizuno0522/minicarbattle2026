@@ -4,17 +4,18 @@
  *
  *  役割:
  *    - ステアリングサーボ / ESC の PWM 出力
- *    - VL53L1X x6 の距離計測
- *        前: 左90度 / 右90度 / 左前45度 / 右前45度
- *        後: 左後45度 / 右後45度
+ *    - VL53L1X x4 の距離計測 (すべて前方側)
+ *        左前45度 / 右前45度 / 左90度 / 右90度
  *    - HC-SR04 x2 (前方 / 後方) の距離計測 (ノンブロッキング・交互発振)
- *    - RPM センサのパルスカウント
+ *    - RPM センサ (HOBBYWING ブラシレス用) のパルスカウント
  *    - 指令途絶時のフェイルセーフ (自律停止)
  *    - ESC 逆転シーケンス (駐車チャレンジのバック用)
  *
- *  IMU (MPU-9250) と LiDAR (UST-20LX) は Jetson に直結するため本FWでは扱わない。
- *  LiDAR は前方マウントで後ろ 90 度が死角になるため、後方は本FWの
- *  超音波 x1 + 45度 ToF x2 だけが見ている (脱出の後退で使う)。
+ *  IMU (MPU-9250) とカメラ (IMX219 魚眼) と LiDAR (UST-20LX) は Jetson に
+ *  直結するため本FWでは扱わない。Arduino が持つのは測距 (ToF/超音波) と RPM だけ。
+ *
+ *  v3.1 で後方45度 ToF x2 を廃止した。後方を見るのは超音波 1 本だけになる
+ *  (前方マウントの LiDAR も後ろ 90 度が死角なので、後退時の唯一の目)。
  *
  *  必要ライブラリ:
  *    - Servo            (Arduino 標準)
@@ -25,16 +26,19 @@
  *    D3  : VL53L1X 右前45度 XSHUT   (I2C 0x31)
  *    D4  : VL53L1X 左90度   XSHUT   (I2C 0x32)
  *    D5  : VL53L1X 右90度   XSHUT   (I2C 0x33)
- *    D6  : VL53L1X 左後45度 XSHUT   (I2C 0x34)
- *    D9  : VL53L1X 右後45度 XSHUT   (I2C 0x35)
+ *    D6  : 空き (旧: 左後45度 XSHUT)
+ *    D9  : 空き (旧: 右後45度 XSHUT)
  *    D7  : HC-SR04 前 TRIG
  *    D8  : HC-SR04 前 ECHO  (PB0 / PCINT0)
  *    A0  : HC-SR04 後 TRIG  (デジタル出力として使用)
  *    D10 : HC-SR04 後 ECHO  (PB2 / PCINT2)
- *    D11 : RPM センサ入力   (PB3 / PCINT3, オープンドレイン想定)
+ *    D11 : RPM センサ入力   (PB3 / PCINT3)
+ *          HOBBYWING のブラシレス用 RPM センサ。オープンドレイン出力なので
+ *          INPUT_PULLUP で受ける。1 回転あたりのパルス数はモータの極対数で
+ *          決まるため、Jetson 側 pulses_per_motor_rev を実測で合わせること。
  *    D12 : ステアリングサーボ 信号
  *    D13 : ESC 信号
- *    A4  : I2C SDA (VL53L1X x6)
+ *    A4  : I2C SDA (VL53L1X x4)
  *    A5  : I2C SCL
  *
  *  ※ HC-SR04 の ECHO は 5V。Nano は 5V ロジックのため直結可。
@@ -49,11 +53,12 @@
 
 // ============================ 設定 ==================================
 
-#define FW_VERSION            0x0300   // v3.0 (ToF x6 / 超音波 x2)
+#define FW_VERSION            0x0310   // v3.1 (ToF x4 / 超音波 x2)
 
 // --- ピン定義 ---
 // ToF の XSHUT。配列の並びは TOF_* の index と一致させること。
-static const uint8_t PIN_XSHUT[6]  = { 2, 3, 4, 5, 6, 9 };
+// D6 / D9 は v3.0 で後方45度 ToF に使っていたが v3.1 で空きピンになった。
+static const uint8_t PIN_XSHUT[4]  = { 2, 3, 4, 5 };
 static const uint8_t PIN_SONAR_TRG = 7;
 static const uint8_t PIN_SONAR_ECH = 8;   // PB0 / PCINT0
 static const uint8_t PIN_SONAR_R_TRG = A0;
@@ -75,9 +80,12 @@ static const uint16_t THROTTLE_DEADBAND_US = 25;
 
 // --- タイミング ---
 static const uint16_t FAILSAFE_MS      = 300;  // 指令途絶でフェイルセーフ
-static const uint16_t TOF_PERIOD_MS    = 8;    // 6本を順に → 各 48ms (約20Hz)
+static const uint16_t TOF_PERIOD_MS    = 10;   // 4本を順に → 各 40ms (25Hz)。
+                                               // startContinuous(40) と同じ周期
+                                               // にして取りこぼしを最小にする。
 static const uint16_t SONAR_PERIOD_MS  = 40;   // 前後交互 → 各 80ms (HC-SR04 は
                                                // 自身の再トリガに 60ms 必要)
+static const uint16_t TOF_STALE_MS     = 200;  // この時間送れなければ無効値を送る
 static const uint16_t RPM_PERIOD_MS    = 50;   // 20Hz
 static const uint16_t STATUS_PERIOD_MS = 200;  // 5Hz
 
@@ -109,8 +117,7 @@ static const uint8_t CH_STATUS     = 0x15;  // ビットフィールド
 static const uint8_t CH_VERSION    = 0x16;  // FW バージョン
 static const uint8_t CH_TOF_FL     = 0x17;  // mm 左前45度
 static const uint8_t CH_TOF_FR     = 0x18;  // mm 右前45度
-static const uint8_t CH_TOF_RL     = 0x19;  // mm 左後45度
-static const uint8_t CH_TOF_RR     = 0x1A;  // mm 右後45度
+// 0x19 / 0x1A は後方45度 ToF に使っていた。v3.1 で廃止 (欠番。再利用しないこと)
 static const uint8_t CH_SONAR_REAR = 0x1B;  // mm 後方超音波
 
 // STATUS ビット
@@ -123,8 +130,7 @@ static const uint16_t ST_RPM_OK    = 1 << 5;
 static const uint16_t ST_REVERSING = 1 << 6;
 static const uint16_t ST_TOF_FL_OK = 1 << 7;
 static const uint16_t ST_TOF_FR_OK = 1 << 8;
-static const uint16_t ST_TOF_RL_OK = 1 << 9;
-static const uint16_t ST_TOF_RR_OK = 1 << 10;
+// bit9 / bit10 は後方45度 ToF 用。v3.1 で欠番 (Jetson 側と番号を揃えるため詰めない)
 static const uint16_t ST_SONAR_R_OK = 1 << 11;
 
 // ============================ 状態 ==================================
@@ -133,15 +139,15 @@ Servo esc;
 Servo steering;
 
 // ToF の並び (PIN_XSHUT / TOF_CH と対応させる)
-enum { TOF_FL = 0, TOF_FR, TOF_L, TOF_R, TOF_RL, TOF_RR, TOF_N };
+enum { TOF_FL = 0, TOF_FR, TOF_L, TOF_R, TOF_N };
 VL53L1X tof[TOF_N];
-bool    tof_ok[TOF_N] = { false, false, false, false, false, false };
+bool    tof_ok[TOF_N] = { false, false, false, false };
 static const uint8_t TOF_CH[TOF_N] = {
-  CH_TOF_FL, CH_TOF_FR, CH_TOF_LEFT, CH_TOF_RIGHT, CH_TOF_RL, CH_TOF_RR
+  CH_TOF_FL, CH_TOF_FR, CH_TOF_LEFT, CH_TOF_RIGHT
 };
 // 45 度センサは経路が長いので Long モード (最大約 3.6m)、真横は Short
 // (最大 1.3m だが外光に強い)。狭い道の壁は真横で見るので Short が適する。
-static const bool TOF_LONG[TOF_N] = { true, true, false, false, true, true };
+static const bool TOF_LONG[TOF_N] = { true, true, false, false };
 
 // 受信ステートマシン
 enum RxState { WAIT_STX, READ_CMD, READ_HIGH, READ_LOW, READ_CHK, WAIT_ETX };
@@ -190,6 +196,7 @@ static uint32_t checksum_errors = 0;
 // タイマ
 static uint32_t t_tof = 0, t_sonar = 0, t_rpm = 0, t_status = 0;
 static uint8_t  tof_turn = 0;   // 0..TOF_N-1 を順に読む
+static uint32_t t_tof_sent[TOF_N] = { 0, 0, 0, 0 };  // 最後にフレームを送った時刻
 
 // ========================= ユーティリティ ===========================
 
@@ -266,7 +273,7 @@ static void initToF() {
     if (tof[i].init()) {
       tof[i].setAddress(0x30 + i);
       tof[i].setDistanceMode(TOF_LONG[i] ? VL53L1X::Long : VL53L1X::Short);
-      // 6 本を 8ms 間隔で順に読むので、1 本あたりの更新は 48ms。
+      // 4 本を 10ms 間隔で順に読むので、1 本あたりの更新は 40ms。
       // タイミングバジェットはそれより短くしておく。
       tof[i].setMeasurementTimingBudget(33000);
       tof[i].startContinuous(40);
@@ -409,15 +416,29 @@ static void updateToF(uint32_t now) {
   uint8_t i = tof_turn;
   tof_turn = (uint8_t)((tof_turn + 1) % TOF_N);
 
-  uint16_t mm = 0xFFFF;
-  if (tof_ok[i] && tof[i].dataReady()) {
-    mm = tof[i].read(false);
+  // ポーリング周期 (40ms) と測距周期 (40ms) はほぼ同じなので、位相のずれで
+  // 「まだ新しい測定が無い」順番が時々出る。そこで無効値を送ると Jetson 側は
+  // 「壁が見えない」と解釈してしまうので、その回は**何も送らず**次を待つ。
+  // ただし黙り続けると値が古いまま残るため、TOF_STALE_MS 過ぎたら無効値を送る。
+  if (tof_ok[i]) {
+    if (!tof[i].dataReady()) {
+      if (now - t_tof_sent[i] >= TOF_STALE_MS) {
+        t_tof_sent[i] = now;
+        sendFrame(TOF_CH[i], 0xFFFF);
+      }
+      return;
+    }
+    uint16_t mm = tof[i].read(false);
     if (tof[i].timeoutOccurred() ||
         tof[i].ranging_data.range_status != VL53L1X::RangeValid) {
       mm = 0xFFFF;
     }
+    t_tof_sent[i] = now;
+    sendFrame(TOF_CH[i], mm);
+  } else {
+    // 初期化に失敗した個体。存在しないことを Jetson に伝え続ける。
+    sendFrame(TOF_CH[i], 0xFFFF);
   }
-  sendFrame(TOF_CH[i], mm);
 }
 
 static void updateSonar(uint32_t now) {
@@ -489,8 +510,6 @@ static void updateStatus(uint32_t now) {
   if (tof_ok[TOF_R])             st |= ST_TOF_R_OK;
   if (tof_ok[TOF_FL])            st |= ST_TOF_FL_OK;
   if (tof_ok[TOF_FR])            st |= ST_TOF_FR_OK;
-  if (tof_ok[TOF_RL])            st |= ST_TOF_RL_OK;
-  if (tof_ok[TOF_RR])            st |= ST_TOF_RR_OK;
   if (sonar_ok)                  st |= ST_SONAR_OK;
   if (sonar_r_ok)                st |= ST_SONAR_R_OK;
   if (rpm_ok)                    st |= ST_RPM_OK;

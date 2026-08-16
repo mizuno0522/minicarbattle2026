@@ -18,7 +18,7 @@ minicarbattle2026/
 │   ├── scripts/                   起動・停止・ビルド・点検スクリプト
 │   └── ros_ws/src/
 │       ├── minicar_msgs/          共通メッセージ定義
-│       ├── minicar_hw/            Arduinoブリッジ / IMX219カメラ
+│       ├── minicar_hw/            Arduinoブリッジ / IMX219-222 魚眼カメラ
 │       ├── minicar_localization/  IMU / オドメトリ / 周回カウンタ
 │       ├── minicar_perception/    コリドー検出 / 矢印 / 路面 / 区間 / 駐車枠
 │       ├── minicar_fusion/        センサ融合 (姿勢EKF / 占有格子 / 自己位置)
@@ -41,12 +41,15 @@ minicarbattle2026/
 | メインCPU | Jetson Orin Nano | — |
 | 低レベル制御 | Arduino Nano V3.0 (FTDI ATmega328P) | USB (`/dev/ttyUSB0`) |
 | シャーシ | タミヤ 1/10 **M-05** (前輪駆動) | ホイールベース 210mm |
-| 広域測距 | **北陽 UST-20LX** (無制限部門) | **Jetson Ethernet** (192.168.0.10) |
-| カメラ | IMX219-120 Degree 魚眼RGBカメラ | Jetson CSI |
+| 広域測距 | **北陽 UST-20LX** (無制限部門) | **Jetson Ethernet** (192.168.0.10)。★現物未着・下回りは実装済み |
+| カメラ | **IMX219-222 Degree** 広角魚眼RGBカメラ | **Jetson CSI 直結** |
 | 前後測距 | HC-SR04 超音波 × 2 | Arduino 前 D7/D8・後 A0/D10 |
-| 近接測距 | VL53L1X × 6 (前45°/横90°/後45°) | Arduino I2C (0x30〜0x35) |
-| 姿勢 | MPU-9250 | **Jetson I2C** (0x68) |
-| 車輪速 | RPMセンサ | Arduino D11 |
+| 近接測距 | **VL53L1X × 4** (前45°×2 / 横90°×2) | Arduino I2C (0x30〜0x33) |
+| 姿勢 | MPU-9250 (地磁気内蔵) | **Jetson I2C 直結** (0x68) |
+| 車輪速 | HOBBYWING RPMセンサ (ブラシレス用) | Arduino D11 |
+
+カメラと IMU は Jetson へ直結、測距と RPM は Arduino Nano 経由で
+USB シリアル (`/dev/ttyUSB0`) から Jetson へ入る。
 
 > **車両規定**: 全長470mm × 全幅220mm × 全高300mm 以内
 
@@ -101,7 +104,7 @@ ros2 launch minicar_bringup race.launch.py mode:=final start_lane:=2
 
 | 引数 | 既定 | 用途 |
 |---|---|---|
-| `use_lidar` | `true` | LiDAR を積まない/壊れたときに `false`。ToF×6+超音波+カメラで走る |
+| `use_lidar` | `true` | LiDAR を積まない/壊れたときに `false`。ToF×4+超音波×2+カメラで走る |
 | `use_fusion` | `true` | `false` で融合・経路計画を止め、反応制御だけの構成に戻す (切り分け用) |
 | `route_name` | `shortcut` | `outer` で外周経路 (③ライトかく乱を通る 38.1m) |
 | `lidar_ip` | `192.168.0.10` | UST-20LX の IP を変えている場合 |

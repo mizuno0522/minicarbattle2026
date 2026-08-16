@@ -2,7 +2,7 @@
 <package format="3">
   <name>minicar_hw</name>
   <version>1.0.0</version>
-  <description>ハードウェア層: Arduino Nano V3 シリアルブリッジ + IMX219-120deg 魚眼カメラ</description>
+  <description>ハードウェア層: Arduino Nano V3 シリアルブリッジ + IMX219-222deg 魚眼カメラ</description>
   <maintainer email="mizuno0522@gmail.com">Hiroshi Mizuno</maintainer>
   <license>MIT</license>
 
@@ -18,6 +18,8 @@
   <exec_depend>python3-yaml</exec_depend>
   <!-- 無制限部門の LiDAR (北陽 UST-20LX)。lidar.launch.py が使う -->
   <exec_depend>urg_node</exec_depend>
+  <!-- lidar.launch.py が base_link → laser の静的 TF を出すのに使う -->
+  <exec_depend>tf2_ros</exec_depend>
 
   <export>
     <build_type>ament_cmake</build_type>

@@ -5,7 +5,7 @@
 
 模擬する範囲:
   - 自転車モデルによる車両運動 (Tamiya M-05 相当。前輪駆動)
-  - VL53L1X x2 / HC-SR04 のレイキャスト
+  - VL53L1X x4 / HC-SR04 x2 のレイキャスト
   - RPM センサ由来の車輪距離 (低μ区間ではスリップを注入)
   - IMU (ヨーレート / ピッチ / 振動 / 横加速度)
   - カメラ由来の LaneInfo と ArrowSign と /camera/brightness
@@ -90,7 +90,6 @@ class VehicleSim(Node):
         self.declare_parameter('sensor_noise_m', 0.004)
         # 後方センサ: 超音波 x1 (真後ろ) + 45 度 ToF x2 (左後ろ/右後ろ)
         self.declare_parameter('rear_sonar_max_m', 2.0)
-        self.declare_parameter('rear_tof_max_m', 2.0)
         self.declare_parameter('publish_ground_truth', True)
         # 配信レートは物理の刻みと分けて持つ。rclpy はコールバック 1 回に
         # 約 1ms かかるので、100Hz の /odom を 9 ノードが購読すると
@@ -234,7 +233,6 @@ class VehicleSim(Node):
         self.tau = float(p('accel_time_constant').value)
         self.noise = float(p('sensor_noise_m').value)
         self.rear_sonar_max = float(p('rear_sonar_max_m').value)
-        self.rear_tof_max = float(p('rear_tof_max_m').value)
         self.odom_period = 1.0 / max(1e-3, float(p('odom_rate_hz').value))
         self.slow_period = 1.0 / max(1e-3, float(p('slow_rate_hz').value))
         self._t_odom_pub = 0.0
@@ -310,7 +308,16 @@ class VehicleSim(Node):
         self.cam_pitch = math.radians(float(p('cam_pitch_deg').value))
         self.cam_hm = float(p('cam_mount_height_m').value)
         self.cam_rate = float(p('cam_rate_hz').value)
-        fov = math.radians(float(p('cam_fov_deg').value))
+        # 合成カメラはピンホール描画なので画角 180 度以上は表現できない
+        # (tan が発散・反転する)。実機の IMX219-222 は 222 度だが、sim では
+        # その中心側だけを見ている扱いにして 170 度で頭打ちにする。
+        fov_deg = float(p('cam_fov_deg').value)
+        if fov_deg >= 170.0:
+            self.get_logger().warn(
+                f"cam_fov_deg={fov_deg:.0f} はピンホール描画では表現できない。"
+                f"170 度に丸めた (魚眼の中心側だけを写す扱い)")
+            fov_deg = 170.0
+        fov = math.radians(max(10.0, fov_deg))
         self.cam_f = (self.cam_w / 2.0) / math.tan(fov / 2.0)
         self.cam_cx = self.cam_w / 2.0
         self.cam_cy = self.cam_h / 2.0
@@ -367,13 +374,10 @@ class VehicleSim(Node):
         self.pub_tof_fl = self.create_publisher(Range, '/sensors/tof_fl', sensor_qos)
         self.pub_tof_fr = self.create_publisher(Range, '/sensors/tof_fr', sensor_qos)
         self.pub_sonar = self.create_publisher(Range, '/sensors/sonar_front', sensor_qos)
-        # 後方センサ (超音波 + ToF)。前方マウントの LiDAR は後ろ 90 度が
-        # 死角なので、後退時に見えるのはこの 2 つだけになる。
+        # 後方センサは超音波 1 本だけ。前方マウントの LiDAR は後ろ 90 度が
+        # 死角なので、後退時に見えるのはこのセンサだけになる。
         self.pub_sonar_rear = self.create_publisher(
             Range, '/sensors/sonar_rear', sensor_qos)
-        # 後方 45 度の ToF (左右)。前方の tof_fl/tof_fr と同じ構成。
-        self.pub_tof_rl = self.create_publisher(Range, '/sensors/tof_rl', sensor_qos)
-        self.pub_tof_rr = self.create_publisher(Range, '/sensors/tof_rr', sensor_qos)
         self.pub_scan = self.create_publisher(LaserScan, '/scan', sensor_qos)
         self.pub_cam = self.create_publisher(Image, '/camera/image_raw', sensor_qos)
         self.pub_wheel = self.create_publisher(Float32, '/sensors/wheel_distance', 10)
@@ -875,7 +879,7 @@ class VehicleSim(Node):
     def publish_sensors(self):
         stamp = self.get_clock().now().to_msg()
 
-        # --- 後方 (超音波 + ToF)。LiDAR は前方マウントで後ろが死角なので、
+        # --- 後方 (超音波 1 本)。LiDAR は前方マウントで後ろが死角なので、
         #     use_lidar の有無に関わらず必ず配信する。脱出の後退で使う。
         d_rear = raycast(self.segs, self.x, self.y, self.yaw + math.pi,
                          self.rear_sonar_max)
@@ -884,13 +888,6 @@ class VehicleSim(Node):
             d_rear = min(d_rear, math.hypot(opp['lx'], opp['ly']))
         self._pub_range(self.pub_sonar_rear, stamp, 'sonar_rear', d_rear,
                         self.rear_sonar_max, Range.ULTRASOUND)
-        # 後方 45 度 (左後ろ = yaw+135度, 右後ろ = yaw-135度)
-        d_rl = raycast(self.segs, self.x, self.y,
-                       self.yaw + 3.0 * math.pi / 4.0, self.rear_tof_max)
-        d_rr = raycast(self.segs, self.x, self.y,
-                       self.yaw - 3.0 * math.pi / 4.0, self.rear_tof_max)
-        self._pub_range(self.pub_tof_rl, stamp, 'tof_rl', d_rl, self.rear_tof_max)
-        self._pub_range(self.pub_tof_rr, stamp, 'tof_rr', d_rr, self.rear_tof_max)
 
         # 測距センサ。use_lidar のときは publish_lidar が /scan から仮想 ToF を
         # 生成して同じトピックに流すので、ここでは配信しない。
@@ -1502,6 +1499,10 @@ class VehicleSim(Node):
                        np.maximum(self.lidar_min, noisy))
         msg = LaserScan()
         msg.header.stamp = stamp
+        # 実機の urg_node は frame_id='laser' で出し、lidar.launch.py が
+        # base_link → laser の静的 TF を配る。sim は TF を増やさずに済むよう
+        # base_link のまま出す (レイの起点には lidar_mount_* を既に適用済み
+        # なので、sensor_fusion 側の扱いは実機と同じになる)。
         msg.header.frame_id = 'base_link'
         msg.angle_min = float(-self.lidar_fov / 2.0)
         msg.angle_max = float(self.lidar_fov / 2.0)

@@ -188,9 +188,9 @@ arduino-cli compile --fqbn arduino:avr:nano:cpu=atmega328old \
   ~/minicarbattle2026/arduino/minicar_fw_2026
 ```
 
-v3.0 の実測 (2026-08-13 時点): **Flash 11,854 / 30,720 B (38%)、
-グローバル変数 787 / 2,048 B (38%)**。ToF を 6 本に増やしても
-ATmega328P の SRAM にはまだ余裕がある。
+v3.1 の実測 (2026-08-16 時点): **Flash 12,126 / 30,720 B (39%)、
+グローバル変数 717 / 2,048 B (35%)**。
+(v3.0 = ToF 6 本のときは 11,854 B / 787 B)
 
 > 書き込みまで cli でやる場合: `arduino-cli upload -p /dev/ttyUSB0
 > --fqbn arduino:avr:nano:cpu=atmega328old <スケッチのディレクトリ>`
@@ -317,7 +317,7 @@ python3 jetson/ros_ws/src/minicar_behavior/scripts/test_tree.py
 | `カメラを開けませんでした` | 他プロセスが CSI を掴んでいる。`sudo systemctl restart nvargus-daemon` |
 | `シリアルポートを開けません` | `dialout` グループに入っていない / ポート名が違う |
 | `I2C 読み出し失敗` | `sudo i2cdetect -y -r 1` で 0x68 が見えるか確認。配線とプルアップ |
-| VL53L1X が片方だけ動く | XSHUT の配線ミス。起動順序でアドレスを振っているので D4/D5 を確認 |
+| VL53L1X が片方だけ動く | XSHUT の配線ミス。起動順序でアドレスを振っているので D2〜D5 を確認 (D6/D9 は v3.1 で空きピン) |
 | 車が全く動かない | `ros2 topic echo /vehicle_status` で `armed` と `failsafe` を確認。`failsafe: true` なら指令が届いていない |
 | 車が起動直後に暴れる | `hw_params.yaml` の `throttle_neutral_us` がずれている |
 | `/lane_info` が常に `valid: false` | BEV 未較正か床色閾値。`debug_view:=true` で確認 |

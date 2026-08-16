@@ -98,9 +98,10 @@ recovery_controller:
     # --- 後退の切り上げ (Gemini 提案の幾何アプローチ) ---
     steer_preset_s: 0.15          # 動く前に舵を切り切る (アクチュエータ遅れ)
     target_yaw_change_rad: 0.61   # 約35度。これだけ向きが変われば前進へ
-    # 後方は専用センサ (超音波x1 + 45度ToFx2) で見る。LiDAR は前方マウントで
-    # 後ろ 90 度が死角なので /scan は既定で使わない。
+    # 後方を見るのは超音波 1 本だけ (後方45度 ToF は廃止)。LiDAR は前方
+    # マウントで後ろ 90 度が死角なので /scan は既定で使わない。
     rear_clear_m: 0.12            # 後方の最低余裕
+    rear_corner_margin_m: 0.05    # 舵を切ったまま下がる分の角の食い込み
     use_rear_sensors: true
     use_scan_rear: false
     # 「3秒以上のスタック」で救済扱いになるため、

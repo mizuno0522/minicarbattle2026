@@ -46,8 +46,8 @@ ros2 topic echo /vehicle_status
 ```
 
 `tof_left_ok`, `tof_right_ok`, `sonar_ok`, `rpm_ok` がすべて `true` で、
-`link_hz` が 60 前後であること。FW v3.0 では前後 45 度 ToF と後方超音波の
-ビット (bit7〜11) も見ること。
+`link_hz` が 60 前後であること。FW v3.1 では前方 45 度 ToF (bit7/8) と
+後方超音波 (bit11) も見ること。**bit9/bit10 は欠番**なので常に 0。
 
 ---
 
@@ -88,9 +88,11 @@ ros2 topic echo /fusion/state --once   # free_ahead_m を見る
 ### ToF / 超音波
 
 `minicar_hw/config/hw_params.yaml` の `tof_side_offset_m`,
-`sonar_forward_offset_m`, `sonar_rear_offset_m`, `tof_rear_offset_m`。
-後方の 2 つは脱出時の後退で「ぶつかる前に止まれるか」を決めるので、
-特に実測すること。
+`sonar_forward_offset_m`, `sonar_rear_offset_m`。
+後方45度 ToF を廃止したので、**後退時に見えるのは後方超音波 1 本だけ**。
+「ぶつかる前に止まれるか」がこの 1 本に懸かっているので特に実測すること。
+併せて `control.yaml` の `rear_corner_margin_m` (既定 0.05) を、
+舵を切ったまま下がったときに車体の角が真後ろより何 cm 先へ出るかで決める。
 
 ---
 
@@ -214,13 +216,18 @@ ros2 run minicar_hw calibrate_fisheye.py capture --out ~/calib_images
 ```bash
 ros2 run minicar_hw calibrate_fisheye.py solve \
   --images ~/calib_images \
-  --out ~/minicarbattle2026/jetson/ros_ws/src/minicar_hw/config/imx219_120deg.yaml
+  --out ~/minicarbattle2026/jetson/ros_ws/src/minicar_hw/config/imx219_222deg.yaml
 ```
 
 RMS が **1.0 未満**なら合格。超える場合は撮り直す。
 
 求まった `fx` を `minicar_perception/config/perception.yaml` の
 `arrow_detector.focal_px` にも反映する (矢印標識までの距離推定に使う)。
+**較正は 1280 幅・配信は 640 幅**なので、`focal_px` には fx の半分を入れること。
+
+222 度の魚眼では周辺ほど像が圧縮されるので、幅から距離を出す近似が効くのは
+画面中心付近だけ。矢印標識は正面で見る前提でよいが、
+斜めに写った標識の距離は近めに出る。
 
 ---
 

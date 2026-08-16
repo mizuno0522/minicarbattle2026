@@ -7,11 +7,10 @@ bool tof_left_ok
 bool tof_right_ok
 bool sonar_ok
 bool rpm_ok
-# FW v3.0 で追加した測距センサ (前方45度x2 / 後方45度x2 / 後方超音波)
+# 追加の測距センサ (前方45度x2 / 後方超音波)
+# FW v3.1 で後方45度 ToF x2 を廃止した。STATUS の bit9/bit10 は欠番のまま。
 bool tof_fl_ok
 bool tof_fr_ok
-bool tof_rl_ok
-bool tof_rr_ok
 bool sonar_rear_ok
 
 uint16 steer_pwm_us

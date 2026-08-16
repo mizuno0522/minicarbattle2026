@@ -4,9 +4,12 @@
 Arduino Nano V3 (ATmega328P) との USB シリアルブリッジ。
 
 Jetson → Arduino : ステアリング / スロットル PWM, アーム, ハートビート
-Arduino → Jetson : VL53L1X x2, HC-SR04, RPM パルス, ステータス
+Arduino → Jetson : VL53L1X x4, HC-SR04 x2, RPM パルス, ステータス
 
-ファームウェア: arduino/minicar_fw_2026/minicar_fw_2026.ino (プロトコル v2.1)
+Arduino に載るのは測距 (ToF x4 / 超音波 x2) と RPM だけ。
+IMU (MPU-9250) とカメラ (IMX219 魚眼) は Jetson に直結しており本ノードは扱わない。
+
+ファームウェア: arduino/minicar_fw_2026/minicar_fw_2026.ino (プロトコル v3.1)
 フレーム形式   : STX | CH | HIGH | LOW | CHK | ETX (6 バイト固定)
 """
 
@@ -25,6 +28,11 @@ from minicar_msgs.msg import DriveCommand, VehicleStatus
 
 
 # --- プロトコル定数 (ファームウェアと一致させること) ---
+# 対応する FW: minicar_fw_2026.ino の FW_VERSION。
+# 古い FW (v3.0) は廃止した 0x19/0x1A も流してくるが、こちらは無視するので
+# 「後方45度 ToF が届かない」ではなく**バージョン不一致として警告**する。
+FW_VERSION_EXPECTED = 0x0310
+
 STX = 0x02
 ETX = 0x03
 
@@ -40,11 +48,10 @@ CH_SONAR = 0x13
 CH_RPM = 0x14
 CH_STATUS = 0x15
 CH_VERSION = 0x16
-# FW v3.0 で追加 (ToF x6 / 超音波 x2)
+# ToF x4 / 超音波 x2 (v3.1)
 CH_TOF_FL = 0x17          # 左前45度
 CH_TOF_FR = 0x18          # 右前45度
-CH_TOF_RL = 0x19          # 左後45度
-CH_TOF_RR = 0x1A          # 右後45度
+# 0x19 / 0x1A は後方45度 ToF に割り当てていたが v3.1 で廃止 (欠番)
 CH_SONAR_REAR = 0x1B      # 後方超音波
 
 ST_ARMED = 1 << 0
@@ -56,8 +63,7 @@ ST_RPM_OK = 1 << 5
 ST_REVERSING = 1 << 6
 ST_TOF_FL_OK = 1 << 7
 ST_TOF_FR_OK = 1 << 8
-ST_TOF_RL_OK = 1 << 9
-ST_TOF_RR_OK = 1 << 10
+# bit9 / bit10 は後方45度 ToF 用だったが v3.1 で欠番
 ST_SONAR_R_OK = 1 << 11
 
 INVALID = 0xFFFF
@@ -151,10 +157,8 @@ class ArduinoBridge(Node):
         # 前方 45 度 ToF (斜め)
         self.pub_tof_fl = self.create_publisher(Range, '/sensors/tof_fl', sensor_qos)
         self.pub_tof_fr = self.create_publisher(Range, '/sensors/tof_fr', sensor_qos)
-        # 後方 (45 度 ToF x2 + 超音波 x1)。前方マウントの LiDAR は後ろが
-        # 死角なので、後退時に見えるのはこの 3 本だけ。
-        self.pub_tof_rl = self.create_publisher(Range, '/sensors/tof_rl', sensor_qos)
-        self.pub_tof_rr = self.create_publisher(Range, '/sensors/tof_rr', sensor_qos)
+        # 後方は超音波 1 本だけ。前方マウントの LiDAR は後ろが死角なので、
+        # 後退時に見えるのはこのセンサだけになる (後方45度 ToF は廃止)。
         self.pub_sonar_rear = self.create_publisher(
             Range, '/sensors/sonar_rear', sensor_qos)
         self.pub_wheel = self.create_publisher(Float32, '/sensors/wheel_distance', 10)
@@ -268,12 +272,6 @@ class ArduinoBridge(Node):
         elif ch == CH_TOF_FR:
             self._publish_range(self.pub_tof_fr, 'tof_fr', value,
                                 min_r=0.04, max_r=3.60, fov=0.47)
-        elif ch == CH_TOF_RL:
-            self._publish_range(self.pub_tof_rl, 'tof_rl', value,
-                                min_r=0.04, max_r=3.60, fov=0.47)
-        elif ch == CH_TOF_RR:
-            self._publish_range(self.pub_tof_rr, 'tof_rr', value,
-                                min_r=0.04, max_r=3.60, fov=0.47)
         elif ch == CH_SONAR_REAR:
             self._publish_range(self.pub_sonar_rear, 'sonar_rear', value,
                                 min_r=0.02, max_r=4.00, fov=0.26,
@@ -284,7 +282,18 @@ class ArduinoBridge(Node):
             self.status_bits = value
         elif ch == CH_VERSION:
             self.fw_version = value
-            self.get_logger().info(f"Arduino FW version: 0x{value:04X}")
+            if value == FW_VERSION_EXPECTED:
+                self.get_logger().info(f"Arduino FW version: 0x{value:04X}")
+            else:
+                self.get_logger().error(
+                    f"Arduino FW のバージョンが違う: 0x{value:04X} "
+                    f"(期待 0x{FW_VERSION_EXPECTED:04X})。"
+                    f"minicar_fw_2026.ino を書き込み直すこと。")
+        else:
+            # 未知チャンネル = FW とこのノードのプロトコルがずれている
+            self.get_logger().warn(
+                f"未知のチャンネル 0x{ch:02X} を受信 (FW 不一致?)",
+                throttle_duration_sec=5.0)
 
     # =================================================================
     # センサ変換
@@ -385,8 +394,6 @@ class ArduinoBridge(Node):
         m.rpm_ok = bool(self.status_bits & ST_RPM_OK)
         m.tof_fl_ok = bool(self.status_bits & ST_TOF_FL_OK)
         m.tof_fr_ok = bool(self.status_bits & ST_TOF_FR_OK)
-        m.tof_rl_ok = bool(self.status_bits & ST_TOF_RL_OK)
-        m.tof_rr_ok = bool(self.status_bits & ST_TOF_RR_OK)
         m.sonar_rear_ok = bool(self.status_bits & ST_SONAR_R_OK)
         m.steer_pwm_us = int(self.cur_steer_us)
         m.throttle_pwm_us = int(self.cur_thr_us)

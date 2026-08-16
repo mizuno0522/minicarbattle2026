@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-IMX219-120 Degree 魚眼カメラのキャリブレーションツール (ROS 非依存)。
+IMX219-222 Degree 魚眼カメラのキャリブレーションツール (ROS 非依存)。
+
+222 度クラスの超広角では、画面の**中心付近だけ**でボードを撮ると周辺の
+歪み係数が全く拘束されない。四隅・上下端までボードを持っていった画像を
+必ず含めること (中心だけで解くと周辺で数十 px ずれる)。
 
 使い方:
   1) チェッカーボード(既定 9x6, 25mm)を色々な角度・位置で 20 枚以上撮影
+     — うち半分は画面周辺 (四隅・上下端) に写したもの
        python3 calibrate_fisheye.py capture --out ./calib_images
   2) キャリブレーション実行
        python3 calibrate_fisheye.py solve --images ./calib_images \\
-           --out ../config/imx219_120deg.yaml
+           --out ../config/imx219_222deg.yaml
   3) BEV(鳥瞰図)ホモグラフィの作成
        地面に既知寸法の矩形(例: 40cm x 40cm)を置いて 1 枚撮影し、
        4 隅をクリックして実寸を入力する
@@ -141,7 +146,7 @@ def cmd_solve(args):
     data = {
         'image_width': int(shape[0]),
         'image_height': int(shape[1]),
-        'camera_name': 'imx219_120deg',
+        'camera_name': 'imx219_222deg',
         'distortion_model': 'equidistant',
         'reprojection_error': float(rms),
         'camera_matrix': {'rows': 3, 'cols': 3,
@@ -252,7 +257,7 @@ def main():
     add_common(ps)
     ps.add_argument('--images', default='./calib_images')
     ps.add_argument('--square-size', type=float, default=0.025, help='[m]')
-    ps.add_argument('--out', default='imx219_120deg.yaml')
+    ps.add_argument('--out', default='imx219_222deg.yaml')
     ps.set_defaults(func=cmd_solve)
 
     pb = sub.add_parser('bev')

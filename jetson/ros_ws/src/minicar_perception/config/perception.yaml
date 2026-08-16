@@ -53,7 +53,13 @@ arrow_detector:
     vote_window: 5
     vote_ratio: 0.6
     sign_width_m: 0.93
-    focal_px: 530.0              # ★ キャリブレーション後の fx に合わせる
+    # ★ キャリブレーション後の fx を、**配信解像度** (camera_node の
+    #   output_width=640) に合わせて入れること。imx219_222deg.yaml の
+    #   fx は 1280 幅基準なので半分にする: 379 / 2 ≒ 190。
+    #   (旧 IMX219-120 では 1280 基準の 530 がそのまま入っていた)
+    #   魚眼なので幅→距離の換算が成り立つのは画面中心付近だけ。標識は正面で
+    #   見る前提。周辺に写った標識は幅が圧縮され、距離を近く見積もる。
+    focal_px: 190.0
     debug_view: false
     process_rate_hz: 8.0         # 矢印は毎周1回見えれば足りる (負荷削減)
 

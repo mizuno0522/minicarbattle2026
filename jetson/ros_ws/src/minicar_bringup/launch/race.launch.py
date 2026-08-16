@@ -9,7 +9,7 @@
 決勝ラウンド (3分レース + 駐車チャレンジ):
     ros2 launch minicar_bringup race.launch.py mode:=final start_lane:=2
 
-LiDAR を積まない / 故障した場合 (ToF x6 + 超音波 x2 + カメラだけで走る):
+LiDAR を積まない / 故障した場合 (ToF x4 + 超音波 x2 + カメラだけで走る):
     ros2 launch minicar_bringup race.launch.py use_lidar:=false
 
 反応制御だけの従来構成に戻す (フュージョンとプランナを止める。切り分け用):

@@ -21,8 +21,8 @@
 ┌──────────────▼───────────────────────────────────────────────┐
 │ ハードウェア層  minicar_hw                                      │
 │   arduino_bridge (100Hz) ─USB─ Arduino Nano V3 ─PWM─ ESC/サーボ│
-│   camera_node (30Hz)     ─CSI─ IMX219-120deg                   │
-│   urg_node (40Hz)        ─LAN─ 北陽 UST-20LX  ← 無制限部門      │
+│   camera_node (30Hz)     ─CSI─ IMX219-222deg (222度魚眼)        │
+│   urg_node (40Hz)        ─LAN─ 北陽 UST-20LX  ← 無制限部門/未着  │
 └──────────────┬───────────────────────────────────────────────┘
                │ /camera/image_raw, /sensors/*, /scan
 ┌──────────────▼───────────────────────────────────────────────┐
@@ -80,7 +80,6 @@ BTが `/active_controller` に名前を publish し、
 | `/camera/exposure_profile` | `String` | zone_estimator | `normal`/`tunnel`/`bright` |
 | `/sensors/tof_left` `/tof_right` | `sensor_msgs/Range` | arduino_bridge | VL53L1X 真横90度。無効値は `+inf` |
 | `/sensors/tof_fl` `/tof_fr` | `sensor_msgs/Range` | arduino_bridge | VL53L1X 前方45度 (ヘアピンの先読み) |
-| `/sensors/tof_rl` `/tof_rr` | `sensor_msgs/Range` | arduino_bridge | VL53L1X 後方45度 (脱出の後退判定) |
 | `/sensors/sonar_front` | `sensor_msgs/Range` | arduino_bridge | HC-SR04 前方 |
 | `/sensors/sonar_rear` | `sensor_msgs/Range` | arduino_bridge | HC-SR04 後方 |
 | `/scan` | `sensor_msgs/LaserScan` | urg_node | 北陽 UST-20LX。270度/0.25度/40Hz (無制限部門) |

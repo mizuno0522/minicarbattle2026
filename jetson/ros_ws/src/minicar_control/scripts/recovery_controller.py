@@ -86,8 +86,12 @@ class RecoveryController(ControllerBase):
         self.declare_parameter('max_steer_rad', 0.42)
         self.declare_parameter('vehicle_width_m', 0.22)
         self.declare_parameter('rear_clear_m', 0.12)        # 後方の最低余裕
-        # 後方は専用センサ (超音波 x1 + 45度 ToF x2) で見る。LiDAR は前方
-        # マウントで後ろ 90 度が死角になるため、/scan は当てにしない。
+        # 後方45度 ToF を廃止したぶんの補正。後退は常に舵を切ったまま行うので
+        # 車体後端の**角**が真後ろより先に壁へ当たる。斜めを見るセンサが無く
+        # なった今、超音波 1 本の値からこの分を引いて安全側に倒す。
+        self.declare_parameter('rear_corner_margin_m', 0.05)
+        # 後方を見るのは超音波 1 本だけ。LiDAR は前方マウントで後ろ 90 度が
+        # 死角になるため、/scan は当てにしない。
         self.declare_parameter('use_rear_sensors', True)
         self.declare_parameter('use_scan_rear', False)      # LiDAR で後方を見る
 
@@ -112,12 +116,11 @@ class RecoveryController(ControllerBase):
         r_min = wb / max(1e-3, math.tan(steer_max))
         self.s_min = r_min * math.asin(min(1.0, width / r_min))
         self.rear_clear = float(p('rear_clear_m').value)
+        self.rear_corner_margin = float(p('rear_corner_margin_m').value)
         self.use_scan_rear = bool(p('use_scan_rear').value)
         self.use_rear_sensors = bool(p('use_rear_sensors').value)
         self.rear_dist = float('inf')       # /scan から (使う場合)
         self.rear_sonar = float('inf')      # 真後ろの超音波
-        self.rear_tof_l = float('inf')      # 左後ろ 45 度
-        self.rear_tof_r = float('inf')      # 右後ろ 45 度
         self.back_yaw0 = 0.0
         self.back_dist = 0.0
         self._last_back_t = None
@@ -148,10 +151,6 @@ class RecoveryController(ControllerBase):
         if bool(p('use_rear_sensors').value):
             self.create_subscription(Range, '/sensors/sonar_rear',
                                      self.cb_rear_sonar, sensor_qos)
-            self.create_subscription(Range, '/sensors/tof_rl',
-                                     self.cb_rear_l, sensor_qos)
-            self.create_subscription(Range, '/sensors/tof_rr',
-                                     self.cb_rear_r, sensor_qos)
         self.create_subscription(Odometry, '/odom', self.cb_odom, 10)
         self.create_subscription(LaneInfo, '/lane_info', self.cb_lane, 10)
         self.create_subscription(ZoneState, '/zone_state', self.cb_zone, 10)
@@ -177,27 +176,18 @@ class RecoveryController(ControllerBase):
     def cb_rear_sonar(self, msg: Range):
         self.rear_sonar = msg.range
 
-    def cb_rear_l(self, msg: Range):
-        self.rear_tof_l = msg.range
-
-    def cb_rear_r(self, msg: Range):
-        self.rear_tof_r = msg.range
-
     def rear_clearance(self):
         """
-        後退できる距離。真後ろの超音波と、左右 45 度 ToF の後方成分の最小。
+        後退できる距離。後方超音波 (真後ろ 1 本) から求める。
 
-        45 度のビームが d で当たったとき、後退方向に取れる余裕は d*cos45
-        なので、そこまで詰めて評価する。舵を切ったまま後退すると尻が
-        振れるので、斜めを見ていないと角にぶつける。
+        後方45度 ToF を廃止したので、斜め後ろは誰も見ていない。後退は常に
+        舵を切ったまま行い、車体後端の角が真後ろより先に壁へ届くため、
+        超音波の値から `rear_corner_margin_m` を引いて安全側に評価する。
+        (45度 ToF があった頃は d*cos45 でこの角を直接見ていた)
         """
         cands = []
-        if self.use_rear_sensors:
-            if math.isfinite(self.rear_sonar):
-                cands.append(self.rear_sonar)
-            for d in (self.rear_tof_l, self.rear_tof_r):
-                if math.isfinite(d):
-                    cands.append(d * 0.7071)
+        if self.use_rear_sensors and math.isfinite(self.rear_sonar):
+            cands.append(max(0.0, self.rear_sonar - self.rear_corner_margin))
         if self.use_scan_rear and math.isfinite(self.rear_dist):
             cands.append(self.rear_dist)
         return min(cands) if cands else float('inf')

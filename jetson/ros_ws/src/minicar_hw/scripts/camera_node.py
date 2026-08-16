@@ -1,7 +1,15 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-IMX219-120 Degree (魚眼 CSI カメラ) 用ノード。
+IMX219-222 Degree (超広角魚眼 CSI カメラ) 用ノード。Jetson の CSI-0 に直結する。
+
+222 度の魚眼は**ピンホールへ完全には展開できない** (画角 180 度以上は
+平面へ投影すると無限遠へ飛ぶ)。そのため:
+  - 既定は undistort=false で生の魚眼画像をそのまま配信する。
+    lane_detector は BEV ホモグラフィで必要な範囲だけ補正する。
+  - undistort=true にする場合は undistort_output_fov_deg (既定 120 度) の
+    範囲だけをピンホールへ展開する。ここを 180 度に近づけると周辺が
+    極端に引き伸ばされて使い物にならない。
 
 トンネル(①)とライトかく乱ゾーン(③)への対策として、
 オートエクスポージャ(AE)のハンチングを避けられるよう
@@ -25,6 +33,7 @@ Subscribe:
   /camera/exposure_profile   std_msgs/String    "normal"|"tunnel"|"bright"
 """
 
+import math
 import os
 import threading
 
@@ -106,7 +115,10 @@ class CameraNode(Node):
         # 魚眼歪み補正 (計算コストが高いので既定は無効。
         #  lane_detector は BEV ホモグラフィで直接補正するほうが速い)
         self.declare_parameter('undistort', False)
-        self.declare_parameter('calibration_file', 'imx219_120deg.yaml')
+        self.declare_parameter('calibration_file', 'imx219_222deg.yaml')
+        # ピンホールへ展開するときの出力画角。180 度以上は原理的に展開でき
+        # ないので、魚眼の中心側だけを切り出す。
+        self.declare_parameter('undistort_output_fov_deg', 120.0)
 
         p = self.get_parameter
         self.source = p('source').value
@@ -121,12 +133,15 @@ class CameraNode(Node):
         self.rate = float(p('publish_rate_hz').value)
         self.profile = p('initial_profile').value
         self.do_undistort = bool(p('undistort').value)
+        self.undist_fov = math.radians(
+            min(170.0, max(20.0, float(p('undistort_output_fov_deg').value))))
 
         # ---------------- キャリブレーション ----------------
         self.K = None
         self.D = None
         self.map1 = None
         self.map2 = None
+        self.newK = None       # 歪み補正後 (ピンホール) の内部パラメータ
         self._load_calibration(p('calibration_file').value)
 
         # ---------------- キャプチャ ----------------
@@ -188,10 +203,20 @@ class CameraNode(Node):
         K = self.K.copy()
         K[0, :] *= sx
         K[1, :] *= sy
-        newK = K.copy()
+        # 出力はピンホール。222 度の魚眼をそのまま (newK = K で) 展開すると
+        # 画角 180 度以上が無限遠へ飛ぶので、中心側 undistort_output_fov_deg
+        # だけを写す焦点距離を作る。f_out = (w/2) / tan(fov/2)。
+        f_out = (w / 2.0) / math.tan(self.undist_fov / 2.0)
+        newK = np.array([[f_out, 0.0, w / 2.0],
+                         [0.0, f_out, h / 2.0],
+                         [0.0, 0.0, 1.0]], dtype=np.float64)
         self.map1, self.map2 = cv2.fisheye.initUndistortRectifyMap(
             K, self.D[:4], np.eye(3), newK, (w, h), cv2.CV_16SC2
         )
+        self.newK = newK
+        self.get_logger().info(
+            f"歪み補正マップを生成 (出力画角 "
+            f"{math.degrees(self.undist_fov):.0f}deg, f={f_out:.1f}px)")
 
     # =================================================================
     def _open_capture(self):
@@ -283,6 +308,18 @@ class CameraNode(Node):
         info.header.frame_id = self.frame_id
         info.width = w
         info.height = h
+        # 補正済みを配信しているときは、その画像に対応する内部パラメータを
+        # 出さないと購読側 (BEV 変換など) が二重に歪みを取ってしまう。
+        if self.do_undistort and self.newK is not None:
+            info.distortion_model = 'plumb_bob'
+            info.k = self.newK.flatten().tolist()
+            info.d = [0.0, 0.0, 0.0, 0.0, 0.0]
+            info.r = np.eye(3).flatten().tolist()
+            P = np.zeros((3, 4))
+            P[:3, :3] = self.newK
+            info.p = P.flatten().tolist()
+            return info
+
         info.distortion_model = 'equidistant'   # 魚眼
         sx = w / float(self.calib_w)
         sy = h / float(self.calib_h)

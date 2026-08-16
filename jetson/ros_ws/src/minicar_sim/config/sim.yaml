@@ -11,9 +11,8 @@ vehicle_sim:
     accel_time_constant: 0.35
     debug_motion: false       # 縦方向の内訳ログ。発進しない件の調査用
     sensor_noise_m: 0.004
-    # 後方センサ (超音波 + ToF)。前方マウントの LiDAR の死角を埋める
+    # 後方センサは超音波 1 本だけ。前方マウントの LiDAR の死角を埋める
     rear_sonar_max_m: 2.0      # 真後ろ 1 本
-    rear_tof_max_m: 2.0        # 斜め45度なので経路が長い (前方と同じ扱い)
     publish_ground_truth: true
     # 配信レート (物理の刻み rate_hz とは別)。rclpy のコールバックは
     # 1 回約 1ms かかるので、購読者の多いトピックほどレートが効く。
@@ -78,9 +77,13 @@ vehicle_sim:
     # scripts/make_bev_sim.py が BEV ホモグラフィをこの値から導く。
     cam_width: 320
     cam_height: 240
-    # 実機は IMX219 + 魚眼。合成側はピンホールだが、車体直前の左右まで
-    # 見えないと lane_detector の手前側スキャンが画角で切れてしまうので
-    # 広角にしてある (X=0.35m で ±0.61m 見える)。
+    # 実機は IMX219-222 (222度魚眼)。合成側はピンホール描画なので 180 度
+    # 以上は原理的に出せない。ここは「魚眼の中心側だけを切り出して見ている」
+    # という扱いで、車体直前の左右が入る画角にしてある (X=0.35m で ±0.61m)。
+    # ★実機は横がはるかに広く見えるので、標識の可視時間 = 矢印の多数決窓
+    #   (perception.yaml arrow_vote_window) は実機で必ず取り直すこと。
+    # ★170 度未満にすること。sim.launch.py と make_bev_sim.py も同じ値から
+    #   焦点距離を導いており、180 度以上では tan が反転して全部壊れる。
     cam_fov_deg: 120.0
     cam_mount_height_m: 0.12
     cam_pitch_deg: 12.0

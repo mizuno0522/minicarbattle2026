@@ -21,14 +21,15 @@ arduino_bridge:
     # ★ タイヤ径も M シャーシ用 (60mm 前後) に合わせること。TT-02 は 63mm。
     tire_diameter_m: 0.060
     gear_ratio_total: 8.27
+    # ★ HOBBYWING のブラシレス用 RPM センサ。1 回転あたりのパルス数は
+    #    モータの極対数で決まるので、必ず実測で合わせること。
     pulses_per_motor_rev: 2.0
 
     # ★ センサ取付位置 (base_link 基準)
     tof_side_offset_m: 0.09
     sonar_forward_offset_m: 0.15
-    # 後方センサ (FW v3.0)。後退の停止判断に使うので実測すること。
+    # 後方センサは超音波 1 本だけ。後退の停止判断に使うので実測すること。
     sonar_rear_offset_m: -0.15      # 車体後端からの前後位置 (負=後ろ)
-    tof_rear_offset_m: -0.13
 
     cmd_timeout_s: 0.25
     publish_rate_hz: 100.0
@@ -47,4 +48,7 @@ camera_node:
     publish_rate_hz: 30.0
     initial_profile: normal
     undistort: false            # BEV 変換で歪みごと補正するため既定 false
-    calibration_file: imx219_120deg.yaml
+    calibration_file: imx219_222deg.yaml
+    # 222 度の魚眼はピンホールへ展開できないので、undistort:=true のときは
+    # 中心側のこの画角だけを切り出す (180 度に近づけるほど周辺が破綻する)。
+    undistort_output_fov_deg: 120.0

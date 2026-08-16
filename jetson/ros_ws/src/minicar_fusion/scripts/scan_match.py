@@ -140,6 +140,10 @@ def scan_to_points(angles, ranges, range_max, min_range=0.05, stride=4,
     """
     LaserScan → 車体座標 (base_link) の点群 (無効値と最大距離を落とす)。
 
+    min_range には LaserScan.range_min を渡すこと (UST-20LX は 0.06m)。
+    下限未満の値は反射が返らなかった印なので、残すと機体の直近に
+    幻の点が並び、地図照合が引っ張られる。
+
     LiDAR は実機では車体前方にマウントするので、センサ座標のままだと
     地図との照合が取付オフセットぶんずれる。origin_* / mount_yaw で
     base_link へ剛体変換してから返す (既定 0 = 車体中心マウント)。

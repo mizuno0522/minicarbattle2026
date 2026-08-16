@@ -1,0 +1,45 @@
+# IMX219-222 Degree 魚眼カメラ 内部パラメータ
+#
+# ★★ これは概算のプレースホルダです ★★
+# 実機では必ず下記で作り直してください:
+#   ros2 run minicar_hw calibrate_fisheye.py capture --out ~/calib_images
+#   ros2 run minicar_hw calibrate_fisheye.py solve --images ~/calib_images \
+#       --out ~/ros_ws/src/minicar_hw/config/imx219_222deg.yaml
+#
+# 歪みモデルは equidistant (OpenCV cv2.fisheye)。r = f * theta。
+#
+# 初期値の根拠: 公称 222 度を**対角**画角とし、イメージサークルが 1280x720 の
+# 対角に内接すると仮定した。
+#   半対角 = sqrt(1280^2 + 720^2) / 2 = 734.3 px
+#   theta_max = 111 deg = 1.9373 rad
+#   f = 734.3 / 1.9373 = 379 px
+# この f だと水平は約 193 度、垂直は約 109 度になる (水平は 180 度を超える =
+# カメラの真横より後ろまで写る)。
+#
+# ★ 実機で最初に確認すること:
+#   1. イメージサークルがセンサに収まっているか (四隅が黒い円弧になるか)。
+#      収まっていれば公称 222 度がほぼ全部写る。はみ出していれば実際の画角は
+#      222 度より狭い ＝ f はここの値より大きくなる。
+#   2. 円の中心は光学中心。cx/cy が 640/360 から数十 px ずれるのは普通。
+#   3. 180 度を超える魚眼は**ピンホールへ完全には展開できない**。
+#      camera_node の undistort は出力画角を undistort_output_fov_deg で
+#      切り出す実装にしてある (既定 120 度)。
+
+image_width: 1280
+image_height: 720
+camera_name: imx219_222deg
+distortion_model: equidistant
+reprojection_error: -1.0
+
+camera_matrix:
+  rows: 3
+  cols: 3
+  data: [379.0,   0.0, 640.0,
+           0.0, 379.0, 360.0,
+           0.0,   0.0,   1.0]
+
+# 純粋な等距離射影を仮定した初期値 (歪み係数ゼロ)。実測で置き換えること。
+distortion_coefficients:
+  rows: 4
+  cols: 1
+  data: [0.0, 0.0, 0.0, 0.0]

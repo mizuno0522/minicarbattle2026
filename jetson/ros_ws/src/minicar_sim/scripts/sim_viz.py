@@ -124,10 +124,8 @@ class SimViz(Node):
         self.tof_fl = None
         self.tof_fr = None
         self.sonar = None
-        # 後方 (超音波 x1 + 45度 ToF x2)
+        # 後方 (超音波 x1)
         self.sonar_rear = None
-        self.tof_rl = None
-        self.tof_rr = None
         self.state = ''
         self.lap = 0
         self.steer_norm = 0.0
@@ -148,8 +146,6 @@ class SimViz(Node):
         self.create_subscription(Range, '/sensors/tof_fr', self.cb_tfr, sensor_qos)
         self.create_subscription(Range, '/sensors/sonar_front', self.cb_sn, sensor_qos)
         self.create_subscription(Range, '/sensors/sonar_rear', self.cb_snr, sensor_qos)
-        self.create_subscription(Range, '/sensors/tof_rl', self.cb_trl, sensor_qos)
-        self.create_subscription(Range, '/sensors/tof_rr', self.cb_trr, sensor_qos)
         self.create_subscription(String, '/behavior/state', self.cb_state, 10)
         self.create_subscription(Int32, '/lap_count', self.cb_lap, 10)
         self.create_subscription(Odometry, '/odom', self.cb_odom, 10)
@@ -187,12 +183,6 @@ class SimViz(Node):
 
     def cb_snr(self, msg):
         self.sonar_rear = msg.range
-
-    def cb_trl(self, msg):
-        self.tof_rl = msg.range
-
-    def cb_trr(self, msg):
-        self.tof_rr = msg.range
 
     def cb_state(self, msg):
         self.state = msg.data
@@ -609,8 +599,6 @@ class SimViz(Node):
             (self.tof_fr, -math.pi / 4, rgba(0.35, 0.65, 0.95), 4, 2.0),# 前右45度
             # 後方 (前方マウントの LiDAR の死角を埋める。脱出の後退で使う)
             (self.sonar_rear, math.pi, rgba(0.95, 0.45, 0.45), 5, 2.0),  # 真後ろ
-            (self.tof_rl, 3 * math.pi / 4, rgba(0.75, 0.45, 0.90), 6, 2.0),  # 左後ろ45度
-            (self.tof_rr, -3 * math.pi / 4, rgba(0.75, 0.45, 0.90), 7, 2.0), # 右後ろ45度
         ]
         for dist, ang, col, i, dmax in rays:
             m = self._base('rays', i, Marker.LINE_LIST)
