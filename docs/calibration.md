@@ -202,24 +202,54 @@ ros2 topic pub -1 /imu/recalibrate std_msgs/Bool "data: true"
 
 ---
 
-## 4. カメラ内部パラメータ (魚眼)
+## 4. カメラ内部パラメータ (魚眼) ★ChArUco を使うこと★
 
-チェッカーボード (9×6, 25mm) を印刷して用意する。
+**素のチェッカーボードは使わないこと。** 盤面が全部写っていないと 1 点も
+取れないので、いちばん較正したい画面周辺でことごとく検出に失敗する。
+ChArUco は各マスに ID が入っていて、半分しか写っていなくても写っている
+コーナーだけを使える。
 
 ```bash
-ros2 run minicar_hw calibrate_fisheye.py capture --out ~/calib_images
+# 0) 印刷用ボードを生成 → 余白なし・倍率100% で印刷
+ros2 run minicar_hw calibrate_fisheye.py board --out ~/charuco.png
 ```
 
-画面の四隅・中央・傾けた姿勢など、**20枚以上**撮る (SPACE で保存)。
-魚眼は周辺の歪みが大きいので、**画面の端にボードが来る構図を必ず含めること**。
+**印刷したらマス目を定規で実測すること。** プリンタの倍率で必ずずれる。
+実測値を以降の `--square-size` に入れる (ここがずれると距離が全部ずれる)。
 
 ```bash
-ros2 run minicar_hw calibrate_fisheye.py solve \
-  --images ~/calib_images \
+# 1) 撮影 (SPACE で保存 / q で終了)
+ros2 run minicar_hw calibrate_fisheye.py capture --charuco \
+  --square-size 0.025 --out ~/calib_images
+```
+
+**20枚以上**撮る。画面に出るオレンジの枠 (内側60%) の**外**に盤面を出した
+構図を**半分以上**入れること。終了時に「周辺に写した画像が足りない」と
+警告が出たら撮り足す。魚眼の歪み係数は周辺のデータでしか決まらない。
+
+```bash
+# 2) 解く
+ros2 run minicar_hw calibrate_fisheye.py solve --charuco \
+  --images ~/calib_images --square-size 0.025 \
   --out ~/minicarbattle2026/jetson/ros_ws/src/minicar_hw/config/imx219_222deg.yaml
 ```
 
-RMS が **1.0 未満**なら合格。超える場合は撮り直す。
+合格の目安:
+
+| 出力 | 合格ライン |
+|---|---|
+| `RMS` | **1.0 未満** |
+| `データが乗っている最大半径 … 画角 N 度相当` | **N が 150 度以上** |
+
+被覆画角は精度に直結する。合成データでの実測では、92 度しか被覆できて
+いないと fx が真値から 2% ずれ、166 度まで被覆すると **0.08%** に縮んだ。
+RMS だけ見て被覆を見ないと「よく合っているが間違っている」解を掴む。
+
+> **222 度は全部は較正できない。** OpenCV の `cv2.fisheye` は
+> `projectPoints` が x/z を使うので光軸から 90 度を超える点を表現できず、
+> 原理的に 180 度までのモデル。外周リングは外挿になる。BEV も矢印も
+> 中心寄りしか使わないので通常は問題ない。全画角を厳密に扱いたい場合は
+> `cv2.omnidir` (opencv_contrib。この Jetson で利用可) が要る。
 
 求まった `fx` を `minicar_perception/config/perception.yaml` の
 `arrow_detector.focal_px` にも反映する (矢印標識までの距離推定に使う)。
@@ -228,6 +258,43 @@ RMS が **1.0 未満**なら合格。超える場合は撮り直す。
 222 度の魚眼では周辺ほど像が圧縮されるので、幅から距離を出す近似が効くのは
 画面中心付近だけ。矢印標識は正面で見る前提でよいが、
 斜めに写った標識の距離は近めに出る。
+
+### 4b. 自車の写り込みマスク ★取付確定後★
+
+画面下部には自車のシャーシ・基板・配線が写り込む。動かないものを毎フレーム
+処理する無駄であるうえ、床色モデルや他車検出の誤検出源になるので塗り潰す。
+
+```bash
+ros2 run minicar_hw calibrate_fisheye.py mask \
+  --crop-top 0.10 \
+  --out ~/minicarbattle2026/jetson/ros_ws/src/minicar_hw/config/camera_mask.yaml
+```
+
+左クリックで頂点、`n` で多角形を確定して次へ、`u` で1つ戻す、`s` で保存。
+確定した多角形はその場で黒く塗られて表示されるので、仕上がりを見ながら詰める。
+
+- `--crop-top` は `hw_params.yaml` の `crop_top_frac` と**同じ値**にすること。
+  座標の基準がクロップ後の画像なので、食い違うとマスクが上下にずれる
+  (食い違ったまま起動すると camera_node が ERROR を出す)。
+- **塗りすぎに注意**: BEV が使う手前の路面まで消さないこと。目安として
+  `bev_near_x_m` = 0.15m の路面は画面の上から約 72% の行に写る。
+
+### 4c. 上部クロップの量
+
+`hw_params.yaml` の `crop_top_frac` (既定 0.10) が、コース外の見物人や
+会場の構造物を配信前に切り落とす量。**0.19 以上にしないこと。**
+掲示板の下端は床から 65cm、カメラは 12cm なので、距離 d[m] の標識の仰角は
+atan(0.53/d)。d=1.0m で 28 度 = 元画像の上から約 19% の位置に写るため、
+そこまで切ると 1m 手前の標識が見えなくなる。
+
+変えた場合に連動して直すもの:
+
+| 対象 | 内容 |
+|---|---|
+| `perception.yaml` の `roi_top`/`roi_bottom` | `(roi_old - crop_top) / (1 - crop_top - crop_bottom)`。クロップ前の基準値は 0.10 / 0.42 |
+| `sim.yaml` の `cam_crop_top_frac` | 実機と同じ値にする。ずらすと sim の検証が実機と一致しない |
+| `bev_sim.yaml` | `make_bev_sim.py` を再実行して作り直す |
+| `camera_mask.yaml` | `mask` を作り直す |
 
 ---
 
