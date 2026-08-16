@@ -39,14 +39,23 @@ NEAR_X = 0.35           # BEV 下端が表す前方距離 [m]
 
 
 def load_cam():
+    """
+    sim.yaml から**配信される画像**の幾何を組み立てる。
+
+    vehicle_sim は cam_height で描いてから上端を cam_crop_top_frac ぶん
+    捨てて配信する (実機 camera_node の crop_top_frac と揃えるため)。
+    BEV は配信画像の上で解くので、高さと cy をクロップぶん詰める。
+    f と cx はクロップの影響を受けない。
+    """
     with open(SIM_YAML, 'r') as f:
         d = yaml.safe_load(f)['vehicle_sim']['ros__parameters']
     w = int(d['cam_width'])
     h = int(d['cam_height'])
     fov = math.radians(float(d['cam_fov_deg']))
-    return dict(w=w, h=h,
+    crop = int(round(h * float(d.get('cam_crop_top_frac', 0.0))))
+    return dict(w=w, h=h - crop, crop_top=crop,
                 f=(w / 2.0) / math.tan(fov / 2.0),
-                cx=w / 2.0, cy=h / 2.0, fov=fov,
+                cx=w / 2.0, cy=h / 2.0 - crop, fov=fov,
                 pitch=math.radians(float(d['cam_pitch_deg'])),
                 height=float(d['cam_mount_height_m']))
 

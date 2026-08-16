@@ -38,7 +38,11 @@ camera_node:
   ros__parameters:
     source: csi
     sensor_id: 0
-    sensor_mode: 4              # IMX219 mode4 = 1280x720@60fps
+    # IMX219 mode4 = 1280x720@60fps。2x2 ビニング＋切り出しなので、
+    # 222 度のイメージサークルは**左右は丸ごと残り、上下だけが切れる**
+    # (実測: mode0=3280x2464 では四隅が黒く円が上下端に接する)。
+    # コースの壁を左右いっぱいに見たいこの用途では mode4 が正しい。
+    sensor_mode: 4
     capture_width: 1280
     capture_height: 720
     capture_fps: 60
@@ -52,3 +56,20 @@ camera_node:
     # 222 度の魚眼はピンホールへ展開できないので、undistort:=true のときは
     # 中心側のこの画角だけを切り出す (180 度に近づけるほど周辺が破綻する)。
     undistort_output_fov_deg: 120.0
+
+    # --- 上部クロップ / 下部マスク ---
+    # 上端に写るのはコース外の見物人と会場の構造物だけなので、配信前に
+    # 捨てて下流に渡さない。0.10 は arrow_detector が元々 roi_top で
+    # 捨てていた量と同じ = 矢印標識を失わずに落とせる量。
+    # ★ これ以上増やすと近距離の標識が切れる。掲示板の下端は床から 65cm、
+    #   カメラは 12cm なので、距離 d[m] の標識の仰角は atan(0.53/d)。
+    #   d=1.0m → 28度 → 元画像の上から約 19%。crop_top_frac を 0.19 まで
+    #   上げると 1m 手前の標識が見えなくなる。
+    # ★ 変えたら perception.yaml の roi_top / roi_bottom を引き直すこと。
+    crop_top_frac: 0.10
+    # 下端は「切る」のではなく「塗る」(手前の路面は BEV に要るため)。
+    crop_bottom_frac: 0.0
+    # 自車のシャーシ・基板の写り込みを塗り潰す多角形。取付確定後に
+    #   ros2 run minicar_hw calibrate_fisheye.py mask --device /dev/video0
+    # で作る。ファイルが無ければマスク無しで動く。
+    mask_file: camera_mask.yaml

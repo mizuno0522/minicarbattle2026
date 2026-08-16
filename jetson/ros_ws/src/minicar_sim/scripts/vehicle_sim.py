@@ -184,6 +184,8 @@ class VehicleSim(Node):
         self.declare_parameter('cam_fov_deg', 120.0)   # 既定は sim.yaml と同値
         self.declare_parameter('cam_mount_height_m', 0.12)
         self.declare_parameter('cam_pitch_deg', 12.0)      # 下向き
+        # 実機 camera_node の crop_top_frac と一致させること
+        self.declare_parameter('cam_crop_top_frac', 0.10)
         self.declare_parameter('cam_rate_hz', 20.0)
         # 真値 LaneInfo の配信。本物の lane_detector に明け渡すときは false。
         self.declare_parameter('publish_lane', True)
@@ -321,6 +323,11 @@ class VehicleSim(Node):
         self.cam_f = (self.cam_w / 2.0) / math.tan(fov / 2.0)
         self.cam_cx = self.cam_w / 2.0
         self.cam_cy = self.cam_h / 2.0
+        # 実機 camera_node の crop_top_frac と同じ量を配信直前に捨てる。
+        # 描画は cam_h のまま行い、切るのは publish_camera の最後だけ
+        # (地平線や標識の描画式はクロップ前の cam_cy を前提にしている)。
+        self._cam_crop_top_px = int(round(
+            self.cam_h * min(0.6, max(0.0, float(p('cam_crop_top_frac').value)))))
         self.gyro_bias = math.radians(float(p('gyro_bias_dps').value))
         self.gyro_noise = math.radians(float(p('gyro_noise_dps').value))
         self.mag_field = float(p('mag_field_ut').value)
@@ -1467,6 +1474,12 @@ class VehicleSim(Node):
             n = self._noise_bank[self._noise_i]
             self._noise_i = (self._noise_i + 1) % len(self._noise_bank)
             img = cv2.add(img, n, dtype=cv2.CV_8U)
+
+        # 実機の camera_node は見物人よけに上端を捨ててから配信する。
+        # perception.yaml の roi_top/roi_bottom はクロップ後の高さ基準なので、
+        # sim でも同じ割合を捨てないと矢印の ROI が sim と実機でずれる。
+        if self._cam_crop_top_px:
+            img = img[self._cam_crop_top_px:]
 
         # 輝度は合成画像の実測値を流す (zone_estimator のトンネル判定と整合させる)
         self._cam_brightness = float(img.mean())

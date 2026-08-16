@@ -34,6 +34,7 @@ class BevTransform:
 
         self.cx = self.bev_w / 2.0
         self.y_near = self.bev_h - self.near_offset_px
+        self._warned_aspect = False
 
     # -----------------------------------------------------------------
     @classmethod
@@ -80,6 +81,19 @@ class BevTransform:
     # -----------------------------------------------------------------
     def warp(self, img):
         if img.shape[1] != self.src_w or img.shape[0] != self.src_h:
+            # 単なる解像度違いなら拡縮で吸収できるが、**縦横比が違う**なら
+            # 画像の切り出し方が較正時と食い違っている (camera_node の
+            # crop_top_frac を変えて BEV を作り直していない等)。黙って
+            # 引き伸ばすと距離が静かにずれるので必ず知らせる。
+            if not self._warned_aspect:
+                a_img = img.shape[1] / float(img.shape[0])
+                a_src = self.src_w / float(self.src_h)
+                if abs(a_img - a_src) / a_src > 0.02:
+                    print(f"[BevTransform] 警告: 入力 {img.shape[1]}x"
+                          f"{img.shape[0]} と較正時 {self.src_w}x{self.src_h} "
+                          f"で縦横比が違う。BEV の距離が狂う。"
+                          f"クロップ設定を確認し BEV を作り直すこと")
+                self._warned_aspect = True
             img = cv2.resize(img, (self.src_w, self.src_h))
         return cv2.warpPerspective(img, self.H, (self.bev_w, self.bev_h),
                                    flags=cv2.INTER_LINEAR,

@@ -30,14 +30,25 @@ lane_detector:
 
 arrow_detector:
   ros__parameters:
-    roi_top: 0.10
+    # ★ roi_top / roi_bottom は camera_node が**クロップした後**の画像
+    #    高さに対する割合。crop_top_frac を変えたら引き直すこと:
+    #      roi_new = (roi_old - crop_top) / (1 - crop_top - crop_bottom)
+    #    クロップ前の基準値は 0.10 / 0.42。crop_top_frac=0.10 なので
+    #    → 0.00 / 0.356。
+    #    sim の vehicle_sim も同じ cam_crop_top_frac でクロップするので
+    #    sim と実機で同じ値が使える。**片方だけ変えないこと。**
+    #
     # 掲示板の下端は床から 65cm (レギュレーション p.30) で、カメラ (高さ
     # 12cm) より高い = 必ず地平線より上に写る。逆に床の物は必ず地平線より
     # 下。⑦でこぼこ道の青いマット (p.31) が「左=シアン」と紛らわしいので、
-    # 地平線より下は初めから見ない (この構成では 0.42 が地平線)。
+    # 地平線より下は初めから見ない (クロップ前の 0.42 が地平線)。
     # 0.47 だと、遠くのマットが地平線のすぐ下に細い帯として写り、
     # 「左=シアン」として拾ってしまうのを実測で確認した。
-    roi_bottom: 0.42
+    #
+    # 上端が 0.00 なのは、見物人よけの上部クロップが roi_top と同じ量を
+    # 既に捨てているため (二重に捨てない)。
+    roi_top: 0.0
+    roi_bottom: 0.356
     min_aspect: 2.2
     max_aspect: 9.0
     min_width_px: 26
