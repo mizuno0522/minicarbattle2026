@@ -38,6 +38,20 @@ BASELINE = os.path.join(WS, 'scratchpad', 'bench_baseline.json')
 RESULTS = os.path.join(WS, 'scratchpad', 'bench_results.json')
 
 
+def _ancestor_pids():
+    """自分から init までの PID を辿る (kill_stack の巻き添え防止)。"""
+    pids, pid = [], os.getpid()
+    while pid > 1 and len(pids) < 32:
+        pids.append(pid)
+        try:
+            with open(f'/proc/{pid}/stat') as f:
+                # comm に空白や ')' が入りうるので最後の ')' で切る
+                pid = int(f.read().rsplit(')', 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            break
+    return pids
+
+
 def kill_stack():
     """
     前回の残骸を必ず殺してから測る。
@@ -50,13 +64,16 @@ def kill_stack():
     sim は実時間追従なので、CPU が足りないと制御周期が延びてラップが伸びる。
     """
     # 自分自身 (src/minicar_sim/scripts/benchmark.py) も 3 番目のパターンに
-    # 一致してしまうので、自 PID とその親は必ず除外する。
+    # 一致してしまうので、**祖先プロセスを全部**除外する。
+    # 自 PID と親だけでは足りない: シェルスクリプトや `bash -c` 越しに
+    # 起動すると、そのラッパーのコマンド行にも benchmark.py のパスが載る
+    # ので、祖父が殺されてベンチが冒頭で黙って死ぬ (実際に踏んだ)。
+    skip = ' '.join(f"-e '^{p}$'" for p in _ancestor_pids())
     subprocess.run(
         "pids=$(pgrep -f 'lib/[m]inicar'; "
         "pgrep -f 'bin/ros2 launch [m]inicar'; "
         "pgrep -f '[s]rc/minicar_[a-z]*/scripts/.*\\.py'); "
-        f"pids=$(echo \"$pids\" | grep -v -e '^{os.getpid()}$' "
-        f"-e '^{os.getppid()}$'); "
+        f"pids=$(echo \"$pids\" | grep -v {skip}); "
         "[ -n \"$pids\" ] && kill -9 $pids; exit 0",
         shell=True, capture_output=True)
     time.sleep(2.0)
