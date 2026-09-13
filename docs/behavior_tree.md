@@ -54,6 +54,28 @@ RaceRoot (Selector, reactive)
 
 `[ ]` 内は `/behavior/state` に流れるラベル。
 
+### 経路計画の枝 (PlannedDrive) と追従器の選択
+
+`use_planner: true` のとき、ギミック枝の下・反応制御 (lane/wall follow) の
+上に **PlannedDrive** が入る。フュージョン格子に測距が寄与していて
+(`plan_min_sources`) 経路が有効なら、この枝で走る。各区間の枝も同じ
+`_plan_leaf` を通るので、追従器の選択は常にこの 1 か所で決まる。
+
+```
+PlannedDrive ─── Sequence
+  ├─ IsFusionHealthy
+  ├─ IsPlanValid
+  └─ Follower (Selector)              use_mppi: true のとき
+        ├─ Sequence
+        │    ├─ IsMppiHealthy          /mppi/healthy が True かつ途絶なし
+        │    └─ ActivateController(mppi)            [PLANNED]
+        └─ ActivateController(path_follow)          [PLANNED_PP]  ← 縮退
+```
+
+`use_mppi: false` なら Follower は `path_follow` (Pure Pursuit) だけになる。
+`overtake_via_mppi: true` のとき OvertakeOrFollow 枝は外れ、追い越しは
+MPPI + `overtake_gate` (`/overtake/offset`) が受け持つ。
+
 ---
 
 ## 設計上の決定
@@ -197,6 +219,11 @@ class IsBlockedByVehicle(Condition):
 |---|---|---|
 | `tick_rate_hz` | 20.0 | BTのティック周期 |
 | `lane_min_confidence` | 0.25 | `IsLaneValid` が要求する最低信頼度 |
+| `use_planner` | true | 経路計画の枝 (PlannedDrive) を入れる |
+| `use_mppi` | **true** | 追従器を MPPI にする。false で Pure Pursuit (`path_follow`) のみ (A/B 用) |
+| `overtake_via_mppi` | true | 追い越しを MPPI + 幅ゲートに委ねる (false で `overtake_controller`) |
+| `plan_min_sources` | 1 | 格子に寄与した測距センサ数の下限 |
+| `plan_on_ticks` / `plan_off_ticks` | 3 / 6 | 経路追従への切替・復帰のヒステリシス |
 | `stuck_time_s` | **0.8** | 動かないと判断するまでの時間。救済ラインは3秒 |
 | `stuck_speed_threshold` | 0.08 | これ未満の車輪速は「動いていない」[m/s] |
 | `stuck_cmd_threshold` | 0.20 | この速度以上を指令しているのに動かないと判定対象 |

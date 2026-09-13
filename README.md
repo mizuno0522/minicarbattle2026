@@ -1,7 +1,9 @@
 # 自動運転ミニカーバトル2026 (トヨタ技術会) — 無制限部門
 
 Jetson Orin Nano + Arduino Nano V3 + 魚眼RGBカメラ による自律走行ミニカー。
-高度な意思決定は **Behavior Tree (py_trees)** で構成しています。
+高度な意思決定は **Behavior Tree (py_trees)** で構成し、経路追従は
+**弧長刻み MPPI** 1 本に統一しています (不健全時は Pure Pursuit に縮退)。
+設計の根拠は [docs/minicar2026_design_record.html](docs/minicar2026_design_record.html)。
 
 - 予選ラウンド: 2026/11/7(土), 8(日) @トヨタ博物館 — 3周タイムアタック
 - 決勝ラウンド: 2026/12/12(土), 13(日) @ミッドランドスクエア — 3分レース + 駐車チャレンジ
@@ -13,7 +15,7 @@ Jetson Orin Nano + Arduino Nano V3 + 魚眼RGBカメラ による自律走行ミ
 ```
 minicarbattle2026/
 ├── arduino/
-│   └── minicar_fw_2026/           Arduino Nano V3 ファームウェア (v2.1)
+│   └── minicar_fw_2026/           Arduino Nano V3 ファームウェア (v3.1)
 ├── jetson/
 │   ├── scripts/                   起動・停止・ビルド・点検スクリプト
 │   └── ros_ws/src/
@@ -108,6 +110,9 @@ ros2 launch minicar_bringup race.launch.py mode:=final start_lane:=2
 | `use_fusion` | `true` | `false` で融合・経路計画を止め、反応制御だけの構成に戻す (切り分け用) |
 | `route_name` | `shortcut` | `outer` で外周経路 (③ライトかく乱を通る 38.1m) |
 | `lidar_ip` | `192.168.0.10` | UST-20LX の IP を変えている場合 |
+
+追従器の切替は `minicar_behavior/config/behavior.yaml` の `use_mppi`
+(既定 true)。false で Pure Pursuit (`path_follow`) だけになる (A/B 比較用)。
 
 > ノード構成は `minicar_sim/launch/sim.launch.py` と対応させてある。
 > **sim で検証した構成をそのまま実車で動かす**ため、どちらかにノードを

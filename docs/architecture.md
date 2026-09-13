@@ -11,7 +11,8 @@
                │ /active_controller, /behavior/gate_direction
 ┌──────────────▼───────────────────────────────────────────────┐
 │ 制御層  minicar_control                                        │
-│   path_follow … プランナの経路を追従 (通常走行の主役)          │
+│   mppi        … 弧長刻み MPPI。参照線を追従 (追従器は1つ・主役)│
+│   path_follow … Pure Pursuit。MPPI 不健全時の縮退先            │
 │   lane_follow / wall_follow / recovery / parking / overtake    │
 │                                                    (各30Hz)     │
 │                        ↓ /drive_cmd                            │
@@ -42,9 +43,15 @@
 │     ローカル占有格子                local_planner  (15Hz)      │
 │     地図スキャンマッチング(LiDAR)     格子の上で円弧経路を選ぶ   │
 │              → /fusion/local_map, /fusion/state → /plan       │
+│                                   overtake_gate  (15Hz)       │
+│                                     決勝のみ。幅ゲート→/overtake/offset│
 └───────────────────────────────────┬──────────────────────────┘
-                                    └→ 制御層 path_follow へ
+                                    └→ 制御層 mppi (縮退時 path_follow) へ
 ```
+
+> 追従器は **1つ** (設計記録 v2)。予選と決勝の差は「設定」と「入力の有無」
+> (他車・幅ゲート) だけで表す。`behavior.yaml` の `use_mppi: false` で
+> 従来の Pure Pursuit (`path_follow`) に戻せる (A/B 比較用)。
 
 > 融合層・計画層は `use_fusion:=false` で丸ごと止められる。そのときは
 > BT も `path_follow` を選ばなくなり、反応制御 (lane/wall follow) だけの
@@ -139,10 +146,44 @@ BTが `/active_controller` に名前を publish し、
 | `/behavior/stuck` | `Bool` | スタック検出 |
 | `/drive_cmd` | `minicar_msgs/DriveCommand` | 各コントローラ → アービタ |
 | `/actuator_cmd` | `minicar_msgs/DriveCommand` | アービタ → arduino_bridge |
+| `/mppi/healthy` | `Bool` | MPPI の自己診断。False または途絶で BT が `path_follow` に縮退 |
+| `/mppi/diag` | `Float32MultiArray` | N_eff・solve[ms]・壁/他車/コリドー項の発火数・dt 上限到達数・λ_eff (陽性対照カウンタ) |
+| `/mppi/predicted_path` | `Path` | 採用したロールアウト (RViz 用) |
+| `/overtake/offset` | `Float32` | 幅ゲートが決めた横オフセット [m] (決勝のみ、MPPI が受ける) |
+| `/overtake/gate_state` | `Float32MultiArray` | 幅ゲートの着手/見送り回数 |
 
 ---
 
 ## データフローの要点
+
+### 追従器の統一 — 弧長刻み MPPI (`mppi_controller`)
+
+設計の根拠と数値は [minicar2026_design_record.html](minicar2026_design_record.html)
+(設計記録 v2) にある。ここでは実装の形だけ書く。
+
+- **ソルバ** `mppi_core.py` は ROS 非依存の純関数。単体ハーネス
+  (`tools/mppi_isolated.py`) と実車ノードが同じ既定値を共有する。
+  弧長刻み `dt = 0.10 m / max(v, 0.30)` で先読み距離を 1.5 m 一定にし、
+  低速でも地平が縮まない (低速縮退しきい値 0.39 → 0.09 m/s)。
+- **入力** `/route/reference` + `/route/status` (参照線と弧長)、
+  `/fusion/local_map` (占有格子 → controller 内で距離変換して SDF)、
+  `/fusion/state`、`/surface_state`・`/zone_state` (路面・区間の速度係数)、
+  `/opponent_info` (他車カプセル)、`/behavior/gate_direction` と
+  `/overtake/offset` (横オフセット)。
+- **コスト 9 項** 横追従・向き・速度 (目標未満側は 0.25 倍)・壁 SDF
+  (自車 3 ディスク r 0.095)・他車・コリドー逸脱・舵変化・舵の大きさ・終端。
+  速度計画は摩擦円と路面係数だけ (`ay_limit` は local_planner と同じ 8.20)。
+- **λ は固定しない** N_eff が K の 15% になるよう毎周期二分探索
+  (`neff_target_frac`)。舵だけウォームスタートし、速度は毎周期振り直す。
+- **自己診断 → `/mppi/healthy`** solve p95 > 20 ms、N_eff 異常、入力欠落で
+  False。BT の `_plan_leaf` が同じ枝で `path_follow` (Pure Pursuit) に縮退し、
+  回復すれば戻る。Jetson 実測は K=96×N=15 で p95 5.1 ms。
+- **決勝** `overtake_gate` (判断層) が空き幅から横オフセット 1 本を出し、
+  MPPI がそれを追う。`overtake_controller` は `overtake_via_mppi: false`
+  のときだけ使う。
+- **検証道具** `tools/test_mppi_invariants.py` (回転・鏡映・平行移動・継ぎ目・
+  縮退の不変量 + 陽性対照)、`tools/mppi_cost_decomp.py` (コスト分解)、
+  `tools/bench_mppi.py` ((K,N) 掃引の solve 時間)。
 
 ### 対地速度とスリップ率 (④ 低μ路)
 
