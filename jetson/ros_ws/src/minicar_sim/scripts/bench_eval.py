@@ -18,7 +18,11 @@
   laps / lap_times / total_time_s        走行そのもの (シム時間)
   rt_factor                              シム時間 / 実時間 (1.0 なら実時間)
   rescues / penalty_s / score_s          レギュレーション上の成績
-  contacts / min_clearance_m             壁への接近
+  contacts / min_clearance_m             壁への接近 (最悪値)
+  clear_p10_m / low_clear_s              壁余裕の p10 と「余裕 0.15 m 未満の秒数」
+                                         (台帳 G3(c): 最悪値だけでは飽和する指標の置き換え)
+  steer_jitter / yawrate_jitter          舵指令 Δ の RMS / ヨーレート Δ の RMS (平滑さ)
+  ref_err_p95                            参照ラインからのズレの p95 (台帳 Q5 は 0.195 m)
   wrong_way_s                            逆走していた時間
   ref_err_mean / ref_err_max             参照ラインからのズレ
   on_mu_low / on_rough / straddle        踏みたくない路面に乗った割合
@@ -42,7 +46,7 @@ from nav_msgs.msg import Odometry
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from course import default_course, surface_at
 
-from minicar_msgs.msg import PlanStatus, FusionState
+from minicar_msgs.msg import PlanStatus, FusionState, DriveCommand
 
 RESCUE_STUCK_S = 3.0        # レギュレーション: これ以上のスタックは救済扱い
 QUALIFY_PENALTY_S = 5.0     # 予選: 手動復帰 1 回につき +5 秒
@@ -89,7 +93,13 @@ class BenchEval(Node):
         self.on_mu_low = 0
         self.on_rough = 0
         self.straddle = 0
+        self.clears = []             # 走行中の壁余裕 (odom ごと)
+        self.low_clear_s = 0.0       # 余裕 0.15 m 未満で走った秒数
+        self.t_prev_odom = None
+        self.steers = []             # /actuator_cmd の steer_norm
+        self.yawrates = []
 
+        self.create_subscription(DriveCommand, '/actuator_cmd', self.cb_cmd, 20)
         self.create_subscription(Float32, '/sim/time', self.cb_simtime, 20)
         self.create_subscription(Odometry, '/odom', self.cb_odom, 20)
         self.create_subscription(PlanStatus, '/route/status', self.cb_route, 20)
@@ -155,6 +165,12 @@ class BenchEval(Node):
         # 壁への接近と、踏みたくない路面
         clr = self.course.clearance(x, y)
         self.min_clear = min(self.min_clear, clr)
+        if self.finished_t is None:
+            self.clears.append(clr)
+            self.yawrates.append(m.twist.twist.angular.z)
+            if self.t_prev_odom is not None and clr < 0.15:
+                self.low_clear_s += max(0.0, now - self.t_prev_odom)
+        self.t_prev_odom = now
         if clr < 0.06 and not self.in_contact:
             self.contacts += 1
             self.in_contact = True
@@ -174,6 +190,10 @@ class BenchEval(Node):
             self.on_rough += 1
         if sl != sr and ('MU_LOW' in (sl, sr) or 'ROUGH' in (sl, sr)):
             self.straddle += 1
+
+    def cb_cmd(self, m):
+        if self.t_start is not None and self.finished_t is None:
+            self.steers.append(float(m.steer_norm))
 
     def cb_route(self, m):
         now = self._now()
@@ -220,6 +240,9 @@ class BenchEval(Node):
             if wall > 1.0:
                 rt = (self.sim_now - self.sim_at_t0) / wall
         penalty = QUALIFY_PENALTY_S * self.rescues
+        cl = np.array(self.clears) if self.clears else np.array([float('nan')])
+        st = np.array(self.steers) if len(self.steers) > 1 else np.zeros(2)
+        yr = np.array(self.yawrates) if len(self.yawrates) > 1 else np.zeros(2)
         return dict(
             completed=bool(completed),
             laps=round(laps, 3),
@@ -234,6 +257,11 @@ class BenchEval(Node):
             score_s=round(t_used + penalty, 2) if completed else None,
             contacts=self.contacts,
             min_clearance_m=round(self.min_clear, 3),
+            clear_p10_m=round(float(np.nanpercentile(cl, 10)), 3),
+            low_clear_s=round(self.low_clear_s, 2),
+            steer_jitter=round(float(np.sqrt(np.mean(np.diff(st) ** 2))), 4),
+            yawrate_jitter=round(float(np.sqrt(np.mean(np.diff(yr) ** 2))), 4),
+            ref_err_p95=round(float(np.nanpercentile(e, 95)), 4),
             wrong_way_s=round(self.wrong_way_s, 2),
             ref_err_mean=round(float(np.nanmean(e)), 4),
             ref_err_max=round(float(np.nanmax(e)), 4),

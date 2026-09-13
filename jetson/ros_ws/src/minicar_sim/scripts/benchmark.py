@@ -142,6 +142,11 @@ def summarize(runs):
         rescues=med('rescues'),
         contacts=med('contacts'),
         min_clearance_m=med('min_clearance_m'),
+        clear_p10_m=med('clear_p10_m'),
+        low_clear_s=med('low_clear_s'),
+        steer_jitter=med('steer_jitter'),
+        yawrate_jitter=med('yawrate_jitter'),
+        ref_err_p95=med('ref_err_p95'),
         wrong_way_s=med('wrong_way_s'),
         ref_err_mean=med('ref_err_mean'),
         on_mu_low=med('on_mu_low'),
@@ -158,7 +163,11 @@ def fmt_row(name, s):
     return (f'{name:16s} {s["completed"]}/{s["n"]}完走  成績{score}  '
             f'{s["lap_time_s"]:5.1f}s/周  救済{int(s["rescues"])}  '
             f'接触{int(s["contacts"])}  壁{s["min_clearance_m"]:.2f}m  '
-            f'誤差{s["ref_err_mean"]:.3f}m  計画{s["plan_valid"]:.2f}')
+            f'誤差{s["ref_err_mean"]:.3f}m  計画{s["plan_valid"]:.2f}'
+            + (f'  p10壁{s["clear_p10_m"]:.2f}m  <0.15m {s["low_clear_s"]:.1f}s'
+               f'  舵jit{s["steer_jitter"]:.3f}  ヨーjit{s["yawrate_jitter"]:.3f}'
+               f'  誤差p95 {s["ref_err_p95"]:.3f}m'
+               if s.get('clear_p10_m') is not None else ''))
 
 
 def main():

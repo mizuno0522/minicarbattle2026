@@ -44,6 +44,10 @@ import mppi_core
 
 
 class MppiController(ControllerBase):
+    TUNABLE_CORE = ('w_cte', 'w_head', 'w_v', 'w_v_under_frac', 'w_wall',
+                    'w_obs', 'w_bound', 'w_dsteer', 'w_steer', 'w_term',
+                    'smooth_window', 'lp_cutoff_hz', 'lambda_temp')
+
 
     def __init__(self):
         super().__init__('mppi_controller', 'mppi',
@@ -99,6 +103,12 @@ class MppiController(ControllerBase):
         d('neff_max_frac', 0.9)
         d('unhealthy_hold_s', 2.0)
         d('predict_path_every', 5)    # 予測軌跡の publish 間引き
+        # --- ソルバの重み・平滑 (既定は mppi_core.DEFAULT_PARAMS と同値。
+        #     sim/実車の掃引で yaml から上書きできるようにしてある) ---
+        for k in self.TUNABLE_CORE:
+            d(k, mppi_core.DEFAULT_PARAMS[k])
+        # 出力側の一次平滑 (0 で無効)。steer_out = a·prev + (1−a)·steer
+        d('steer_ema_alpha', 0.0)
 
         g = lambda n: self.get_parameter(n).value
         self.core_params = dict(
@@ -113,6 +123,12 @@ class MppiController(ControllerBase):
             steer_realization=float(g('steer_realization')),
             v_max_mps=float(g('v_max')),
         )
+        for k in self.TUNABLE_CORE:
+            v = g(k)
+            self.core_params[k] = int(v) if isinstance(
+                mppi_core.DEFAULT_PARAMS[k], int) else float(v)
+        self.steer_ema = float(g('steer_ema_alpha'))
+        self.steer_prev = None
         self.N = int(g('n_steps'))
         self.arc_step = float(g('arc_step_m'))
         self.steer_scale = float(g('steer_scale'))
@@ -266,6 +282,7 @@ class MppiController(ControllerBase):
     def on_activate(self):
         self.activate_time = self.get_clock().now()
         self.u_nom = None
+        self.steer_prev = None
 
     # =================================================================
     def compute(self):
@@ -323,7 +340,13 @@ class MppiController(ControllerBase):
                 v = min(v, self.v_start
                         + max(0.0, v - self.v_start) * (t / self.start_ramp))
         v = max(self.v_min, v)
-        steer_norm = max(-1.0, min(1.0, res.steer_rad * self.steer_scale))
+        steer = float(res.steer_rad)
+        if self.steer_ema > 0.0:
+            if self.steer_prev is None:
+                self.steer_prev = steer
+            steer = self.steer_ema * self.steer_prev + (1.0 - self.steer_ema) * steer
+            self.steer_prev = steer
+        steer_norm = max(-1.0, min(1.0, steer * self.steer_scale))
         return make_cmd(speed_mps=v, steer_norm=steer_norm)
 
     # -----------------------------------------------------------------

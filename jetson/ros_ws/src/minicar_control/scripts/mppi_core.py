@@ -54,6 +54,13 @@ DEFAULT_PARAMS = dict(
     neff_adapt=True,         # False で固定 λ (bit-exact 回帰の比較用)
     lp_cutoff_hz=4.0,        # ロールアウト前の雑音低域通過 (LP-MPPI)
     smooth_window=5,         # 後段の時間方向平滑
+    # ウォームスタートの進め方。'step': 毎周期 1 刻み (0.10 m) ずらす (従来)。
+    # 'arc': 実際に進んだ弧長 v0·cycle_dt だけ (端数補間で) ずらす。30 Hz で
+    # v=1.5 m/s なら 1 周期 0.05 m = 半刻みしか進まないので、'step' は名目
+    # 列を車より 2 倍速く前送りしている (低速では 6 倍)。仮説: この
+    # ずれが操舵の揺れの源 (sim で検証する)。
+    warm_shift='step',
+    cycle_dt_s=1.0 / 30.0,
     # 車両・アクチュエータ (★実現率と τ は Phase 2 で実測して差し替える)
     wheelbase_m=0.210,
     max_steer_rad=0.42,
@@ -82,7 +89,9 @@ DEFAULT_PARAMS = dict(
     corridor_half_m=0.30,    # コリドー帯の半幅 b (追い越し中は広げる)
     # コスト重み (M4: 正規化 + 等価交換レートからの導出値)
     w_cte=26.3,              # = 1 / 0.195²
-    w_head=25.0,             # 1.0 になるのは Δψ = 0.20 rad
+    # 1.0 になるのは Δψ = 0.32 rad。台帳の宣言値 25 (Δψ 0.20) は横誤差項と
+    # ヘアピンで競合し、sim で接触と舵の揺れを生んだ (2026-09-13 掃引で 10 に)。
+    w_head=10.0,
     w_v=25.0,                # 1.0 になるのは Δv = 0.20 m/s
     # 速度コストの非対称化。対称のままだと「止まって他車を避ける」コスト
     # (25·1.2²/step) が「接触して突き抜ける」コスト (10/step) を上回り、
@@ -307,6 +316,14 @@ def solve(state, ref_xy, sdf, params=None, u_nom=None, rivals=None,
     if u_nom is None:
         u_nom = np.zeros((N, 2), dtype=np.float64)
     u_nom = np.asarray(u_nom, dtype=np.float64).reshape(N, 2).copy()
+    if p['warm_shift'] == 'arc':
+        # 前周期の解 (未シフト) を、進んだ弧長ぶんだけ前送りして補間する
+        f = min(float(N - 1), max(0.0, v0 * p['cycle_dt_s'] / p['arc_step_m']))
+        idx = np.arange(N, dtype=np.float64) + f
+        i0 = np.minimum(N - 1, np.floor(idx).astype(int))
+        i1 = np.minimum(N - 1, i0 + 1)
+        w1 = (idx - np.floor(idx))[:, None]
+        u_nom = (1.0 - w1) * u_nom[i0] + w1 * u_nom[i1]
     # 速度はウォームスタートせず、毎周期 v_target 中心に振り直す。
     # 前周期の速度列を種にすると、コストと速度雑音の相関が弱い場面で
     # 速度指令がランダムウォークになり勝手に加速する (ハーネスで実測)。
@@ -492,10 +509,13 @@ def solve(state, ref_xy, sdf, params=None, u_nom=None, rivals=None,
     res.costs = J
 
     # warm start: 1 歩進めて末尾複製
-    nxt = np.empty_like(u_new)
-    nxt[:-1] = u_new[1:]
-    nxt[-1] = u_new[-1]
-    res.u_nom = nxt
+    if p['warm_shift'] == 'arc':
+        res.u_nom = u_new.copy()          # シフトは次周期の冒頭で弧長基準に行う
+    else:
+        nxt = np.empty_like(u_new)
+        nxt[:-1] = u_new[1:]
+        nxt[-1] = u_new[-1]
+        res.u_nom = nxt
 
     # 予測軌跡 (K=1・雑音なしで u_new を転がす)
     tx = ty = tpsi = 0.0
