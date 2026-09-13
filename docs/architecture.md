@@ -236,6 +236,13 @@ odom (自車速) ─────────────┘  距離の時間変�
                                 /RETURN の状態機械      完全停止させない
 ```
 
+> **既定 (`use_mppi: true` かつ `overtake_via_mppi: true`) では上図の
+> `overtake_controller` は使わない。** `/opponent_info` は `overtake_gate`
+> (判断層) と `mppi_controller` の両方に入り、幅ゲートが「抜く/見送る」と
+> 横オフセット 1 本 (`/overtake/offset`) を決め、MPPI が他車カプセルを
+> コストで避けながらそれを追う。以下の状態機械は `overtake_via_mppi: false`
+> のときの構成として残してある。
+
 **検出**: `lane_detector` と同じ床色モデルで走行可能領域を求め、
 コリドー (走行路の帯) の内側に現れた「床でも壁でもない島」を他車候補とする。
 壁は色で、コース外は BEV 変換外領域で既に除外されるので、

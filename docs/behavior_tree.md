@@ -25,27 +25,39 @@ RaceRoot (Selector, reactive)
 │           └─ RunParking             parking_controller を起動
 │
 └─ 4. RaceDrive (Selector, reactive)
+      │   ★ 各区間の枝は「経路計画 (Plan) → 反応制御」の順 (_planner_first)。
+      │     Plan は _plan_leaf = IsFusionHealthy ∧ IsPlanValid ∧ 追従器
+      │     (use_mppi: mppi、不健全なら path_follow に縮退。下の節を参照)
       │
-      ├─ Tunnel ────────── IsZone(TUNNEL)        → wall_follow  [TUNNEL_TOF]
+      ├─ Tunnel ────────── IsZone(TUNNEL)
+      │                    ├─ Plan                → mppi         [TUNNEL_PLAN]
+      │                    └─ (fallback)          → wall_follow  [TUNNEL_TOF]
       │
       ├─ OvertakeOrFollow  IsOpponentAhead(決勝) → overtake     [OVERTAKE]
-      │                    予選では常にFALSEで素通り
+      │                    ★ overtake_via_mppi: true (既定) ではこの枝は入らず、
+      │                      追い越しは overtake_gate → /overtake/offset → mppi
       │
-      ├─ ArrowGate ─────── IsZone(ARROW_GATE)
-      │                    HasArrowDirection
-      │                    SetGateDirection      → lane_follow  [ARROW_GATE]
+      ├─ ArrowGate ─────── IsZone(ARROW_GATE) ∧ IsFinal
+      │                    HasArrowDirection / SetGateDirection
+      │                    ├─ Plan                → mppi         [ARROW_PLAN]
+      │                    └─ (fallback)          → lane_follow  [ARROW_GATE]
       │
       ├─ NarrowRoad ────── IsZone(NARROW)
-      │                    ├─ IsLaneValid        → lane_follow  [NARROW_CAM]
-      │                    └─ (fallback)         → wall_follow  [NARROW_TOF]
+      │                    ├─ Plan                → mppi         [NARROW_PLAN]
+      │                    ├─ IsLaneValid         → lane_follow  [NARROW_CAM]
+      │                    └─ (fallback)          → wall_follow  [NARROW_TOF]
       │
-      ├─ LowMuZone ─────── IsZone(MU_CHANGE)     → lane_follow  [MU_CHANGE]
-      ├─ RoughRoad ─────── IsZone(ROUGH)         → lane_follow  [ROUGH]
-      ├─ SlopeShortcut ─── IsZone(SLOPE)         → lane_follow  [SLOPE]
+      ├─ LowMuZone ─────── IsZone(MU_CHANGE)   Plan [MU_PLAN]    / lane_follow [MU_CHANGE]
+      ├─ RoughRoad ─────── IsZone(ROUGH)       Plan [ROUGH_PLAN] / lane_follow [ROUGH]
+      ├─ SlopeShortcut ─── IsZone(SLOPE)       Plan [SLOPE_PLAN] / lane_follow [SLOPE]
       │
       ├─ LightDisturb ──── IsZone(LIGHT_DISTURB)
-      │                    ├─ IsLaneValid(+0.1)  → lane_follow  [LIGHT_CAM]
-      │                    └─ (fallback)         → wall_follow  [LIGHT_TOF]
+      │                    ├─ Plan                → mppi         [LIGHT_PLAN]
+      │                    ├─ IsLaneValid(+0.1)   → lane_follow  [LIGHT_CAM]
+      │                    └─ (fallback)          → wall_follow  [LIGHT_TOF]
+      │
+      ├─ PlannedDrive ──── Plan (use_planner)    → mppi         [PLANNED]
+      │                    通常路の大半はここ。縮退時は path_follow [PLANNED_PP]
       │
       ├─ NormalDrive ───── IsLaneValid           → lane_follow  [LANE_FOLLOW]
       │

@@ -30,9 +30,12 @@ minicarbattle2026/
 │       ├── minicar_teleop/        手動操作 (調整用・本番禁止)
 │       ├── minicar_sim/           実車なし検証用シミュレータ
 │       └── minicar_bringup/       統合起動
-├── docs/                          設計・配線・較正・運用ドキュメント
-└── legacy_42tokyo/                旧構成 (42 Tokyo版) の退避先
+├── 3d_print/                      ベースプレート / LiDAR プレート (M-05)
+└── docs/                          設計・配線・較正・運用ドキュメント + 設計記録 (台帳)
 ```
+
+旧構成 (42 Tokyo 版) はこのリポジトリに含めていない。対応表は
+[docs/migration.md](docs/migration.md)。
 
 ---
 
@@ -178,11 +181,11 @@ python3 jetson/ros_ws/src/minicar_behavior/scripts/test_tree.py
 
 | # | ギミック | 担当ノード | 動作 |
 |---|---|---|---|
-| ① | トンネル (漆黒シート) | `zone_estimator` → BT | 輝度低下を検出し **ToF壁沿い走行**へ切替 |
+| ① | トンネル (漆黒シート) | `zone_estimator` → BT | 輝度低下を検出。測距 (LiDAR/ToF) の占有格子で **MPPI のまま走り**、計画が無効なら ToF 壁沿いに縮退 |
 | ② | 坂道ショートカット | `surface_estimator` | IMUピッチで検出、速度係数 0.9 |
 | ③ | ライトかく乱ゾーン | `lane_detector` | Lab a*b* 色距離 + CLAHE で照明変化に耐性。破綻時はToFへ退避 |
 | ④ | 低μ/高μ路 | `surface_estimator` → `cmd_arbiter` | BEV位相相関の対地速度 vs 車輪速でスリップ率算出 → **トラクション制御** |
-| ⑤ | 狭い道 | BT | カメラ優先、無効ならVL53L1Xで中心維持 |
+| ⑤ | 狭い道 | BT | 経路計画 (MPPI) 優先。無効ならカメラ、さらに無効なら左右 VL53L1X で中心維持 |
 | ⑥ | **矢印信号** | `arrow_detector` → BT | 列プロファイルのピーク位置で左右判定 → 指示側へ横オフセット **(+0.5周/回)** |
 | ⑦ | でこぼこ道 | `surface_estimator` | 振動RMSで検出、減速+操舵鈍化 |
 | ⑧ | **ゴール後駐車** | `parking_controller` | P1緑/P2赤/P3青テープ検出 → 進入 → **ESCディスアーム** **(+2周)** |
@@ -193,7 +196,7 @@ python3 jetson/ros_ws/src/minicar_behavior/scripts/test_tree.py
 | 機能 | 担当ノード | 動作 |
 |---|---|---|
 | **他車検出** | `opponent_detector` | 床色モデルでコリドー内の「床でも壁でもない島」を検出し、超音波/ToFで距離を裏取り |
-| **追い越し／追走** | `overtake_controller` → BT | 余地があれば広い側へ横オフセットして抜く。無ければ車間を保って追走（止まらない） |
+| **追い越し／追走** | `overtake_gate` → `mppi` (既定) | 幅ゲートが空き幅から横オフセット 1 本を出し、MPPI が他車カプセルを避けながら抜く。余地が無ければ追走 (止まらない)。`overtake_via_mppi: false` で従来の `overtake_controller` (状態機械) |
 | **追突回避** | `cmd_arbiter` | 前方が他車なら壁と別扱いで完全停止させず、追走下限速度を残す |
 
 予選（1台走行）では他車枝は素通りされ、従来どおりの走行になります。

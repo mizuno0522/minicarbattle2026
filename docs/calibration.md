@@ -493,6 +493,30 @@ ros2 topic pub -1 /lap_counter/enable std_msgs/Bool "data: true"
 
 ## 10. 速度の追い込み
 
+### 10a. 経路計画 / MPPI 構成 (既定) — 効くのは `ay_limit` だけ
+
+既定構成 (`use_planner: true`・`use_mppi: true`) では速度は `planning.yaml`
+で決まり、下の `lane_follow_controller` の値は反応制御に落ちたときだけ効く。
+
+```yaml
+local_planner:
+  v_max: 3.00        # 車体最高速。上限は掛けない (下げると逆に遅い)
+  ay_limit: 8.20     # μg の 98%。ここだけを動かす
+mppi_controller:
+  ay_limit: 8.20     # local_planner と必ず同じ値
+  v_max: 3.0
+```
+
+- コーナー速度は `ay_limit` と曲率で既に律速しており、`v_max` を最小半径に
+  合わせて下げると遅くなる (sim 実測)。**動かすのは `ay_limit` だけ**。
+- μ を 12. で実測したら `ay_limit = 0.86〜0.98 × μg` の範囲で 3 周タイムと
+  救済回数を掃引する。98% を超えると悪化する (sim 実測)。
+- 2 つのノードの `ay_limit` は必ず揃える (速度計画が 2 か所にあるため)。
+- 判定は設計記録 (台帳) の「検証の規律」どおり、**同一設定 2 本 (帰無ペア)
+  を必ず含めて** 差がノイズを超えるかで見る。
+
+### 10b. 反応制御 (lane_follow) 構成
+
 **最初は必ず低速から。** `control.yaml`:
 
 ```yaml
