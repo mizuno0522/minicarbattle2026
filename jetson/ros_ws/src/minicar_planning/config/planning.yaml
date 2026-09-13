@@ -103,6 +103,62 @@ path_follow_controller:
     start_ramp_s: 1.0
     v_start: 0.7
 
+mppi_controller:
+  ros__parameters:
+    # 弧長刻み MPPI (台帳 v2)。ソルバ本体は mppi_core.py の純関数で、
+    # 単体ハーネス (tools/mppi_isolated.py) と同じ既定値を共有する。
+    # (K, N) は tools/bench_mppi.py の Jetson 実測で決定。K=64 は K=96 と
+    # ハーネス品質は K=64 も同等 (cte p95 0.16) だが sim ベンチは K=96 が
+    # 1.8s/3周 速い (38.8 vs 40.6s)。sim のカメラ描画による CPU 競合は実車に
+    # 無い負荷なので K=96 を既定にし、過負荷は自己診断→PP縮退で受ける。
+    n_samples: 96
+    n_steps: 15
+    arc_step_m: 0.10              # 先読み 1.50 m 一定 (低速縮退 0.09 m/s まで)
+    sigma_steer: 0.10
+    sigma_speed: 0.15
+    neff_target_frac: 0.15        # N_eff を K の 5〜40% 帯に収める λ 自動調整
+    wheelbase_m: 0.210
+    max_steer_rad: 0.42
+    steer_scale: 2.4
+    # ★実現率と τ は Phase 2 (実車較正) で実測して差し替えること
+    steer_tau_s: 0.06
+    steer_realization: 1.0
+    # 速度計画: 摩擦円と路面だけ (M1: 幾何の項は存在しない)。
+    # ay_limit / v_max は local_planner の実測掃引値と揃える。
+    ay_limit: 8.20
+    v_max: 3.0
+    v_min: 0.35
+    decel: 2.5
+    stop_margin_m: 0.18
+    k_vehicle_1pm: 2.13           # 参照曲率がこれ超は実現可能性で減速
+    k_feas_gamma: 0.0             # simベンチ掃引: γ1.0→42.9s, 0.5→41.5s, 0→39.4s (救済0)
+    horizon_running_min: false    # simベンチ: 直接引き38.8s vs 区間最小39.4s。ハーネス2seedでもロストなし
+    f_low_mu: 0.65
+    f_high_mu: 0.9
+    f_rough: 0.7
+    f_narrow: 0.75
+    f_light: 0.85
+    f_slope: 0.9
+    health_speed_floor: 0.45
+    start_ramp_s: 1.0
+    v_start: 0.7
+    gate_offset_m: 0.16
+    # 自己診断 → /mppi/healthy (False で BT が path_follow に縮退)
+    solve_p95_limit_ms: 20.0
+    neff_min: 1.5
+    neff_max_frac: 0.9
+
+overtake_gate:
+  ros__parameters:
+    # 判断層の幅ゲート (決勝のみ)。M6: 必要な片側の空き = 実効安全距離
+    # 0.365 + 壁下限 0.123 − OpponentInfo.gap_* の測り方の補正 0.1。
+    rate_hz: 15.0
+    engage_distance_m: 1.5
+    required_gap_m: 0.39
+    pass_offset_m: 0.32
+    max_offset_m: 0.40
+    final_only: true
+
 route_guide:
   ros__parameters:
     rate_hz: 20.0

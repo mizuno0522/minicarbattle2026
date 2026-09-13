@@ -1,0 +1,2419 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ミニカーバトル設計記録</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Zen+Kaku+Gothic+New:wght@400;500;700;900&family=Barlow+Semi+Condensed:wght@500;600;700&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --paper:#E6EAEC; --card:#F6F8F9; --ink:#14202A; --soft:#51636F;
+    --line:#C2CBD1; --line-strong:#8D9BA5;
+    --blue:#17439B; --green:#0E7048; --amber:#A96C00; --red:#AF2718;
+    --hero-bg:#14202A; --hero-ink:#EAEFF2; --hero-soft:#8FA6B6; --hero-line:#34495A;
+    --hero-quiet:#C9D6DE; --hero-good:#6ED3A0;
+    --chip-ok-bg:#D6EBE0; --chip-ng-bg:#F3D9D5; --chip-wip-bg:#F3E5C8; --chip-todo-bg:#DCE2E6;
+    --code-bg:#DCE2E6; --row-hi:#EDF1F3; --body-2:#2C3B46;
+    --sp:clamp(1rem,3.5vw,2rem);
+  }
+  @media (prefers-color-scheme:dark){
+    :root:not([data-theme="light"]){
+      --paper:#101A21; --card:#182530; --ink:#DDE6EB; --soft:#93A7B4;
+      --line:#2B3A46; --line-strong:#465A69;
+      --blue:#7FA8E8; --green:#5FC496; --amber:#DFA640; --red:#E8837A;
+      --hero-bg:#081016; --hero-ink:#E6EDF2; --hero-soft:#8298A8; --hero-line:#22323E;
+      --hero-quiet:#B6C6D1; --hero-good:#6ED3A0;
+      --chip-ok-bg:#17372B; --chip-ng-bg:#3B211F; --chip-wip-bg:#382E17; --chip-todo-bg:#22303A;
+      --code-bg:#22303A; --row-hi:#1D2B36; --body-2:#C3D0D8;
+    }
+  }
+  :root[data-theme="dark"]{
+    --paper:#101A21; --card:#182530; --ink:#DDE6EB; --soft:#93A7B4;
+    --line:#2B3A46; --line-strong:#465A69;
+    --blue:#7FA8E8; --green:#5FC496; --amber:#DFA640; --red:#E8837A;
+    --hero-bg:#081016; --hero-ink:#E6EDF2; --hero-soft:#8298A8; --hero-line:#22323E;
+    --hero-quiet:#B6C6D1; --hero-good:#6ED3A0;
+    --chip-ok-bg:#17372B; --chip-ng-bg:#3B211F; --chip-wip-bg:#382E17; --chip-todo-bg:#22303A;
+    --code-bg:#22303A; --row-hi:#1D2B36; --body-2:#C3D0D8;
+  }
+  *{box-sizing:border-box}
+  html{-webkit-text-size-adjust:100%}
+  body{margin:0;background:var(--paper);color:var(--ink);
+    font-family:"Zen Kaku Gothic New","Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif;
+    font-size:16px;line-height:1.85;font-feature-settings:"palt" 1}
+  .wrap{max-width:62rem;margin:0 auto;padding-inline:var(--sp)}
+  .prose{max-width:44rem}
+  p{margin:0 0 1rem}
+  a{color:var(--blue)}
+  code{font-family:"Barlow Semi Condensed",ui-monospace,monospace;background:var(--code-bg);
+    padding:.05em .35em;border-radius:2px;font-size:.95em}
+  h2,h3,h4{text-wrap:balance}
+
+  header.hero{background:var(--hero-bg);color:var(--hero-ink);padding-block:clamp(2rem,5.5vw,3.2rem) 0}
+  .kicker{color:var(--hero-soft);font-size:.82rem;margin:0 0 .55rem;letter-spacing:.06em}
+  h1{font-weight:900;font-size:clamp(1.65rem,5vw,2.6rem);line-height:1.24;margin:0 0 .9rem;letter-spacing:-.01em}
+  .thesis{font-size:clamp(.98rem,2.2vw,1.12rem);color:var(--hero-quiet);max-width:41rem;margin:0 0 1.9rem;
+    border-left:3px solid var(--blue);padding-left:1rem}
+  .thesis b{color:#fff;font-weight:700}
+  .facts{display:flex;flex-wrap:wrap;border-top:1px solid var(--hero-line)}
+  .fact{flex:1 1 9rem;padding:.9rem 1.1rem 1.3rem;border-right:1px solid var(--hero-line)}
+  .fact:last-child{border-right:0}
+  .fact .v{font-family:"Barlow Semi Condensed",sans-serif;font-weight:700;font-size:1.9rem;line-height:1;color:#fff;
+    font-variant-numeric:tabular-nums}
+  .fact .v em{font-style:normal;font-size:.9rem;color:var(--hero-soft);
+    font-family:"Zen Kaku Gothic New",sans-serif;font-weight:500;margin-left:.25rem}
+  .fact .v.done{color:var(--hero-good)}
+  .fact .k{font-size:.76rem;color:var(--hero-soft);margin-top:.3rem}
+
+  .tabbar{position:sticky;top:0;z-index:20;background:var(--hero-bg);border-bottom:5px solid var(--blue)}
+  .tablist{display:flex;overflow-x:auto;max-width:62rem;margin:0 auto;padding-inline:var(--sp);scrollbar-width:none}
+  .tablist::-webkit-scrollbar{display:none}
+  .tablist button{flex:0 0 auto;background:none;border:0;border-bottom:5px solid transparent;margin-bottom:-5px;
+    color:var(--hero-soft);font-family:inherit;font-size:.9rem;font-weight:700;padding:.85rem .9rem;
+    cursor:pointer;white-space:nowrap}
+  .tablist button:hover{color:#D5E2EA}
+  .tablist button[aria-selected="true"]{color:#fff;border-bottom-color:#fff}
+  .tablist button:focus-visible{outline:2px solid #A9C6E8;outline-offset:-4px}
+
+  .panel{padding-block:clamp(2rem,5vw,3rem) 4rem}
+  .panel[hidden]{display:none!important}
+  h2.sec{font-size:clamp(1.2rem,3vw,1.5rem);font-weight:900;margin:0 0 .4rem;line-height:1.35}
+  .lede{color:var(--soft);margin:0 0 1.7rem;max-width:42rem}
+  .block{border-top:1px solid var(--line);padding-top:1.6rem;margin-top:2.4rem}
+  .block:first-of-type{border-top:0;padding-top:0;margin-top:0}
+  h3{font-size:1.02rem;font-weight:700;margin:1.8rem 0 .6rem}
+  h4{font-size:.95rem;font-weight:700;margin:1.3rem 0 .45rem}
+
+  .rules{display:grid;grid-template-columns:repeat(auto-fit,minmax(15rem,1fr));gap:1px;
+    background:var(--line);border:1px solid var(--line)}
+  .rule{background:var(--card);padding:1.05rem 1.2rem}
+  .rule dt{font-size:.79rem;color:var(--soft);margin-bottom:.25rem}
+  .rule dd{margin:0;font-weight:700;line-height:1.6}
+  .rule dd small{display:block;font-weight:400;font-size:.82rem;color:var(--soft);margin-top:.3rem;line-height:1.65}
+
+  .gap{background:var(--card);border-left:4px solid var(--amber);padding:1.05rem 1.3rem;margin:0 0 1rem}
+  .gap.hot{border-left-color:var(--red)}
+  .gap.ok{border-left-color:var(--green)}
+  .gap.key{border-left-color:var(--blue)}
+  .gap h4{margin:0 0 .35rem;font-size:1rem;font-weight:700}
+  .gap p{margin:0 0 .5rem;font-size:.93rem;color:var(--body-2)}
+  .gap p:last-of-type{margin-bottom:0}
+  .gap .src{display:block;margin-top:.55rem;font-size:.77rem;color:var(--soft)}
+  .gap ul,.gap ol{margin:.2rem 0 .6rem;padding-left:1.25rem;font-size:.93rem;color:var(--body-2)}
+  .gap li{margin-bottom:.3rem}
+
+  .tbl{width:100%;border-collapse:collapse;font-size:.9rem;margin:0 0 1.2rem}
+  .tbl th,.tbl td{text-align:left;padding:.5rem .65rem;border-bottom:1px solid var(--line);vertical-align:top}
+  .tbl th{font-size:.78rem;color:var(--soft);font-weight:700;border-bottom:1px solid var(--line-strong)}
+  .tbl td.n,.tbl th.n{text-align:right;font-family:"Barlow Semi Condensed",sans-serif;font-size:.98rem;
+    font-variant-numeric:tabular-nums;white-space:nowrap}
+  .tbl tr.hi td{background:var(--row-hi)}
+  .tbl caption{caption-side:top;text-align:left;font-size:.82rem;color:var(--soft);padding-bottom:.4rem}
+  .scroll{overflow-x:auto;-webkit-overflow-scrolling:touch}
+
+  .st{display:inline-block;font-size:.74rem;font-weight:700;padding:.08rem .5rem;border-radius:2px;white-space:nowrap}
+  .st-ok{background:var(--chip-ok-bg);color:var(--green)}
+  .st-ng{background:var(--chip-ng-bg);color:var(--red)}
+  .st-wip{background:var(--chip-wip-bg);color:var(--amber)}
+  .st-todo{background:var(--chip-todo-bg);color:var(--soft)}
+
+  .pri{border-top:2px solid var(--ink);padding-top:1rem;margin:0 0 2.2rem}
+  .pri.done{border-top-color:var(--green)}
+  .pri-head{display:flex;align-items:baseline;gap:.7rem;flex-wrap:wrap;margin-bottom:.5rem}
+  .pri-tag{font-family:"Barlow Semi Condensed",sans-serif;font-weight:700;font-size:1.45rem;color:var(--blue);line-height:1}
+  .pri.done .pri-tag{color:var(--green)}
+  .pri-title{font-weight:700;font-size:1.06rem}
+  .pri-when{font-family:"Barlow Semi Condensed",sans-serif;font-size:.95rem;color:var(--soft);margin-left:auto}
+  .pri-body{max-width:45rem}
+  .pri ol,.pri ul{margin:.3rem 0 1rem;padding-left:1.3rem}
+  .pri li{margin-bottom:.35rem}
+  .meas{display:grid;grid-template-columns:repeat(auto-fit,minmax(13rem,1fr));gap:1px;
+    background:var(--line);border:1px solid var(--line);margin-top:.6rem}
+  .meas div{background:var(--card);padding:.7rem .9rem}
+  .meas dt{font-size:.76rem;color:var(--soft)}
+  .meas dd{margin:.15rem 0 0;font-weight:700;font-size:.95rem;
+    font-family:"Barlow Semi Condensed",sans-serif;font-variant-numeric:tabular-nums}
+
+  .eq{background:var(--card);border:1px solid var(--line);border-left:3px solid var(--blue);
+    padding:.85rem 1.1rem;margin:0 0 1rem;font-family:"Barlow Semi Condensed",ui-monospace,monospace;
+    font-size:.98rem;line-height:1.9;overflow-x:auto;white-space:pre}
+  .eq b{font-family:"Zen Kaku Gothic New",sans-serif;font-size:.84rem;font-weight:700;color:var(--soft);
+    display:block;white-space:normal;margin-bottom:.3rem}
+
+  .stack{display:grid;gap:2px;margin:0 0 1.3rem}
+  .layer{background:var(--card);border:1px solid var(--line);border-left:5px solid var(--line-strong);padding:.75rem 1rem}
+  .layer.a{border-left-color:var(--blue)}
+  .layer.b{border-left-color:var(--green)}
+  .layer.c{border-left-color:var(--amber)}
+  .layer.d{border-left-color:var(--red)}
+  .layer .lt{font-weight:700;font-size:.95rem}
+  .layer .ld{font-size:.86rem;color:var(--body-2);margin-top:.15rem}
+  .layer .lp{font-size:.78rem;color:var(--soft);margin-top:.25rem;font-family:"Barlow Semi Condensed",sans-serif}
+
+  .split{display:grid;grid-template-columns:repeat(auto-fit,minmax(17rem,1fr));gap:1px;
+    background:var(--line);border:1px solid var(--line);margin:0 0 1.2rem}
+  .split>div{background:var(--card);padding:1rem 1.15rem}
+  .split h4{margin:0 0 .45rem;font-size:.95rem}
+  .split p,.split ul{font-size:.88rem;color:var(--body-2)}
+  .split ul{margin:0;padding-left:1.2rem}
+  .split li{margin-bottom:.28rem}
+
+  .bar{display:flex;height:2.2rem;border:1px solid var(--line-strong);margin:.4rem 0 .3rem}
+  .bar span{display:flex;align-items:center;justify-content:center;font-size:.76rem;
+    white-space:nowrap;overflow:hidden;color:#fff;font-weight:700}
+  .bar .quiet{background:#8496A2}
+  .bar .dim{background:#CFD7DC;color:var(--soft);font-weight:400}
+  .barnote{font-size:.85rem;color:var(--body-2);margin:.2rem 0 1.2rem}
+
+  ul.plain{padding-left:1.25rem;margin:0 0 1rem}
+  ul.plain li{margin-bottom:.4rem}
+  .foot{border-top:1px solid var(--line);color:var(--soft);font-size:.83rem;padding-block:1.4rem 3rem}
+
+  /* ---- SysML 図 ---- */
+  figure{margin:0 0 1.7rem;max-width:100%}
+  figcaption{font-size:.86rem;color:var(--soft);margin-top:.55rem;max-width:46rem;line-height:1.75}
+  figcaption b{color:var(--ink)}
+  .dg{display:block;width:100%;height:auto;max-width:100%;color:var(--ink)}
+  .dg text{font-family:"Zen Kaku Gothic New","Hiragino Kaku Gothic ProN",sans-serif;fill:currentColor}
+  .dg .dbx{fill:var(--card);stroke:currentColor;stroke-width:1.2}
+  .dg .dbx2{fill:var(--row-hi);stroke:currentColor;stroke-width:1.2}
+  .dg .dacc{fill:var(--card);stroke:var(--blue);stroke-width:2.2}
+  .dg .dgone{fill:none;stroke:var(--soft);stroke-width:1.2;stroke-dasharray:4 4}
+  .dg .dln{fill:none;stroke:currentColor;stroke-width:1.2}
+  .dg .dlnacc{fill:none;stroke:var(--blue);stroke-width:2.2}
+  .dg .ddash{stroke-dasharray:6 4}
+  .dg .dfill{fill:currentColor;stroke:none}
+  .dg .dfillacc{fill:var(--blue);stroke:none}
+  .dg .dst{font-size:10px;fill:var(--soft)}
+  .dg .dnm{font-size:12.5px;font-weight:700}
+  .dg .dsm{font-size:10.5px;fill:var(--soft)}
+  .dg .dlb{font-size:10px;fill:var(--soft)}
+  .dg .dlbacc{font-size:10.5px;font-weight:700;fill:var(--blue)}
+  .dg .dnum{font-family:"Barlow Semi Condensed",sans-serif;font-size:12px;font-weight:600}
+  @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<header class="hero">
+  <div class="wrap">
+    <p class="kicker">トヨタ技術会</p>
+    <h1>自動運転ミニカーバトル 2026 ／ 無制限部門<br>〜 ナレッジ・設計記録 〜</h1>
+    <p class="thesis">まだ予選にも出ていない。この記録の目的は勝利宣言ではなく、<b>いま分かっていること・分かっていないこと・その区別</b>を残すことにある。設計上の中心的な発見は1つ ── 予選タイムを縛っていたのは摩擦ではなく <b>Pure Pursuit の先行注視点そのもの</b>だった。実効最小半径 R=0.42 m で摩擦上限 1.86 m/s に対し、追従誤差上限から来る幾何上限は <b>1.00 m/s</b>。この制約は速度計画を直しても消えず、<b>追従器を替えないと外れない</b>。だから予選・決勝の両方を <b>弧長刻み MPPI の1本</b>に統一し、両ラウンドの差は「設定」と「入力の有無」だけで表す。<b>当面の目標は予選ラウンド（11/7・8）</b>で、決勝でしか効かない機能は着手しない ── 統一しておけば、通ってから入力を足すだけで乗る。</p>
+    <div class="facts">
+      <div class="fact"><div class="v">11/7</div><div class="k"><b>予選ラウンドに集中</b> @トヨタ博物館。試走会は 10/10・10/24 の半日×2回だけ</div></div>
+      <div class="fact"><div class="v">1.86<em>倍</em></div><div class="k">摩擦上限 ÷ 幾何上限（R=0.42 m）＝ Pure Pursuit が捨てていた余地</div></div>
+      <div class="fact"><div class="v">0.39 → 0.09</div><div class="k">低速縮退しきい値 [m/s]。弧長刻みで 4.3 倍押し下げ</div></div>
+      <div class="fact"><div class="v">0.65<em>m</em></div><div class="k">狭い道のレーン幅。<b>追い越し必要幅 0.705 m が入らない唯一の区間</b></div></div>
+      <div class="fact"><div class="v">2.6 &lt; 3.0<em>s</em></div><div class="k">自力脱出の予算 ＜ 救済の発火条件。規約で裏が取れた</div></div>
+    </div>
+  </div>
+</header>
+
+<nav class="tabbar" aria-label="台帳のセクション">
+  <div class="tablist" role="tablist">
+    <button role="tab" id="t-0" aria-controls="p-0" aria-selected="true">概要と方針</button>
+    <button role="tab" id="t-8" aria-controls="p-8" aria-selected="false">現在地</button>
+    <button role="tab" id="t-1" aria-controls="p-1" aria-selected="false">要求</button>
+    <button role="tab" id="t-2" aria-controls="p-2" aria-selected="false">アーキテクチャ</button>
+    <button role="tab" id="t-7" aria-controls="p-7" aria-selected="false">SysML図</button>
+    <button role="tab" id="t-3" aria-controls="p-3" aria-selected="false">制御モデル</button>
+    <button role="tab" id="t-4" aria-controls="p-4" aria-selected="false">検証の規律</button>
+    <button role="tab" id="t-5" aria-controls="p-5" aria-selected="false">計画</button>
+    <button role="tab" id="t-9" aria-controls="p-9" aria-selected="false">当日メニュー</button>
+    <button role="tab" id="t-6" aria-controls="p-6" aria-selected="false">用語</button>
+  </div>
+</nav>
+
+<main class="wrap">
+
+<!-- ================= 0. 概要 ================= -->
+<section class="panel" id="p-0" role="tabpanel" aria-labelledby="t-0">
+
+
+
+  <div class="block">
+    <div class="gap ok">
+      <h4>✅ 現在地（2026-09-13）— v2 は実装済み・sim 検証済み。S0・S1・G1 は前倒しで完了</h4>
+      <p>単体ハーネス（走行ゼロ）と 3周 bench まで通した。<b>MPPI の cte p95 = 0.160 m で Q5（≤0.195）に入り、Pure Pursuit の 0.225 は入らない。</b>Jetson 実測 solve p95 = <b>5.1 ms</b>（96×15）で G1 合格。3周タイムは MPPI 38.8 s ／ 現行 38.4 s で<b>同等</b>。</p>
+      <p>実装の過程で<b>設計側の誤りを3件掘り当てた</b>（うち2件は v2 の宣言値そのもの）。⇒ 数値と訂正の一覧、まだ言えていないことは <b>「現在地」タブ</b>にまとめてある。</p>
+    </div>
+  </div>
+
+  <div class="block">
+    <h3>初めて読む人の道順</h3>
+    <p class="prose">① この要約 → ②「制御モデル」タブの <b>M1（律速の所在）</b>だけ読む。ここが再設計の全部の根拠。→ ③「計画」タブの Phase 表で、何がいつ確定するかを掴む。「アーキテクチャ」「要求」は参照用で、通読する必要はない。</p>
+  </div>
+
+  <div class="block">
+    <h2 class="sec">競技のしくみ — 得点の形が設計を決めている</h2>
+    <p class="lede">出典：2026年 自動運転ミニカーバトル大会 コース・レギュレーション（△1 誤記修正・追加 20260721）。以下はすべて一次資料の記載で、推測を含まない。</p>
+    <div class="scroll">
+      <table class="tbl">
+        <thead><tr><th>ラウンド</th><th>日程・会場</th><th>形式</th><th>成績</th></tr></thead>
+        <tbody>
+          <tr><td><b>予選</b></td><td>11/7(土)・8(日)<br>トヨタ博物館<br>事前試走会 11/6(金)</td><td>1台ずつ走行。ライン1がスタート＆ゴール。<br><b>1チーム10分内なら何回でも再トライ可</b>、その内の<b>3周最速タイム</b>を採用</td><td class="n">3周走行タイム<br>＋5 s × 手動復帰</td></tr>
+          <tr class="hi"><td><b>決勝</b></td><td>12/12(土)・13(日)<br>ミッドランドスクエア<br>事前試走会 12/11(金)</td><td><b>3台同時</b>・3分間の周回数、続けて<b>駐車チャレンジ1分</b>。<br>1回戦は予選順位順にライン3,2,1 から発進。準決勝以降は前試合の合計周回数順</td><td class="n">合計周回数<br>＋ボーナス −ペナルティ</td></tr>
+          <tr><td>試走会場</td><td>9/2〜12/4 OPEN<br>（駅近く・最終調整中）</td><td colspan="2">★<b>いま走行データが取れるのはここだけ。</b>Phase 2（較正3項目）の実施場所</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="prose">無制限部門は <b>予選40チーム → MAX12チーム</b>が決勝トーナメント（1回戦・敗者復活戦・準決勝・決勝、各試合3チーム）へ進む。遠方チームは自コースでの<b>サテライト開催</b>（11/7 に事務局指定の条件で記録測定→提出）も認められている。</p>
+
+    <h3>ボーナス／ペナルティ</h3>
+    <div class="scroll">
+      <table class="tbl">
+        <thead><tr><th>項目</th><th class="n">予選</th><th class="n">決勝</th><th>設計への含意</th></tr></thead>
+        <tbody>
+          <tr><td>⑥ 矢印信号</td><td class="n">—</td><td class="n">+0.5 周/回</td><td><b>矢印の指す側の「狭い道」を通ると加点。</b>予選は進行方向矢印のみ（加点なし）、試走会と決勝はランダムで左右</td></tr>
+          <tr class="hi"><td>⑧ ゴール後駐車</td><td class="n">—</td><td class="n"><b>+2 周</b></td><td><b>スタートと同じ番号の枠</b>に1分以内。駐車モードへは<b>自動で</b>切り替わること</td></tr>
+          <tr><td>⑨ 手動復帰</td><td class="n">+5 s/回<br><small>記録となる3周内でカウント</small></td><td class="n">△0.5 周/回</td><td>「自動復帰できるマシンを優遇」と明記。駐車チャレンジ中の他車衝突のみ<b>ペナルティ無しで手動復帰可</b></td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>救済（再始動）— 自力脱出の時間予算を決めているのはここ</h3>
+    <div class="scroll">
+      <table class="tbl">
+        <caption>救済は参加者から運営へ申請。ペナルティ・救済の判断はすべて審判に委ねられ、レース中に審判の許可なくマシンに触れることは禁止</caption>
+        <thead><tr><th>事例</th><th>対応</th></tr></thead>
+        <tbody>
+          <tr class="hi"><td><b>マシンが3秒以上スタック（前後進の繰り返し）した時</b></td><td rowspan="3">救済（再始動）── その場で審判が回収し、<b>回収した位置から再始動可能</b>。レース時は他車走行状況をみて判断</td></tr>
+          <tr><td>マシンが逆走した時</td></tr>
+          <tr><td>マシンが走行不能（3秒以上）になった時</td></tr>
+          <tr><td>マシンがフライングした時</td><td>再スタートやり直し</td></tr>
+          <tr><td>遠隔操作した時（スタート以外で）／申し出なく再始動した時</td><td><b>失格</b></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="gap ok">
+      <h4>★Q4（最悪実行時間）の裏が取れた — 設計値 2.6 s は規約の 3.0 s と整合する</h4>
+      <p>脱出の時間予算は <b>検出 0.8 s ＋ 脱出 1.80 s ＝ 2.6 s</b> で設計してある。規約の救済発火は<b>「3秒以上スタック」</b>なので、2.6 s &lt; 3.0 s は<b>規約から導かれる合格線</b>だった（v1 では根拠を「救済 3.0 s」と書いていたが、一次資料で確認したのは今回が初めて）。</p>
+      <p>同時に、規約は発火条件を <b>「前後進の繰り返し」</b>と書いている。⇒ <b>脱出動作が往復するだけで3秒経つと、それ自体が救済になる。</b>脱出は「1往復で抜ける」設計でなければならず、リトライ前提の設計は規約上そのまま失点になる。</p>
+    </div>
+
+    <h3>勝敗の優先順位 — 救済回数が同着の並べ替えに効く</h3>
+    <div class="scroll">
+      <table class="tbl">
+        <thead><tr><th class="n">優先</th><th>予選ラウンド</th><th>決勝ラウンド</th></tr></thead>
+        <tbody>
+          <tr><td class="n">①</td><td>3周走行タイム</td><td>合計周回数</td></tr>
+          <tr class="hi"><td class="n">②</td><td><b>救済回数の少なさ</b></td><td><b>救済回数の少なさ</b></td></tr>
+          <tr><td class="n">③</td><td>周回数の多さ（完走できない場合）</td><td>ゴールまでの距離（完走できない場合）</td></tr>
+          <tr><td class="n">④</td><td>ゴールまでの距離（完走できない場合）</td><td>予選タイム</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="prose">⇒ 救済は <b>①の点数（+5 s ／ △0.5 周）と ②の並べ替え</b>の二重に効く。「止まらないこと」への投資は、タイム換算で見積もるより実際には大きい。</p>
+  </div>
+
+  <div class="block">
+    <h2 class="sec">★予選のルールが戦略を決めている — 10分間の試行予算</h2>
+    <div class="gap key">
+      <h4>「1チーム10分内なら何回でも再トライ可。その内の3周最速タイムを採用」</h4>
+      <p>さらに、コース途中で停止した場合は次の2つを<b>選べる</b>：</p>
+      <ul>
+        <li><b>(a) 停止位置のコース中央から再スタート</b> ── 手動復帰ペナルティ +5 s/回 がつく。計測は継続</li>
+        <li><b>(b) スタート地点から再スタート</b> ── <b>計測時間はリセット</b>。ペナルティは無いが、その本は捨てることになる</li>
+      </ul>
+      <p>⇒ 最適戦略は「ペナルティを払って続ける」ではなく <b>「10分という予算の中で、良い本を1本出す」</b>。3周 42 s ＋ 回収・再配置を見込むと <b>1本あたり 60〜90 s、10分で 7〜10 本</b>。1本の途中で止まったら、経過タイムが既にベストを上回っているなら (b) で捨てるほうが期待値が高い。</p>
+      <p><b>設計への含意：</b>「手動復帰0回」は<b>依然として第一の目標</b>だが、理由が変わる。+5 s の罰より、<b>10分の試行予算を1本あたりの所要時間で割った回数</b>のほうが効くからである。⇒ <b>止まったあとの復帰時間（人手の回収・再配置を含む）も設計対象</b>になる。</p>
+    </div>
+  </div>
+
+  <div class="block">
+    <h2 class="sec">投資先の順位 — 得点の形から出る</h2>
+    <div class="scroll">
+      <table class="tbl">
+        <thead><tr><th>投資先</th><th class="n">取り分</th><th>いつ効くか</th><th>優先</th></tr></thead>
+        <tbody>
+          <tr class="hi"><td><b>止まらないこと（⑨の回避）</b></td><td class="n">予選 +5 s/回 ＋ 試行回数<br>決勝 △0.5 周/回 ＋ 順位②</td><td><b>予選から</b></td><td><span class="st st-ok">1</span></td></tr>
+          <tr class="hi"><td><b>3周タイム</b></td><td class="n">予選の順位そのもの</td><td><b>予選から</b></td><td><span class="st st-ok">1</span></td></tr>
+          <tr><td>駐車チャレンジ ⑧</td><td class="n">+2 周（約 28 s 相当）</td><td>決勝のみ</td><td><span class="st st-wip">2</span></td></tr>
+          <tr><td>矢印信号 ⑥</td><td class="n">+0.5 周/回</td><td>決勝のみ（予選は加点なし）</td><td><span class="st st-wip">2</span></td></tr>
+          <tr><td>追い越し</td><td class="n">場合による</td><td>決勝のみ</td><td><span class="st st-todo">3</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="prose">⇒ <b>いま投資すべきは「止まらないこと」と「3周タイム」の2つだけ</b>で、どちらも予選の得点に直結する。駐車・矢印・追い越しは決勝でしか効かず、しかも決勝に進めなければ0点になる。<b>本記録は目標を予選ラウンドに置き、決勝専用の機能には着手しない</b>（計画タブ）。制御モデルの再設計が<b>予選構成から先に立ち上がる</b>設計になっているのは、この順位に合わせたためである。</p>
+  </div>
+
+  <div class="block">
+    <h2 class="sec">v1 から v2 で何を変えたか</h2>
+    <div class="scroll">
+      <table class="tbl">
+        <thead><tr><th>項目</th><th>v1（2026-08-13）</th><th>v2（本記録）</th><th>理由の在処</th></tr></thead>
+        <tbody>
+          <tr class="hi"><td>追従器</td><td>Pure Pursuit（予選）＋ 15本弧の局所プランナ（決勝）</td><td><b>弧長刻み MPPI の1本に統一</b></td><td>M0・M1</td></tr>
+          <tr><td>速度の律速</td><td>摩擦円のみ。幾何上限は「設計の穴」として指摘したが未反映</td><td><b>幾何上限が消える</b>。摩擦円が唯一の拘束に</td><td>M1</td></tr>
+          <tr><td>低速域の挙動</td><td>言及なし</td><td><b>弧長刻み</b>で縮退しきい値 0.39 → 0.09 m/s</td><td>M3</td></tr>
+          <tr><td>コストの重み</td><td>直交表 L12 ＋ (1+1)-ES で実測から決めた5項</td><td><b>許容限界を 1.0 に正規化 → 等価交換レートを宣言</b>して導出した9項</td><td>M4</td></tr>
+          <tr><td>壁の表現</td><td>占有格子 56×48 / 0.05 m の二値判定</td><td><b>符号付き距離場（SDF）＋ 自車3ディスク</b></td><td>M4</td></tr>
+          <tr><td>他車の表現</td><td>占有格子に混ぜて点で見る</td><td><b>カプセル ＋ 経路フレーム外挿</b></td><td>M4</td></tr>
+          <tr><td>走路設計（大回り）</td><td>滑り板 5.7% → 0.0% の参照線設計</td><td><b>そのまま維持。MPPI に委ねない</b></td><td>M5</td></tr>
+          <tr><td>脱出</td><td>ルールベース</td><td><b>そのまま維持</b>（理由が1件増えた）</td><td>M7</td></tr>
+          <tr><td>検証</td><td>3周走行の bench のみ</td><td><b>単体ハーネス（走行ゼロ）を最上流に追加</b></td><td>検証の規律タブ</td></tr>
+          <tr class="hi"><td><b>レギュレーション</b></td><td>二次情報で書いていた</td><td><b>一次資料（△1 版）で全ページ確認。3件確定・1件は誤りを訂正</b></td><td>本タブ・M6・用語タブ</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+</section>
+<!-- ================= 8. 現在地 ================= -->
+<section class="panel" id="p-8" role="tabpanel" aria-labelledby="t-8" hidden>
+
+  <div class="block">
+    <h2 class="sec">現在地 — 何が実測で分かっていて、何がまだ分からないか</h2>
+    <p class="lede">この記録の目的は勝利宣言ではなく、<b>いま分かっていること・分かっていないこと・その区別</b>を残すこと。このタブがその索引になる。詳細は各タブの <b>✅（実測で確定）</b> と <b>✎（実装が設計を訂正した箇所）</b> に置いてある。</p>
+    <div class="scroll">
+      <table class="tbl">
+        <caption>ゲートの通過状況（2026-09-13 時点）。判定線は「計画」タブ</caption>
+        <thead><tr><th>ゲート</th><th>期日</th><th>状況</th><th class="n">実測</th><th>どこに書いてあるか</th></tr></thead>
+        <tbody>
+          <tr><td><b>S0</b> ハーネスと穴掘り</td><td>〜9/26 目安</td><td><span class="st st-ok">主要項目 完了</span></td><td class="n">誤スケール 3件</td><td>計画 S0／検証の規律 ✅</td></tr>
+          <tr><td><b>S1</b> コスト部品＋実装</td><td>〜10/9</td><td><span class="st st-ok">完了</span></td><td class="n">—</td><td>計画 S1／アーキテクチャ ✎</td></tr>
+          <tr class="hi"><td><b>G1</b> 計算量</td><td>10/9 まで</td><td><span class="st st-ok">合格</span>（合格線2 は黄色）</td><td class="n">solve p95 5.1 ms</td><td>M8 ✅</td></tr>
+          <tr><td><b>G2</b> 較正</td><td>10/10</td><td><span class="st st-todo">未</span></td><td class="n">—</td><td>当日メニュー ①〜③</td></tr>
+          <tr><td><b>G3</b> 採否</td><td>10/24</td><td><span class="st st-todo">未</span>（判定線を二段に改訂）</td><td class="n">—</td><td>計画 判定ゲート ✎</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="block">
+    <h2 class="sec">いま言えること — 3つ</h2>
+    <div class="rules">
+      <dl class="rule"><dt>① 追従精度</dt><dd>Q5 を満たすのは MPPI だけ<small>単体ハーネス（実コース壁・プラントにむだ時間＋τ0.06＋レート上限）で cte p95 <b>MPPI 0.160 ／ PP 0.225</b>。合格線 0.195 の内と外。ジッタも MPPI が低い（0.012 vs 0.015）</small></dd></dl>
+      <dl class="rule"><dt>② 計算量</dt><dd>96×15 は Jetson に載る<small>solve p95 <b>5.1 ms</b>（&lt; 20 ms）。AIチャレンジ構成 256×33 は 19.4 ms で<b>この車では初日から成立しない</b> ── K を 0.375 倍に落とす判断が実測で裏づいた</small></dd></dl>
+      <dl class="rule"><dt>③ タイム</dt><dd>sim では同等<small>3周 <b>MPPI 38.8 s ／ 現行 38.4 s</b>（差はノイズ内）、両者 救済0・接触0。<b>「1.86 倍の余地」はタイムとしては現れなかった</b> ── 現行スタックが既に a<sub>y,limit</sub> 98% で幾何上限の外を走っているため</small></dd></dl>
+    </div>
+    <div class="gap key">
+      <h4>★この3つから出る結論 — MPPI の勝ち分は「速さ」ではなく「同じ速さを安全余裕つきで出せること」</h4>
+      <p>現行スタックは <b>追従誤差を犠牲にしてタイムを出している</b>（cte p95 0.225 &gt; Q5 0.195）。sim は衝突物理が弱いのでこれが失点にならないが、実車では走路幅 1.40 m・狭い道 0.65 m の余裕を直接食い、<b>手動復帰（予選 +5 s ＋ 試行回数の損失）</b>として現れる。</p>
+      <p>⇒ だから <b>G3 の判定線を「タイムで上回る」から二段（安全→タイム→追従精度）に改訂した</b>（計画タブ）。予選で負ける原因はタイムではなく止まることだからである。</p>
+    </div>
+  </div>
+
+  <div class="block">
+    <h2 class="sec">★実装が設計を訂正した箇所 — 索引</h2>
+    <p class="lede">v2 の設計値のうち <b>7件</b>が実装・実測で覆った。<b>うち2件は「機構が原理的に発動しない」型で、走行ゼロのコスト分解と陽性対照だけで検出できた</b> ── 3段の漏斗の狙いどおり。本文には ✎ 印で当該箇所に直接書いてある。</p>
+    <div class="scroll">
+      <table class="tbl">
+        <thead><tr><th>#</th><th>項目</th><th>設計値 → 実装値</th><th>なぜ覆ったか</th><th>在処</th></tr></thead>
+        <tbody>
+          <tr class="hi"><td class="n">1</td><td><b>λ（温度）</b></td><td class="n">3.0 固定 → <b>N<sub>eff</sub> 狙い 15% の自動調整</b></td><td>コスト分散が直線とヘアピンで2桁動くため、どの固定 λ も帯を保てない</td><td>M2 諸元・M10③</td></tr>
+          <tr class="hi"><td class="n">2</td><td><b>w_dsteer</b></td><td class="n">400（Δδ 0.05）→ <b>44（Δδ 0.15）</b></td><td>許容 0.05 rad/step は<b>サーボ実力の 1/8</b>で、ヘアピンの切り込みを原理的に殺していた</td><td>M4 重み表</td></tr>
+          <tr class="hi"><td class="n">3</td><td><b>速度コスト</b></td><td class="n">対称 → <b>目標未満側 ×0.25</b></td><td>対称だと「止まって避ける」が「接触して突き抜ける」より高くつき、<b>正面の静止他車で原理的に減速しない</b></td><td>M4 重み表</td></tr>
+          <tr><td class="n">4</td><td>rollout_a_max</td><td class="n">0.35 → <b>加速 1.2 ／ 減速 2.5</b></td><td>0.35 では予測内の速度がほぼ動かず、速度コストがサンプル間で無差別になる</td><td>M2 諸元</td></tr>
+          <tr><td class="n">5</td><td>速度列のウォームスタート</td><td class="n">あり → <b>廃止（舵のみ）</b></td><td>u_nom の速度行が高止まりする。持続的な制動は上流の v_target の仕事</td><td>M2 諸元</td></tr>
+          <tr><td class="n">6</td><td>wall_sdf_node</td><td class="n">独立ノード → <b>controller 内で距離変換</b></td><td>2688 セルの EDT はマイクロ秒。float 格子を 15 Hz でシリアライズする往復のほうが高い</td><td>アーキテクチャ ノード表</td></tr>
+          <tr><td class="n">7</td><td>O(1) 最近傍格子</td><td class="n">新設 → <b>不要</b></td><td><code>route_guide</code> が車体座標の前方断片 17 点を既に出しており総当たりで足りる</td><td>SS2・F2</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="gap ok">
+      <h4>★2・3 は「v2 の宣言値そのもの」に居た ── コスト分解は自分の設計にも向ける</h4>
+      <p>M4 の重みは「許容限界を 1.0 に正規化 ＋ 等価交換レートを宣言」という手続きで導いた。手続きは正しかったが、<b>入力にした許容限界（Δδ 0.05 rad/step）と宣言（速度は対称でよい）が現実と合っていなかった</b>。AIチャレンジ側が <code>w_obs</code> で踏んだ「一桁小さい」穴と同型のものが、<b>こちらの新設計にも最初から居た</b>ということ。</p>
+      <p>⇒ 規律に1条：<b>コスト分解と陽性対照は、現行実装の検査だけでなく、新しく書いた設計の検査にも最初に向ける。</b></p>
+    </div>
+  </div>
+
+  <div class="block">
+    <h2 class="sec">まだ言えていないこと</h2>
+    <div class="gap hot">
+      <h4>⚠️ sim の数値はすべて相対比較専用 — 較正3項目（10/10）が唯一のブロッカー</h4>
+      <p>μ は材質見積り、タイヤ径・総減速比・舵の実現率は未実測。<b>MPPI ではロールアウトが車両モデルそのもの</b>なので、ここがずれると全部ずれる。sim で出た 38.8 s も 0.160 m も<b>「同じ sim の上での相対」</b>であって実車の予測ではない（M9）。</p>
+    </div>
+    <div class="gap hot">
+      <h4>⚠️ G1 合格線2（他ノード ≥ 29.5 Hz）はまだ黄色</h4>
+      <p>sim フル構成（物理 100 Hz ＋ カメラ描画を同居）では solve p95 が 20〜27 ms に達し、縮退の往復が起きた（機構は設計どおり動作）。カメラ<b>描画</b>は実車に無い負荷だが、C5 の変更で<b>予選からデバッグ録画を行う</b>と決めたので、<b>録画の負荷は実車にも乗る</b>。⇒ 本判定は S5 の走行前チェック（録画を有効にした実運用状態で 29.5 Hz）。</p>
+    </div>
+    <div class="gap">
+      <h4>⚠️ Q5 の許容追従誤差 0.195 m は、内訳が追えない</h4>
+      <p>定義文は「コリドー半幅から壁下限を引いた残り」だが、コリドー半幅 0.300 − 壁下限 0.123 ＝ <b>0.177</b> で式が合わない。0.195 は v1 から引き継いだ値である。実測は MPPI 0.160／PP 0.225 なので<b>どちらの線でも合否は変わらない</b>が、<b>定義と数字が一致していないのは台帳の規律違反</b>。0.177 に引き直すなら w_cte も 26.3 → 31.9 に連動する ⇒ 10/10 の較正後、S3 の重み掃引に合わせて片付ける。</p>
+    </div>
+    <div class="gap">
+      <h4>⚠️ 幅ゲートの空き幅入力は sim では検証できない</h4>
+      <p>骨格は実装済み（<code>overtake_gate.py</code>・MODE_FINAL のみ着手・予選では無風）だが、sim の他車は<b>1台・衝突物理なし</b>で、空き幅がコーナーで過大に出る。実車の LiDAR クラスタでの再設計と「狭い道は地図で不許可」の条件（M6）は<b>決勝前の残作業</b>。3台の検証は実車でしかできない。</p>
+    </div>
+  </div>
+
+  <div class="block">
+    <h2 class="sec">★確認が要る事実 — 本台帳が仮定で埋めている箇所</h2>
+    <p class="lede">台帳の規律：<b>裏が取れていないことは、取れていないと書く。</b>以下は本台帳の中で唯一「実測でも一次資料でもない」部分で、確定させるまで下流の判断を固めない。</p>
+    <div class="gap ok">
+      <h4>✅ ① 解決 — 日程と8ギミックを一次資料で確定（2026-09-13）</h4>
+      <p>レギュレーション（△1 版・全35ページ）を目次から全ページ棚卸しした。<b>前版で抜けていたのは ①トンネル と ⑤狭い道 の2つ</b>で、どちらも設計に効く（トンネル＝漆黒シートによる LiDAR の失報リスク、狭い道＝追い越しが成立しない唯一の区間）。日程・救済条件・勝敗の優先順位も確定 ⇒ 概要タブ／アーキテクチャタブ。</p>
+      <p><b>教訓が1つ増えた：</b>「対策を持っているギミック」を数えて8個あると思い込んでいた。<b>手元の対策リストを原典の代わりにしない</b> ── AIチャレンジが当日手順のページを1枚読み落とした失敗と同型である。</p>
+    </div>
+    <div class="gap hot">
+      <h4>② タイムの基準値が2系統ある — どちらが現行既定か</h4>
+      <div class="scroll">
+        <table class="tbl">
+          <thead><tr><th>出典</th><th class="n">3周タイム</th><th class="n">1周</th><th>用途</th></tr></thead>
+          <tbody>
+            <tr><td>速度掃引の到達点（ay_limit 86%）</td><td class="n">42.10 s</td><td class="n">14.19 s</td><td><span class="st st-ng">失効</span> 2026-09-13</td></tr>
+            <tr><td><code>bench_baseline.json</code> / qualify_nocam</td><td class="n">70.35 s</td><td class="n">23.445 s</td><td><span class="st st-ng">失効</span> 速度追い込み前の古い基準</td></tr>
+            <tr class="hi"><td><b>同一コード・現行設定で測り直し（2026-09-13）</b></td><td class="n"><b>38.4 s</b></td><td class="n"><b>12.8 s</b></td><td><span class="st st-ok">現行基準</span> 局所プランナ＋PP・救済0</td></tr>
+            <tr class="hi"><td><b>同上・MPPI（弧長刻み）</b></td><td class="n"><b>38.8 s</b></td><td class="n"><b>12.9 s</b></td><td><span class="st st-ok">現行基準</span> 同等（差はノイズ内）</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>この2つは<b>別のシナリオ設定（走路・車両設定）の値</b>で、直接は比べられない。本台帳では <b>42.10 s を周回数換算に、70.35 s を構成間の相対比較にしか使っていない</b>。⇒ repo でどちらが現行既定かを確定させること。混ぜて論じると、AIチャレンジ側が踏んだ<b>「測った量が使われる量と違う」</b>と同じ穴になる。</p>
+      <p><b>✅ 解決（2026-09-13 実測）：</b><code>bench_baseline.json</code> の 70.35 s は<b>速度追い込み前の古い基準</b>だった。同一コード・現行設定で測り直すと、現行スタック（局所プランナ＋PP）の qualify_nocam は <b>38.4 s（12.8 s/周・救済0）</b>。この穴は実際に踏んだ ── 最初の MPPI 実測 42.9 s を古い基準 70.35 と比べて「−27.5 s 改善」と読みかけ、use_mppi だけ切り替えた A/B で初めて「現行より 4.5 s 遅い」が見えた（そこから掃引で 38.8 s まで詰めた）。⇒ <b>比較は常に同一セッションの A/B で取り、<code>bench_baseline.json</code> は全シナリオで再保存すること（未実施）。</b></p>
+    </div>
+    <div class="gap hot">
+      <h4>⚠️ ③ 解決、ただし<b>前版の結論が誤りだった</b> — 比べる相手を間違えていた</h4>
+      <p>前版は追い越し必要幅 0.705 m を <code>route.yaml</code> の<b>コリドー幅 0.600 m</b>（＝参照線の設計値）と比べて「0.105 m 不足、追い越しはコリドーの外へ出る動作」と結論していた。一次資料の寸法図では <b>主通路 1.40 m</b> で、追い越しは<b>余裕 0.695 m をもって成立する</b>。</p>
+      <p>成立しないのは <b>狭い道（レーン幅 0.65 m、不足 0.055 m）だけ</b>。⇒ 幅ゲートは「空き幅の実測」ではなく<b>「狭い道の区間かどうか」という地図の条件</b>で決まる（＝誤検出しない）。M6 を訂正済み。</p>
+      <p><b>規律に1条追加：</b>幾何の判定に使う寸法は、必ず一次資料（規約の寸法図）から取る。<b>repo の設定値を物理量の代用にしない。</b></p>
+    </div>
+    <div class="gap hot">
+      <h4>⚠️ ③b 新規 — トンネルの漆黒シートに対する LiDAR／ToF の反射が未知</h4>
+      <p>①トンネルは SUS 骨組みに<b>無反射・不透明・ベルベット材質の黒シート</b>を被せたもの。近赤外の戻りが桁で落ちれば、195×195 cm の区間で<b>壁が検出できず、MPPI の壁コストが 0 になる</b>。⇒ <b>本記録で最大の未評価リスク。</b>Phase 2（試走会）の最優先測定項目にした。詳細はアーキテクチャタブ。</p>
+    </div>
+    <div class="gap">
+      <h4>④ 較正3項目（M0 理由①・Phase 2）</h4>
+      <p>舵の実現率とサーボ時定数／μ／タイヤ径・総減速比。<b>MPPI の可否がこれ1つに掛かっている。</b></p>
+    </div>
+  </div>
+
+</section>
+
+<!-- ================= 1. 要求 ================= -->
+<section class="panel" id="p-1" role="tabpanel" aria-labelledby="t-1" hidden>
+
+  <div class="block">
+    <h2 class="sec">要求モデル — 得点の形から逆に引いた</h2>
+    <p class="lede">目標は競技の加減点表から機械的に出る。ここを勘で書くと、あとで「効くか」を測る基準が無くなる。v1 の採番を維持したまま、v2 の設計判断に合わせて文言を整理した。</p>
+    <p class="prose"><b>目的</b>：無制限部門 決勝ラウンドの得点（3分間の周回数 ＋ 駐車 ＋ 矢印 − 手動復帰）を最大化する。<b>予選は未出走（11/7・8）。</b>決勝に進めなければ駐車も矢印も0点なので、<b>投資の優先順位は「止まらないこと」と「3周タイム」</b>にある（概要タブ）。同じ追従器で走るため、予選構成も本記録の対象に含める。</p>
+  </div>
+
+  <div class="block">
+    <h3>目標 G1〜G4 — 得点源ごとに1つ</h3>
+    <p class="prose">★<b>当面の対象は G1・G2 の2つだけ。</b>G3・G4 は決勝でしか得点にならず、決勝に進めなければ 0 点なので、<b>予選を通ってから着手する</b>（計画タブ）。要求としては残す ── 追従器を1つに統一してあるので、後から<b>入力と設定を足すだけ</b>で乗るからである。</p>
+    <div class="rules">
+      <dl class="rule"><dt>G1</dt><dd>周回を速く・確実に回る<small>予選は3周タイム、決勝は3分間の周回数。<b>1周 12.8 s ＝ 14.1 周</b>が現状（sim・2026-09-13 実測。1周 14.19 s は速度追い込み前の古い値）</small></dd></dl>
+      <dl class="rule"><dt>G2</dt><dd>救済・手動復帰を0回に保つ<small>予選 +5 s／回、決勝 △0.5 周／回。加えて<b>勝敗の優先順位②が「救済回数の少なさ」</b>なので二重に効く。救済の発火は「3秒以上スタック（前後進の繰り返し）」</small></dd></dl>
+      <dl class="rule"><dt>G3 <span class="st st-todo">決勝まで保留</span></dt><dd>駐車チャレンジを成功させる<small>決勝のみ。+2 周 ＝ 約28 s 相当。<b>スタートと同じ番号の枠</b>に1分以内、<b>駐車モードへは自動で切り替わること</b>、駆動モーターは自律停止（持ち上げ確認あり）、<b>逆走不可・バックのみ可</b></small></dd></dl>
+      <dl class="rule"><dt>G4 <span class="st st-todo">決勝まで保留</span></dt><dd>矢印の指す側の「狭い道」を通る<small>決勝のみ。+0.5 周／回。予選は進行方向矢印のみで加点なし。LED 掲示板 93×19 cm、左／右／中の3パターンを<b>最も薄い色で表示</b> ── 検出が難しい条件が本番</small></dd></dl>
+    </div>
+  </div>
+
+  <div class="block">
+    <h3>機能要求 F1〜F10</h3>
+    <div class="scroll">
+      <table class="tbl">
+        <thead><tr><th>ID</th><th>機能</th><th>主たる入力</th><th>対応 G</th><th>v2 での変更</th></tr></thead>
+        <tbody>
+          <tr><td>F1</td><td>自己位置を推定する</td><td>LiDAR ＋ IMU ＋ 車輪速</td><td>G1 G2</td><td>—</td></tr>
+          <tr><td>F2</td><td>参照線を保持し現在地を対応づける</td><td>route.yaml（522点／30.912 m）</td><td>G1</td><td>✎ <b>O(1) 格子は不要</b>（前方断片 17 点の総当たりで足りる）</td></tr>
+          <tr><td>F3</td><td>走路境界と障害物を検出する</td><td>LiDAR ＋ ToF×4 ＋ 超音波×2</td><td>G1 G2</td><td><b>占有格子 → SDF に前処理</b></td></tr>
+          <tr><td>F4</td><td>目標速度を生成する</td><td>参照線の曲率 ＋ 路面 μ</td><td>G1</td><td><b>幾何由来の制約が消える</b>（M1）</td></tr>
+          <tr class="hi"><td>F5</td><td><b>操舵・加速指令を生成する</b></td><td>上記すべて</td><td>G1 G2 G3</td><td><b>Pure Pursuit → 弧長刻み MPPI</b></td></tr>
+          <tr><td>F6</td><td>他車を検出し追い越し／追走を判断する</td><td>LiDAR クラスタ</td><td>G1</td><td><b>幅ゲートを判断層として分離</b></td></tr>
+          <tr><td>F7</td><td><b>矢印を検出し、指す側の狭い道を選ぶ</b></td><td>カメラ（決勝のみ）</td><td>G4</td><td><b>「減速」ではなく<u>経路選択</u>の問題だった</b></td></tr>
+          <tr><td>F8</td><td>駐車枠を検出し、<b>自動で駐車モードへ移り</b>停車する</td><td>LiDAR ＋ カメラ</td><td>G3</td><td><b>同じソルバの σ 絞り設定で実現。自動切替は規約上の要求</b></td></tr>
+          <tr><td>F9</td><td>スタックを検出し脱出する</td><td>車輪速 ＋ IMU ＋ 指令履歴</td><td>G2</td><td>ルールベース維持（M7）</td></tr>
+          <tr><td>F10</td><td>指令を車両に伝達し、通信断で安全停止する</td><td>6 byte 固定フレーム</td><td>G2</td><td>—</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="block">
+    <h3>品質要求 Q1〜Q6 — すべて「測れる形」で書く</h3>
+    <div class="scroll">
+      <table class="tbl">
+        <caption>台帳の規律：合格線を数値で書けない品質要求は書かない。測れないものは掃引しても判定できない（AIチャレンジ D4c の前例）</caption>
+        <thead><tr><th>ID</th><th>品質</th><th class="n">合格線</th><th>測り方</th></tr></thead>
+        <tbody>
+          <tr class="hi"><td>Q1</td><td>応答性</td><td class="n">solve p95 &lt; 20 ms<br>周期 ≥ 29.5 Hz</td><td>Jetson 実機で <code>bench_mppi</code> 相当を (K,N) 掃引</td></tr>
+          <tr><td>Q2</td><td>安全余裕</td><td class="n">壁余裕 ≥ 0.123 m</td><td>自車半幅 0.095 ＋ ヨー張り出し p90 0.028（M6）</td></tr>
+          <tr><td>Q3</td><td>確定性</td><td class="n">同一 seed で bit-exact</td><td>ソルバを ROS 非依存の純関数に閉じ込め、seed を引数化</td></tr>
+          <tr><td>Q4</td><td>最悪実行時間</td><td class="n">検出 0.8 ＋ 脱出 1.80 ＝ 2.6 s &lt; 3.0 s</td><td>脱出はルールベースなので設計時に確定する</td></tr>
+          <tr><td>Q5</td><td>追従精度</td><td class="n">参照線偏差 p95 ≤ 0.195 m</td><td>⚠️ <b>内訳が追えない</b>：コリドー半幅 0.300 − 壁下限 0.123 ＝ <b>0.177</b> で式が合わない。0.195 は v1 から引き継いだ値（現在地タブ）。実測は MPPI 0.160／PP 0.225 なので<b>どちらの線でも合否は変わらない</b></td></tr>
+          <tr><td>Q6</td><td>可用性</td><td class="n">制御は LiDAR 系だけで成立<br>カメラ欠落でタイム悪化なし</td><td>✎ <b>2026-09-13 更新。</b>C5 の変更でカメラは<b>制御パスに入らない</b>ので自明に成立する。実測（同一コード・現行設定）：nocam <b>38.4 s</b> ／ 全センサ <b>40.6 s</b> ── カメラ搭載で 2.2 s 遅いのは描画・録画の負荷。<b>旧記載の 70.35／71.15 s は速度追い込み前の古い基準</b> <span class="st st-ok">達成</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="gap">
+      <h4>Q1 と Q3 は v2 で新設した — MPPI を入れる代償として明示する</h4>
+      <p>Pure Pursuit には応答性の問題が無く（純関数・数十マイクロ秒）、確定性も自明だった。MPPI はどちらも<b>設計で守らなければ失う</b>性質なので、品質要求として立てて合格線を先に決める。Q1 を満たせなければ MPPI は不採用にし、Phase 1 の成果（SDF・3ディスク・カプセル）だけを残す。</p>
+    </div>
+  </div>
+
+  <div class="block">
+    <h3>制約 C1〜C7</h3>
+    <div class="rules">
+      <dl class="rule"><dt>C1 競技規約</dt><dd>完全自律<small>外部からの制御は不可／車両位置を特定できる通信機器の設置は不可／センサ類は車両内で全て完結／車両の一部が常に接地／コース外上空に出ない／<b>接地部分が全てゴールラインを超えること</b>／遠隔操作（スタート以外）と申し出なき再始動は<b>失格</b></small></dd></dl>
+      <dl class="rule"><dt>C2 車体</dt><dd>470 × 220 × 300 mm 以内<small>実車幅は 0.190 m（半幅 0.095）。他車は規定最大を仮定して安全側に置く</small></dd></dl>
+      <dl class="rule"><dt>C3 機構</dt><dd>タミヤ M-05 前輪駆動<small>ホイールベース 0.210 m、δ<sub>max</sub> 0.42 rad ⇒ R<sub>min</sub> 0.470 m、k<sub>max</sub> 2.13 1/m</small></dd></dl>
+      <dl class="rule"><dt>C4 計算機</dt><dd>Jetson Orin Nano<small>知覚・計画・BT・制御を同居させている。MPPI の計算量はここが天井</small></dd></dl>
+      <dl class="rule"><dt>C5 予選</dt><dd>カメラを制御に使わない<small>MPPI の入力は LiDAR 由来の SDF ＋ 自己位置 ＋ IMU ＋ 車輪速のみ。<b>✎ 2026-09-13 変更：カメラ自体は予選でも搭載し、rosbag と併せてデバッグ録画する</b>（映像で状況把握するため。制御パスには入れない ── sim でも RViz に映像を常時表示する構成にした）</small></dd></dl>
+      <dl class="rule"><dt>C6 下位制御</dt><dd>Arduino Nano V3（SRAM 2 KB）<small>6 byte 固定フレーム／XOR 検査／300 ms 失効／ESC 後退の中立 120 ms</small></dd></dl>
+      <dl class="rule"><dt>C7 検証資源</dt><dd>試走会と走行枠が有限<small>★これが「追従器を1つに統一する」最大の理由。錬成を2系統に割ると掃引の本数が2倍になる</small></dd></dl>
+    </div>
+  </div>
+
+  <div class="block">
+    <h3>ユースケース UC1〜UC9 と、詳細化の対象</h3>
+    <div class="scroll">
+      <table class="tbl">
+        <thead><tr><th>ID</th><th>ユースケース</th><th>予選</th><th>決勝</th><th>実行主体（v2）</th></tr></thead>
+        <tbody>
+          <tr><td>UC1</td><td>レースを開始する</td><td>○</td><td>○</td><td>BT（Arm → Start）</td></tr>
+          <tr class="hi"><td>UC2</td><td><b>参照線を追従する</b></td><td>○</td><td>○</td><td><b>MPPI（他車項なし／あり）</b></td></tr>
+          <tr><td>UC3</td><td>ギミック区間を通過する</td><td>○</td><td>○</td><td>参照線設計 ＋ 速度上限テーブル</td></tr>
+          <tr><td>UC4</td><td>壁・障害物を避ける</td><td>○</td><td>○</td><td>MPPI（壁 SDF 項）</td></tr>
+          <tr><td>UC5</td><td><b>矢印の指す側の狭い道を通る</b></td><td>—</td><td>○</td><td>知覚 → <b>参照線の分岐選択</b>として MPPI へ</td></tr>
+          <tr><td>UC6</td><td>スタックから脱出する</td><td>○</td><td>○</td><td>ルールベース（BT が MPPI を止める）</td></tr>
+          <tr class="hi"><td>UC7</td><td><b>他車を追い越す／追走する</b></td><td>—</td><td>○</td><td><b>判断層（幅ゲート）＋ MPPI（他車項）</b></td></tr>
+          <tr><td>UC8</td><td>駐車チャレンジを行う</td><td>—</td><td>○</td><td>MPPI（σ 絞り・v 上限 0.3・<b>逆走禁止／後退可</b>）</td></tr>
+          <tr><td>UC9</td><td>安全停止する</td><td>○</td><td>○</td><td><code>cmd_arbiter</code>（単一安全漏斗）</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="gap ok">
+      <h4>★v1 との一貫性 — UC2・UC4・UC7・UC8 の実行主体が1つに寄った</h4>
+      <p>v1 では UC2 が Pure Pursuit、UC4 と UC7 が 15本弧の局所プランナ、UC8 が別の駐車制御と、<b>4つのユースケースに3つの方式</b>が割り当たっていた。v2 では 4つとも MPPI が受け持ち、<b>違いは「他車項の入力があるか」「σ と速度上限の設定値」だけ</b>になる。これが「錬成に連続性を持たせる」の技術的な中身である。</p>
+    </div>
+  </div>
+
+</section>
+<!-- ================= 2. アーキテクチャ ================= -->
+<section class="panel" id="p-2" role="tabpanel" aria-labelledby="t-2" hidden>
+
+  <div class="block">
+    <h2 class="sec">全体構成 — 5層と、権限が1本に絞られる出口</h2>
+    <p class="lede">層の数は v1 から変えていない。変わったのは <b>③実行層の中身が MPPI 1本になり、④復帰層との権限の切り分けが明示された</b>こと。指令の出口は最後まで1つ（<code>cmd_arbiter</code>）で、これは安全の設計であると同時に <b>「錬成の結果が必ず同じ場所を通る」</b>ことの保証でもある。</p>
+
+    <div class="stack">
+      <div class="layer a"><div class="lt">① 知覚・自己位置 — どこに居るか／周りに何があるか</div>
+        <div class="ld">LiDAR スキャンマッチングで自己位置、占有格子 56×48 / 0.05 m、そこから <b>符号付き距離場（SDF）</b>、LiDAR クラスタで他車</div>
+        <div class="lp">minicar_perception ／ 40 Hz（LiDAR）→ 占有格子 15 Hz → SDF 15 Hz</div></div>
+      <div class="layer b"><div class="lt">② 判断層 — やるかどうかを決める（新設）</div>
+        <div class="ld"><b>幅ゲート</b>：前の車の横を通るのに要る幅 0.705 m と、実際に空いている幅を比べ、足りなければ<b>着手しない</b>。結果は MPPI へ <b>横方向の目標オフセット1本</b>として渡る</div>
+        <div class="lp">minicar_planning/overtake_gate ／ 15 Hz ／ 決勝のみ有効</div></div>
+      <div class="layer c"><div class="lt">③ 実行層 — どう動かすかを決める（MPPI・唯一の追従器）</div>
+        <div class="ld">K=96 本の操舵・速度列を<b>弧長で刻んで</b>転がし、壁 SDF・他車カプセル・追従・速度・入力のコストで採点し、指数重み平均の<b>先頭1手だけ</b>を出す</div>
+        <div class="lp">minicar_control/mppi_controller（ROS）＋ mppi_core.py（★ROS 非依存の純関数）／ 30 Hz</div></div>
+      <div class="layer d"><div class="lt">④ 見張りと復帰 — 前提が壊れたときだけ動く</div>
+        <div class="ld">スタック検出（車輪速 ＋ IMU ＋ 指令履歴）→ <b>ルールベース脱出</b>。BT が MPPI を<b>止めてから</b>動くので、両者が同時に舵を出すことはない</div>
+        <div class="lp">minicar_control/recovery ＋ BT（py_trees・reactive Selector・memory=False）</div></div>
+      <div class="layer"><div class="lt">⑤ 車両インタフェース — 単一の安全漏斗</div>
+        <div class="ld"><code>cmd_arbiter</code> 50 Hz が、上流のどれが有効でも<b>最後に必ず通る1点</b>。飽和・レート制限・失効監視をここだけで持つ</div>
+        <div class="lp">6 byte 固定フレーム／XOR 検査／300 ms 失効で停止／ESC 後退の中立 120 ms（Arduino Nano V3・SRAM 2 KB）</div></div>
+    </div>
+
+    <div class="gap key">
+      <h4>★二層の権限分離 — AIチャレンジ側の中心的論点をそのまま持ち込む</h4>
+      <p>判断層が「行け」と言っても、<b>MPPI が安全コストで寄らなければ通らない</b>。逆に判断層が「行くな」と言えば <b>MPPI は何もしない</b>。境界を通る情報は<b>横オフセット1本だけ</b>に限る。</p>
+      <p>この分離が無いと、追い越しが通らなかったときに「判断が悪いのか、コストが重いのか」が切り分けられない。AIチャレンジ側は判断層のつまみを動かす試みが <b>7件すべて不採用</b>になっており、実利は実行層（低速縮退）の側にあった ── 分離してあったから、そう言えた。</p>
+      <p class="src">出典：finals_brushup_dossier.html「判断層との境界、そして触っていないつまみ」</p>
+    </div>
+  </div>
+
+  <div class="block">
+    <h2 class="sec">論理サブシステム SS1〜SS9</h2>
+    <div class="scroll">
+      <table class="tbl">
+        <thead><tr><th>ID</th><th>サブシステム</th><th>責務</th><th>提供インタフェース</th><th>v2 の変更</th></tr></thead>
+        <tbody>
+          <tr><td>SS1</td><td>自己位置推定</td><td>地図上の (x, y, ψ) と信頼度</td><td><code>/odom</code>・<code>/pose</code></td><td>—</td></tr>
+          <tr><td>SS2</td><td>参照線管理</td><td>522 点の線と、最近傍点の O(1) 検索</td><td><code>ReferenceArrays</code></td><td>✎ <b>最近傍格子は不要だった</b> ── <code>route_guide</code> が車体座標の前方断片（17 点）を既に出しており総当たりで足りる</td></tr>
+          <tr><td>SS3</td><td>環境認識</td><td>占有格子 → <b>SDF</b>、他車クラスタ</td><td><code>/grid</code>・<code>/sdf</code>・<code>/rivals</code></td><td><b>SDF と他車を分離</b></td></tr>
+          <tr><td>SS4</td><td>速度計画</td><td>曲率と路面 μ から目標速度</td><td><code>/target_speed</code></td><td><b>幾何制約が不要になる</b></td></tr>
+          <tr class="hi"><td>SS5</td><td><b>経路追従</b></td><td>操舵角と加速度を決める</td><td><code>ControllerBase</code></td><td><b>Pure Pursuit → MPPI</b></td></tr>
+          <tr><td>SS6</td><td>行動調停</td><td>有効なコントローラを1つだけ選ぶ</td><td>BT ブラックボード</td><td>—</td></tr>
+          <tr><td>SS7</td><td>復帰</td><td>スタック検出と脱出手順</td><td><code>ControllerBase</code></td><td>—</td></tr>
+          <tr><td>SS8</td><td>車両インタフェース</td><td>飽和・失効・シリアル送信</td><td><code>/cmd</code> → serial</td><td>—</td></tr>
+          <tr><td>SS9</td><td>記録・診断</td><td>★<b>陽性対照カウンタ</b>と N<sub>eff</sub> の記録</td><td><code>/diag</code></td><td><b>大幅に追加</b></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="prose">SS5 が<b>1つのインタフェース（<code>ControllerBase</code>）の実装が差し替わるだけ</b>になっているのは v1 からの設計で、MPPI を足すのに上流・下流を触らずに済んだのはこれのおかげ。v1 の「移行の口を用意しておく」という判断が、そのまま v2 で回収された形になる。</p>
+  </div>
+
+  <div class="block">
+    <h2 class="sec">LiDAR の3用途 — 1台のセンサを3つの層で使い分ける</h2>
+    <div class="split">
+      <div><h4>① 自己位置（SS1）</h4>
+        <ul><li>スキャンマッチングで (x, y, ψ)</li><li>270° / 0.25° / 40 Hz ＝ 1080 点</li><li><b>失うと全部ずれる</b>ので最優先</li></ul></div>
+      <div><h4>② 走路境界 → SDF（SS3）</h4>
+        <ul><li>占有格子 56×48 / 0.05 m ＝ 2688 セル</li><li><code>distance_transform_edt</code> 1回で距離場</li><li>MPPI の壁コストの<b>唯一の入力</b></li></ul></div>
+      <div><h4>③ 他車クラスタ（SS3）</h4>
+        <ul><li>格子上の連結成分 → 重心と速度</li><li><b>カプセル</b>（線分 0.250 ＋ r 0.110）に当てる</li><li>決勝のみ。予選は空リスト</li></ul></div>
+    </div>
+    <div class="gap">
+      <h4>用途を分けておく理由 — 劣化が伝播しないようにする</h4>
+      <p>3用途を1つのノードで混ぜると、他車クラスタの誤検出が自己位置を壊す。v1 の実測で <b><code>/odom</code> 欠測 10.38 s（実走 3.84 m）</b>という事故があり、これが救済 8 回 127.76 s の主因だった。SS1 と SS3 を別トピックに分け、SS3 が欠落しても SS1 は動く構成にしてある。</p>
+    </div>
+  </div>
+
+  <div class="block">
+    <h2 class="sec">コースの8ギミック — 一次資料で確定（2026-09-13）</h2>
+    <p class="lede">コース全体は <b>10.30 m × 5.60+ m</b>、主通路幅 <b>1.40 m</b>、床はパンチカーペット（濃いグレー）、壁は木材（高さ 89 mm）＋支柱46本。以下はレギュレーションの解説ページから取った寸法で、推測を含まない。</p>
+    <div class="scroll">
+      <table class="tbl">
+        <thead><tr><th class="n">#</th><th>ギミック</th><th class="n">寸法・仕様</th><th>知覚への影響</th><th>対策</th></tr></thead>
+        <tbody>
+          <tr class="hi"><td class="n">①</td><td><b>トンネル</b></td><td class="n">195 × 195 cm・高さ 133 cm<br>上部 OPEN</td><td><b>SUS骨組みに漆黒シート（無反射・不透明・ベルベット材質）</b>。赤外レーザーの戻りが極端に弱く、<b>壁が「無い」ように見える恐れ</b>。内部は暗くカメラも効かない</td><td><span class="st st-ng">未対策</span> ★下記</td></tr>
+          <tr><td class="n">②</td><td>坂道ショートカット</td><td class="n">210 × 110 cm<br><b>段差 1 cm</b> ＋ スロープ</td><td>ピッチ変化で LiDAR 面が傾く。車体地上高との干渉</td><td>参照線で 2.7% のみ通過。速度上限テーブル</td></tr>
+          <tr><td class="n">③</td><td>ライトかく乱ゾーン</td><td class="n">曲がり角中心・<b>高さ 40 cm</b><br>ステージライト 7 パターン</td><td>全高 300 mm の車体より<b>上から照射</b>。カメラに直射。LiDAR も強光で外乱を受け得る</td><td>予選はカメラ非搭載（C5）。決勝は露出固定＋ROI</td></tr>
+          <tr><td class="n">④</td><td>低 μ ／ 高 μ 路</td><td class="n">人工芝 90 ＋ 低μ 50+50 ＋ 人工芝 90 cm<br>奥行 85／100 cm</td><td>—</td><td><b>参照線設計</b>で低μ 5.7%→0.0%、人工芝は通る（M5）</td></tr>
+          <tr class="hi"><td class="n">⑤</td><td><b>狭い道</b></td><td class="n"><b>レーン幅 0.65 m</b> × 左右2本<br>試走会・予選・決勝すべてで設置</td><td>—</td><td>★<b>追い越し必要幅 0.705 m が入らない唯一の区間</b>（M6）。幅ゲートは地図で判定</td></tr>
+          <tr><td class="n">⑥</td><td>矢印信号</td><td class="n">LED 掲示板 93 × 19 cm<br>左／右／中の3パターン</td><td><b>「最も薄い色」で表示</b>される ── 検出が難しい条件が本番</td><td>決勝のみ加点（+0.5 周/回）。予選は進行方向矢印のみ</td></tr>
+          <tr><td class="n">⑦</td><td>でこぼこ道</td><td class="n">滑り止めマット 40×80 cm × 4 枚<br>＝ 80 × 160 cm</td><td>ヨー雑音・車輪速の誤差</td><td>参照線で回避。sim は速度比例抵抗＋有色雑音で再現</td></tr>
+          <tr><td class="n">⑧</td><td>ゴール後駐車</td><td class="n">枠 50 × 124 cm・テープ幅 5 cm<br>P1 緑／P2 赤／P3 青・壁あり</td><td>—</td><td>決勝のみ +2 周。線上・接触・枠内は OK、枠外は NG</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="gap hot">
+      <h4>★①トンネルの漆黒シートは、本記録で最大の未評価リスク</h4>
+      <p>シートは <b>Meking 背景布「黒・無反射・不透明・ベルベット材質」</b>と型番まで指定されている。無反射のベルベット布は <b>905 nm 帯のレーザーに対して戻り光が桁で落ちる</b>ことがあり、UST-20LX が<b>「そこに壁が無い」と報告する</b>可能性がある。そうなると：</p>
+      <ul>
+        <li><b>SS1（自己位置）：</b>トンネル 195×195 cm の区間でスキャンマッチングの対応点が消える ⇒ 位置が流れる。区間長 2 m は 1.3 m/s で <b>1.5 秒</b>。IMU ＋ 車輪速のデッドレコニングで持たせる必要がある</li>
+        <li><b>SS3（SDF）：</b>壁が検出できない ⇒ 占有格子が空 ⇒ <b>MPPI の壁コストが 0 になり、壁へ寄る解が罰されない</b></li>
+        <li><b>ToF ×4（前方45°×2・左右×2）：</b>VL53L1X も同じ近赤外。ここが最後の砦になるが、黒布への性能は未確認</li>
+      </ul>
+      <p>⇒ <b>Phase 0 で走らずにできること：</b>①占有格子が空になったときの MPPI の挙動を単体ハーネスで再現する（壁コスト 0 の区間を人工的に作る）②参照線の既知区間としてトンネルを登録し、<b>その区間だけ横方向の帯 <code>b</code> を強制的に絞る</b>（センサに頼らず地図で守る）。<br><b>Phase 2（試走会）の最優先測定項目：</b>漆黒シートに対する LiDAR と ToF の実測反射。ここが黒なら設計が変わる。</p>
+    </div>
+  </div>
+
+  <div class="block">
+    <h2 class="sec">センサの役割分担 — 「同じ量を2つ以上で持つ」のは1か所だけ</h2>
+    <div class="scroll">
+      <table class="tbl">
+        <thead><tr><th>センサ</th><th class="n">諸元</th><th>担当する量</th><th>予選</th><th>決勝</th><th>失ったときの縮退</th></tr></thead>
+        <tbody>
+          <tr class="hi"><td>LiDAR UST-20LX</td><td class="n">270° / 0.25° / 40 Hz</td><td>自己位置・境界・他車</td><td>○</td><td>○</td><td><b>走行不能</b>（唯一の単一障害点）</td></tr>
+          <tr><td>IMU MPU-9250</td><td class="n">I2C・ヨーレート</td><td>姿勢の予測・スタック判定</td><td>○</td><td>○</td><td>自己位置の予測が粗くなる</td></tr>
+          <tr><td>車輪速（RPM）</td><td class="n">ホール</td><td>縦速度</td><td>○</td><td>○</td><td>スタック判定を IMU 単独に縮退</td></tr>
+          <tr><td>ToF VL53L1X × 4</td><td class="n">〜4 m<br>前方45°×2・左右×2</td><td>至近距離の壁（LiDAR 死角）。<b>前方と真横のみ</b></td><td>○</td><td>○</td><td>SDF の最小値で代替</td></tr>
+          <tr class="hi"><td>超音波 HC-SR04 × 2</td><td class="n">後方</td><td><b>後退時の後方確認 ── 後方を見る唯一のセンサー</b></td><td>○</td><td>○</td><td><b>脱出の後退が不可</b>（下記）</td></tr>
+          <tr><td>カメラ IMX219 魚眼</td><td class="n">30 Hz</td><td>矢印信号・駐車枠</td><td><b>非搭載（C5）</b></td><td>○</td><td>⑥ +0.5 周と ⑧ +2 周を失う</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="gap hot">
+      <h4>⚠️ ToF を 6 → 4 に減らした結果、後方を見るのは超音波 ×2 だけになった</h4>
+      <p>ToF の配置は <b>前方 45° × 2 ＋ 左右（真横）× 2 の計4個</b>。後方 45° の2個を外したので、<b>後ろ向きの近接情報は超音波 ×2 の単一系統</b>になる。LiDAR は 270° なので後方 90° は元から死角であり、ここを埋めていたのが外した2個だった。</p>
+      <p>影響が出るのは<b>脱出の後退</b>（UC6・後退量 0.229 m）だけで、通常走行・追い越し・駐車は前方と真横があれば足りる。⇒ 設計上の帰結は2つ：</p>
+      <ul>
+        <li><b>超音波 ×2 が落ちたら後退しない。</b>脱出は「前進のみ」に縮退する（後退なしで抜けられない姿勢は手動復帰 △0.5 周を受け入れる）</li>
+        <li><b>脱出直前の SDF を保持して後退に使う。</b>スタック検出の瞬間は直前まで前向き LiDAR が後方を見ていた可能性が高いので、格子を凍結して後退の参照にできる ── ただし他車は動くので<b>決勝では信用しない</b></li>
+      </ul>
+      <p>この2つは Phase 0 の陽性対照（超音波の発火回数・脱出の後退が実際に起きた回数）で、現状どちらの経路が使われているかを先に確認してから決める。</p>
+    </div>
+    <div class="gap ok">
+      <h4>★冗長は「縦速度」だけに置いた — 実測で裏が取れている</h4>
+      <p>✎ <b>2026-09-13 更新（同一コード・現行設定での測り直し）：</b>nocam <b>38.4 s</b> に対し全センサ <b>40.6 s</b> ── <b>カメラを外すと 2.2 s 速い</b>。旧記載の 71.15 → 70.35 s は<b>速度追い込み前の古い基準</b>で、方向は同じだが値は失効している。⇒ <b>カメラと LiDAR は「主系統の冗長」ではなく「得点機能の専用センサ」</b>と位置づけるのが正しかった。冗長を持たせているのは縦速度（車輪速 ＋ IMU）のみで、これはスタック誤検出が最大の失点源だったことへの直接の対策である。</p>
+      <p class="src">出典：<code>tools/bench_baseline.json</code>（qualify_full / qualify_tof / qualify_nocam / qualify_stuck）</p>
+    </div>
+  </div>
+
+  <div class="block">
+    <h2 class="sec">ノードとパッケージ — v2 で足すもの</h2>
+    <div class="scroll">
+      <table class="tbl">
+        <thead><tr><th>パッケージ／ノード</th><th class="n">周期</th><th>役割</th><th>状態</th></tr></thead>
+        <tbody>
+          <tr><td><code>minicar_perception/wall_sdf_node</code></td><td class="n">15 Hz</td><td>占有格子 → 符号付き距離場（0.05 m 格子）。<b>✎ 実装では独立ノードにせず、mppi_controller が購読時に距離変換する</b>（2688 セルの EDT はマイクロ秒で、float 格子を 15 Hz でシリアライズする往復のほうが高い）</td><td><span class="st st-ok">吸収済み</span></td></tr>
+          <tr class="hi"><td><code>minicar_control/mppi_core.py</code></td><td class="n">—</td><td><b>ROS 非依存の純関数ソルバ</b>。単体ハーネスが呼ぶのはここ</td><td><span class="st st-ok">実装済み</span></td></tr>
+          <tr class="hi"><td><code>minicar_control/mppi_controller.py</code></td><td class="n">30 Hz</td><td><code>ControllerBase</code> を継承。購読と publish だけを持つ薄い殻。自己診断（solve p95 超過・N<sub>eff</sub> 異常・入力欠落）を <code>/mppi/healthy</code> で出し、BT が同じ枝内で path_follow へ縮退させる</td><td><span class="st st-ok">実装済み</span></td></tr>
+          <tr><td><code>minicar_planning/overtake_gate.py</code></td><td class="n">15 Hz</td><td>幅ゲート。横オフセット1本を出す（決勝のみ。<code>RaceStatus.MODE_FINAL</code> で自動有効）</td><td><span class="st st-ok">実装済み</span></td></tr>
+          <tr><td><code>minicar_control/path_follow_controller.py</code></td><td class="n">30 Hz</td><td><b>フォールバックとして残す</b>（Q1 未達・N<sub>eff</sub> 異常時の縮退運転）</td><td><span class="st st-ok">既存</span></td></tr>
+          <tr><td><code>minicar_planning/local_planner.py</code></td><td class="n">15 Hz</td><td>15本弧。<b>MPPI 採用後は退役</b>。Phase 1 の比較対照として残す</td><td><span class="st st-wip">退役予定</span></td></tr>
+          <tr><td><code>minicar_control/cmd_arbiter.py</code></td><td class="n">50 Hz</td><td>単一安全漏斗。<b>触らない</b></td><td><span class="st st-ok">既存</span></td></tr>
+          <tr><td><code>tools/mppi_isolated.py</code></td><td class="n">—</td><td>走行ゼロの閉ループハーネス（検証の規律タブ）。壁は<b>実コースの39線分</b>から作る（参照線±0.30 のオフセット壁はヘアピンで内壁が自己交差する偽物になる ── 実装で実測）</td><td><span class="st st-ok">実装済み</span></td></tr>
+          <tr><td><code>tools/mppi_cost_decomp.py</code></td><td class="n">—</td><td>ロールアウトを候補クラスに分けて項別コストを出す。<code>tools/test_mppi_invariants.py</code>（不変量5件＋陽性対照）も同時に新設</td><td><span class="st st-ok">実装済み</span></td></tr>
+          <tr><td><code>tools/bench_mppi.py</code></td><td class="n">—</td><td>(K, N) 掃引で solve 時間の中央値・p95・達成 Hz。<b>Jetson 実測済み（M8）</b></td><td><span class="st st-ok">実装済み</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="gap hot">
+      <h4>⚠️ 設定が効く順番を先に決めておく — 4.7 倍ずれた前例がある</h4>
+      <p>AIチャレンジ側は同じパラメータの既定値が <b>4か所</b>に書ける構造になっていて、<code>block_slow_mps</code> が <b>公式値 7.5 に対し実効 1.6（4.7 倍のずれ）</b>で動いていた。launch に <code>&lt;param&gt;</code> が書かれていないと core の既定は一度も読まれず、ノード側の declare 既定が勝つ、という順番の読み違いが原因。</p>
+      <p>ミニカーでの等価な穴は <b>「実機 SD カード上の yaml と repo の yaml が食い違う」</b>こと。⇒ 規律：<b>出走前に実機上の config の md5 を repo と照合し、紙に記録する</b>。効かせたい値は環境変数ではなく yaml に書いて焼く。</p>
+      <p class="src">出典：finals_brushup_dossier.html「★設定の優先順位」</p>
+    </div>
+  </div>
+
+  <div class="block">
+    <h2 class="sec">物理アーキテクチャ</h2>
+    <div class="rules">
+      <dl class="rule"><dt>上位計算機</dt><dd>Jetson Orin Nano<small>ROS 2 Humble・MAXN_SUPER。知覚・判断・実行・BT を同居。<b>MPPI の計算量はここが天井</b>（Q1）</small></dd></dl>
+      <dl class="rule"><dt>下位制御</dt><dd>Arduino Nano V3（ATmega328P）<small>SRAM 2 KB。サーボ／ESC の PWM 生成と失効監視だけを持つ。<b>判断を一切持たせない</b></small></dd></dl>
+      <dl class="rule"><dt>通信</dt><dd>6 byte 固定フレーム<small>XOR 検査／300 ms 失効で停止／ESC 後退は中立 120 ms を挟む。<b>固定長にしたのは SRAM 2 KB でリングバッファを確保するため</b></small></dd></dl>
+      <dl class="rule"><dt>機構</dt><dd>タミヤ M-05 FWD<small>WB 0.210 m・δ<sub>max</sub> 0.42 rad・R<sub>min</sub> 0.470 m・k<sub>max</sub> 2.13 1/m・実車幅 0.190 m・3Dプリンタ製ベースプレート</small></dd></dl>
+    </div>
+    <div class="gap">
+      <h4>トレードオフ：なぜ舵の決定を Jetson 側に置いたか</h4>
+      <p>Arduino に舵の決定を持たせれば通信断に強くなるが、SRAM 2 KB では K=96 本のロールアウトが載らない（96×15 の float32 でも 5.6 KB）。⇒ <b>判断は全て上位、下位は失効監視だけ</b>という分割にし、通信断のリスクは 300 ms 失効 ＋ <code>cmd_arbiter</code> で受ける。MPPI を採るとこの分割は動かせなくなる（＝設計の自由度をひとつ失う）。これは明示的に受け入れたコストである。</p>
+    </div>
+  </div>
+
+</section>
+<!-- ================= 7. SysML図 ================= -->
+<section class="panel" id="p-7" role="tabpanel" aria-labelledby="t-7" hidden>
+
+  <div class="block">
+    <h2 class="sec">SysML で見る設計 — 7枚</h2>
+    <p class="lede">他のタブは表と文章で書いてあるが、<b>表では見えない関係が3つある</b>：要求がどこから導出されたか（req）、予選構成と決勝構成の差が構造のどこに現れるか（ibd）、速度上限がどの拘束式から出ているか（par）。この3つを図で示すために SysML を使う。残りの4枚は、それらを読むための足場である。</p>
+    <div class="scroll">
+      <table class="tbl">
+        <thead><tr><th>図</th><th>種別</th><th>この図でしか言えないこと</th><th>対応</th></tr></thead>
+        <tbody>
+          <tr><td>図1</td><td>要求図 req</td><td>「追従器は1つ」は好みではなく <b>C7 から導出された要求</b>。そして MPPI の採用が Q1・Q3 を<b>新たに生んでいる</b></td><td>要求タブ</td></tr>
+          <tr><td>図2</td><td>ブロック定義図 bdd</td><td>実行層の value property がすべて設計値として確定しており、拘束式が別ブロックに切り出されている</td><td>M2</td></tr>
+          <tr class="hi"><td><b>図3</b></td><td><b>内部ブロック図 ibd</b></td><td><b>予選構成Qと決勝構成Fの差は「2本のフローが有るか無いか」だけ</b> ── ブロックは同一</td><td>M5</td></tr>
+          <tr class="hi"><td><b>図4</b></td><td><b>パラメトリック図 par</b></td><td><b>Pure Pursuit を外すと拘束ブロックが1つ物理的に外れる</b> ── 再設計の全部の根拠</td><td>M1</td></tr>
+          <tr><td>図5</td><td>パラメトリック図 par</td><td>コストの重みが、要求と「等価交換レートの宣言」から<b>計算で決まる</b>（掃引の初期値ではなく導出値）</td><td>M4</td></tr>
+          <tr><td>図6</td><td>状態機械図 stm</td><td>追い越しと駐車は MPPI 状態の<b>内部</b>。外へ出るのは脱出と縮退運転の2つだけ</td><td>M7</td></tr>
+          <tr><td>図7</td><td>アクティビティ図 act</td><td>1周期 33 ms の中で、どの設計値がどの動作に効くか</td><td>M2</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- ===== 図1 req ===== -->
+  <div class="block">
+    <h3>図1 ／ 要求図（req）— 制約 C7 が「追従器は1つ」を導き、MPPI の採用が新しい要求を生む</h3>
+    <div class="scroll">
+      <figure>
+        <svg class="dg" viewBox="0 0 1000 530" role="img" aria-label="要求図。検証資源が有限という制約C7から、追従器は1つという要求R-ONEが導出される。MPPI追従器ブロックはQ5とR-ONEをsatisfyし、同時にQ1応答性とQ3確定性をderiveReqtで新たに生む。単体ハーネスがQ1とQ3をverifyする。">
+          <defs>
+            <marker id="oa1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse">
+              <path d="M0,0 L10,5 L0,10" fill="none" stroke="currentColor" stroke-width="1.4"/></marker>
+            <marker id="oab1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse">
+              <path d="M0,0 L10,5 L0,10" fill="none" stroke="#17439B" stroke-width="1.6"/></marker>
+          </defs>
+
+          <rect class="dbx" x="30" y="26" width="220" height="64" rx="2"/>
+          <text class="dst" x="42" y="44">«requirement»</text>
+          <text class="dnm" x="42" y="62">G1 周回数の最大化</text>
+          <text class="dsm" x="42" y="80">3分間の合計周回数</text>
+
+          <rect class="dbx" x="690" y="26" width="280" height="64" rx="2"/>
+          <text class="dst" x="702" y="44">«constraint» 外部制約</text>
+          <text class="dnm" x="702" y="62">C7 走行枠・試走会が有限</text>
+          <text class="dsm" x="702" y="80">掃引に使える本数に上限がある</text>
+
+          <rect class="dbx" x="30" y="150" width="220" height="70" rx="2"/>
+          <text class="dst" x="42" y="168">«requirement»</text>
+          <text class="dnm" x="42" y="186">Q5 追従精度</text>
+          <text class="dsm" x="42" y="204">参照線偏差 p95 ≤ 0.195 m</text>
+
+          <rect class="dbx2" x="690" y="150" width="280" height="70" rx="2"/>
+          <text class="dst" x="702" y="168">«requirement»</text>
+          <text class="dnm" x="702" y="186">R-ONE 追従器は1つ</text>
+          <text class="dsm" x="702" y="204">予選と決勝の差は設定と入力の有無のみ</text>
+
+          <rect class="dacc" x="300" y="282" width="400" height="80" rx="2"/>
+          <text class="dst" x="314" y="302">«block» 設計要素</text>
+          <text class="dnm" x="314" y="322">MPPI追従器（弧長刻み）</text>
+          <text class="dsm" x="314" y="340">K=96 × N=15 ／ 弧長 0.10 m ／ 30 Hz</text>
+          <text class="dsm" x="314" y="356">予選構成 Q ／ 決勝構成 F を同一実装で持つ</text>
+
+          <rect class="dbx" x="30" y="412" width="230" height="72" rx="2"/>
+          <text class="dst" x="42" y="430">«requirement» ★v2 で新設</text>
+          <text class="dnm" x="42" y="448">Q1 応答性</text>
+          <text class="dsm" x="42" y="466">solve p95 &lt; 20 ms ／ 周期 ≥ 29.5 Hz</text>
+
+          <rect class="dbx" x="290" y="412" width="230" height="72" rx="2"/>
+          <text class="dst" x="302" y="430">«requirement» ★v2 で新設</text>
+          <text class="dnm" x="302" y="448">Q3 確定性</text>
+          <text class="dsm" x="302" y="466">同一 seed で bit-exact</text>
+
+          <rect class="dbx" x="560" y="412" width="410" height="72" rx="2"/>
+          <text class="dst" x="572" y="430">«testCase»</text>
+          <text class="dnm" x="572" y="448">単体ハーネス ／ bench_mppi（K,N 掃引）</text>
+          <text class="dsm" x="572" y="466">走行ゼロ。seeds ≥ 2 の中央値で判定する</text>
+
+          <path class="dln ddash" d="M140,150 V96" marker-end="url(#oa1)"/>
+          <text class="dlb" x="148" y="126">«deriveReqt»</text>
+          <path class="dln ddash" d="M830,150 V96" marker-end="url(#oa1)"/>
+          <text class="dlb" x="838" y="126">«deriveReqt»</text>
+
+          <path class="dln ddash" d="M300,312 H165 V226" marker-end="url(#oa1)"/>
+          <text class="dlb" x="186" y="306">«satisfy»</text>
+          <path class="dln ddash" d="M700,312 H830 V226" marker-end="url(#oa1)"/>
+          <text class="dlb" x="742" y="306">«satisfy»</text>
+
+          <path class="dlnacc ddash" d="M380,362 V388 H145 V406" marker-end="url(#oab1)"/>
+          <text class="dlbacc" x="176" y="382">«deriveReqt» 設計判断が生んだ要求</text>
+          <path class="dlnacc ddash" d="M620,362 V388 H405 V406" marker-end="url(#oab1)"/>
+
+          <path class="dln ddash" d="M660,484 V500 H405 V488" marker-end="url(#oa1)"/>
+          <path class="dln ddash" d="M790,484 V518 H145 V488" marker-end="url(#oa1)"/>
+          <text class="dlb" x="424" y="496">«verify»</text>
+          <text class="dlb" x="424" y="514">«verify»</text>
+        </svg>
+        <figcaption><b>読み方：</b>C7（走行枠が有限）から R-ONE（追従器は1つ）が <code>«deriveReqt»</code> で導かれている ── つまり「1本に統一する」は設計者の好みではなく<b>制約から出た要求</b>である。青の2本が本図の要点で、<b>設計要素の採用が新しい要求を生む向き</b>を示す：MPPI を採ったから Q1（応答性）と Q3（確定性）が必要になった。Pure Pursuit 時代にはどちらも自明だったので要求として存在しなかった。</figcaption>
+      </figure>
+    </div>
+  </div>
+
+  <!-- ===== 図2 bdd ===== -->
+  <div class="block">
+    <h3>図2 ／ ブロック定義図（bdd）— 設計値と拘束式を分けて持つ</h3>
+    <div class="scroll">
+      <figure>
+        <svg class="dg" viewBox="0 0 1060 570" role="img" aria-label="ブロック定義図。自動運転ミニカーシステムが知覚・判断層・実行層・復帰層・車両インタフェースをコンポジションで持ち、実行層のMPPIControllerが11個の値プロパティとmppi_coreパートを持つ。拘束ブロックは摩擦円・弧長刻み・MPPIコストの3つが有効で、幾何上限は退役している。">
+          <defs>
+            <marker id="oa2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse">
+              <path d="M0,0 L10,5 L0,10" fill="none" stroke="currentColor" stroke-width="1.4"/></marker>
+          </defs>
+
+          <rect class="dbx" x="388" y="18" width="270" height="56" rx="2"/>
+          <text class="dst" x="400" y="36">«block»</text>
+          <text class="dnm" x="400" y="58">自動運転ミニカーシステム</text>
+          <polygon class="dfill" points="522,76 532,88 522,100 512,88"/>
+          <path class="dln" d="M522,100 V116 M112,116 H932 M112,116 V130 M318,116 V130 M522,116 V130 M728,116 V130 M932,116 V130"/>
+
+          <rect class="dbx" x="20" y="130" width="185" height="86" rx="2"/>
+          <text class="dst" x="31" y="148">«block» SS1 / SS3</text>
+          <text class="dnm" x="31" y="167">知覚・自己位置</text>
+          <text class="dsm" x="31" y="185">pose / 参照線 / SDF</text>
+          <text class="dsm" x="31" y="202">他車クラスタ（決勝）</text>
+
+          <rect class="dbx" x="225" y="130" width="185" height="86" rx="2"/>
+          <text class="dst" x="236" y="148">«block» 判断層</text>
+          <text class="dnm" x="236" y="167">幅ゲート</text>
+          <text class="dsm" x="236" y="185">必要幅 0.705 m と</text>
+          <text class="dsm" x="236" y="202">空き幅を比べる</text>
+
+          <rect class="dacc" x="430" y="130" width="185" height="86" rx="2"/>
+          <text class="dst" x="441" y="148">«block» SS5</text>
+          <text class="dnm" x="441" y="167">実行層</text>
+          <text class="dsm" x="441" y="185">唯一の追従器</text>
+          <text class="dsm" x="441" y="202">30 Hz</text>
+
+          <rect class="dbx" x="635" y="130" width="185" height="86" rx="2"/>
+          <text class="dst" x="646" y="148">«block» SS7</text>
+          <text class="dnm" x="646" y="167">復帰層</text>
+          <text class="dsm" x="646" y="185">スタック検出</text>
+          <text class="dsm" x="646" y="202">ルールベース脱出</text>
+
+          <rect class="dbx" x="840" y="130" width="185" height="86" rx="2"/>
+          <text class="dst" x="851" y="148">«block» SS8</text>
+          <text class="dnm" x="851" y="167">車両インタフェース</text>
+          <text class="dsm" x="851" y="185">cmd_arbiter 50 Hz</text>
+          <text class="dsm" x="851" y="202">6 byte / 300 ms 失効</text>
+
+          <path class="dln ddash" d="M522,216 V256" marker-end="url(#oa2)"/>
+
+          <rect class="dacc" x="330" y="262" width="400" height="266" rx="2"/>
+          <text class="dst" x="344" y="282">«block»</text>
+          <text class="dnm" x="344" y="301">MPPIController</text>
+          <path class="dln" d="M330,312 H730"/>
+          <text class="dsm" x="344" y="330">values</text>
+          <text class="dnum" x="360" y="348">K = 96                     N = 15</text>
+          <text class="dnum" x="360" y="366">arc_step = 0.10 m          dt_max = 0.35 s</text>
+          <text class="dnum" x="360" y="384">arc_v_floor = 0.30 m/s     λ = 自動 (N_eff 15%)</text>
+          <text class="dnum" x="360" y="402">σ_steer = 0.10 rad         σ_speed = 0.15 m/s</text>
+          <text class="dnum" x="360" y="420">a_roll = +1.2 / −2.5       smooth_window = 5</text>
+          <text class="dnum" x="360" y="438">lp_cutoff = 4.0 Hz         δ_max = 0.42 rad</text>
+          <path class="dln" d="M330,452 H730"/>
+          <text class="dsm" x="344" y="470">parts</text>
+          <text class="dnum" x="360" y="488">mppi_core : 純関数（ROS 非依存・seed 引数）</text>
+          <path class="dln" d="M330,498 H730"/>
+          <text class="dsm" x="344" y="516">ports  in: ref, sdf, rivals, offset ／ out: cmd, diag</text>
+
+          <rect class="dbx" x="20" y="262" width="290" height="140" rx="2"/>
+          <text class="dst" x="32" y="280">«block» «fallback»</text>
+          <text class="dnm" x="32" y="299">PathFollowController</text>
+          <path class="dln" d="M20,310 H310"/>
+          <text class="dsm" x="32" y="328">values</text>
+          <text class="dnum" x="46" y="346">ld0 = 0.55 m   ld_gain = 0.26 s</text>
+          <text class="dnum" x="46" y="364">T_d = 0.113 s  位相余裕 35.3°</text>
+          <text class="dsm" x="32" y="386">掃引の対象にしない（比較対照と保険）</text>
+
+          <rect class="dbx" x="770" y="262" width="270" height="58" rx="6"/>
+          <text class="dst" x="782" y="280">«constraint»</text>
+          <text class="dnm" x="782" y="299">摩擦円 <tspan class="dnum">{v ≤ √(a_y,limit·R)}</tspan></text>
+          <text class="dsm" x="782" y="314">a_y,limit = 8.20 m/s²</text>
+
+          <rect class="dbx" x="770" y="334" width="270" height="58" rx="6"/>
+          <text class="dst" x="782" y="352">«constraint»</text>
+          <text class="dnm" x="782" y="371">弧長刻み</text>
+          <text class="dnum" x="782" y="386">{dt = arc_step / max(v, v_floor)}</text>
+
+          <rect class="dbx" x="770" y="406" width="270" height="58" rx="6"/>
+          <text class="dst" x="782" y="424">«constraint»</text>
+          <text class="dnm" x="782" y="443">MPPIコスト J</text>
+          <text class="dsm" x="782" y="458">9項・重みは図5 で導出</text>
+
+          <rect class="dgone" x="770" y="478" width="270" height="50" rx="6"/>
+          <text class="dst" x="782" y="496">«constraint» ★v2 で退役</text>
+          <text class="dsm" x="782" y="514">幾何上限（Pure Pursuit 由来）→ 図4</text>
+
+          <path class="dln ddash" d="M730,300 H770" marker-end="url(#oa2)"/>
+          <text class="dlb" x="734" y="292">«satisfy»</text>
+        </svg>
+        <figcaption><b>読み方：</b>設計値（value property）と拘束式（constraint block）を別のものとして持つのが要点。<b>値はパラメータファイルに焼く対象、拘束式は検証の対象</b>で、扱いが違う。拘束ブロックが4つあり、うち<b>「幾何上限」だけが破線で退役している</b> ── これが図4 の中身である。<code>mppi_core</code> を ROS 非依存の純関数パートとして切り出してあるのは、Q3（確定性）を satisfy するための構造上の必須条件。</figcaption>
+      </figure>
+    </div>
+  </div>
+
+  <!-- ===== 図3 ibd ===== -->
+  <div class="block">
+    <h3>図3 ／ 内部ブロック図（ibd）— 予選構成Qと決勝構成Fの差は、フロー2本だけ</h3>
+    <div class="scroll">
+      <figure>
+        <svg class="dg" viewBox="0 0 1240 430" role="img" aria-label="内部ブロック図。センサ群から知覚と他車検出へスキャンが流れ、知覚からMPPI追従器へposeとSDFが流れる。他車検出から判断層とMPPIへ他車カプセルが、判断層からMPPIへ横オフセットが流れるが、この2系統は決勝構成でのみ存在する。MPPIと脱出からcmd_arbiterへ排他的に指令が流れ、車両インタフェースへ6バイトフレームが出る。">
+          <defs>
+            <marker id="oa3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse">
+              <path d="M0,0 L10,5 L0,10" fill="none" stroke="currentColor" stroke-width="1.4"/></marker>
+            <marker id="oab3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse">
+              <path d="M0,0 L10,5 L0,10" fill="none" stroke="#17439B" stroke-width="1.8"/></marker>
+          </defs>
+
+          <rect class="dbx" x="20" y="148" width="130" height="96" rx="2"/>
+          <text class="dnm" x="31" y="172">センサ群</text>
+          <text class="dsm" x="31" y="192">LiDAR 270°/40Hz</text>
+          <text class="dsm" x="31" y="209">IMU・車輪速</text>
+          <text class="dsm" x="31" y="226">ToF×4・超音波×2</text>
+
+          <rect class="dbx" x="190" y="58" width="180" height="86" rx="2"/>
+          <text class="dst" x="201" y="76">: 知覚・自己位置</text>
+          <text class="dnm" x="201" y="96">pose / 参照線</text>
+          <text class="dnm" x="201" y="116">SDF 0.05 m 格子</text>
+          <text class="dsm" x="201" y="134">予選も決勝も同一</text>
+
+          <rect class="dacc" x="190" y="250" width="180" height="78" rx="2"/>
+          <text class="dst" x="201" y="268">: 他車検出</text>
+          <text class="dnm" x="201" y="288">LiDAR クラスタ</text>
+          <text class="dsm" x="201" y="306">カプセル 0.250 + r0.110</text>
+          <text class="dlbacc" x="201" y="322">決勝構成 F のみ</text>
+
+          <rect class="dacc" x="490" y="250" width="190" height="78" rx="2"/>
+          <text class="dst" x="501" y="268">: 判断層</text>
+          <text class="dnm" x="501" y="288">幅ゲート</text>
+          <text class="dsm" x="501" y="306">必要 0.705 m と空き幅</text>
+          <text class="dlbacc" x="501" y="322">決勝構成 F のみ</text>
+
+          <rect class="dbx2" x="490" y="58" width="310" height="140" rx="2"/>
+          <text class="dst" x="503" y="78">: MPPI追従器  «同一ブロック»</text>
+          <text class="dnm" x="503" y="100">K=96 × N=15 ／ 弧長 0.10 m</text>
+          <text class="dsm" x="503" y="122">他車リストが空なら他車項のループが</text>
+          <text class="dsm" x="503" y="140">回らないだけ。分岐は書かない</text>
+          <text class="dsm" x="503" y="162">offset = 0 で入れば通常走行と同一</text>
+          <text class="dsm" x="503" y="184">⇒ 予選 Q と決勝 F でコードパスは同じ</text>
+
+          <rect class="dbx" x="920" y="78" width="150" height="86" rx="2"/>
+          <text class="dst" x="933" y="96">: cmd_arbiter</text>
+          <text class="dnm" x="933" y="116">単一安全漏斗</text>
+          <text class="dsm" x="933" y="134">50 Hz</text>
+          <text class="dsm" x="933" y="152">飽和・レート・失効</text>
+
+          <rect class="dbx" x="920" y="250" width="150" height="78" rx="2"/>
+          <text class="dst" x="933" y="268">: 復帰層</text>
+          <text class="dnm" x="933" y="288">ルールベース脱出</text>
+          <text class="dsm" x="933" y="308">最悪 2.6 s &lt; 3.0 s</text>
+
+          <rect class="dbx" x="1130" y="88" width="100" height="66" rx="2"/>
+          <text class="dst" x="1143" y="106">: 車両IF</text>
+          <text class="dnm" x="1143" y="126">Arduino</text>
+          <text class="dsm" x="1143" y="145">SRAM 2 KB</text>
+
+          <rect class="dbx" x="146" y="176" width="8" height="8"/><rect class="dbx" x="186" y="94" width="8" height="8"/>
+          <rect class="dbx" x="146" y="212" width="8" height="8"/><rect class="dbx" x="186" y="278" width="8" height="8"/>
+          <rect class="dbx" x="366" y="84" width="8" height="8"/><rect class="dbx" x="486" y="84" width="8" height="8"/>
+          <rect class="dbx" x="366" y="116" width="8" height="8"/><rect class="dbx" x="486" y="116" width="8" height="8"/>
+          <rect class="dbx" x="796" y="106" width="8" height="8"/><rect class="dbx" x="916" y="106" width="8" height="8"/>
+
+          <path class="dln" d="M154,180 H170 V98 H182" marker-end="url(#oa3)"/>
+          <text class="dlb" x="158" y="150">scan</text>
+          <path class="dlnacc" d="M154,216 H170 V282 H182" marker-end="url(#oab3)"/>
+          <text class="dlbacc" x="158" y="246">scan</text>
+
+          <path class="dln" d="M374,88 H482" marker-end="url(#oa3)"/>
+          <text class="dlb" x="428" y="80" text-anchor="middle">pose, s, lat</text>
+          <path class="dln" d="M374,120 H482" marker-end="url(#oa3)"/>
+          <text class="dlb" x="428" y="112" text-anchor="middle">sdf : 距離場</text>
+
+          <path class="dlnacc" d="M374,286 H482" marker-end="url(#oab3)"/>
+          <text class="dlbacc" x="428" y="278" text-anchor="middle">rivals</text>
+          <path class="dlnacc" d="M300,250 V228 H540 V204" marker-end="url(#oab3)"/>
+          <text class="dlbacc" x="306" y="222">rivals : カプセル[0..2]</text>
+          <path class="dlnacc" d="M600,250 V204" marker-end="url(#oab3)"/>
+          <text class="dlbacc" x="608" y="232">lateral_offset : m</text>
+
+          <path class="dln" d="M804,110 H912" marker-end="url(#oa3)"/>
+          <text class="dlb" x="858" y="102" text-anchor="middle">cmd : δ, a  30 Hz</text>
+          <path class="dln" d="M995,250 V172" marker-end="url(#oa3)"/>
+          <text class="dlb" x="1002" y="212">cmd（BT が排他制御）</text>
+          <path class="dln" d="M1070,120 H1126" marker-end="url(#oa3)"/>
+          <text class="dlb" x="1098" y="112" text-anchor="middle">6 byte</text>
+
+          <rect class="dbx" x="20" y="352" width="1200" height="58" rx="2"/>
+          <path class="dlnacc" d="M36,374 H76"/>
+          <text class="dsm" x="86" y="378">青のフローは<tspan class="dlbacc"> 決勝構成 F でのみ存在する</tspan>。予選構成 Q ではこの2系統が単に接続されない（他車リスト＝空、offset＝0）。</text>
+          <text class="dsm" x="86" y="398">MPPI追従器ブロックの中身・値・拘束式はどちらの構成でも完全に同一 ── これが「錬成の連続性」の構造上の意味。</text>
+        </svg>
+        <figcaption><b>この図の主張：</b>予選と決勝で変わるのは<b>ブロックではなくコネクタ</b>である。表で「差は設定だけ」と書くより、青の2本が消えるだけの絵のほうが速く伝わる。加えて、<b>MPPI と 脱出が同じポート（cmd_arbiter の入力）を奪い合う</b>構造も読める ── BT がどちらか一方だけを有効にする排他制御は、この1点があるから必要になる。</figcaption>
+      </figure>
+    </div>
+  </div>
+  <!-- ===== 図4 par 速度上限 ===== -->
+  <div class="block">
+    <h3>図4 ／ パラメトリック図（par）— Pure Pursuit を外すと、拘束ブロックが1つ物理的に外れる</h3>
+    <div class="scroll">
+      <figure>
+        <svg class="dg" viewBox="0 0 1080 500" role="img" aria-label="パラメトリック図の左右比較。左のv1ではPure Pursuit由来の幾何上限という拘束ブロックが速度上限の合成に結線されており、目標速度は1.00メートル毎秒になる。右のv2ではその拘束ブロックが退役して結線が消え、目標速度は摩擦上限そのものの1.86メートル毎秒になる。">
+          <defs>
+            <marker id="oa4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse">
+              <path d="M0,0 L10,5 L0,10" fill="none" stroke="currentColor" stroke-width="1.4"/></marker>
+          </defs>
+          <path class="dln" d="M540,16 V484" stroke-dasharray="3 5"/>
+
+          <text class="dnm" x="20" y="22">v1 ／ 追従器 = Pure Pursuit</text>
+          <text class="dnm" x="560" y="22">v2 ／ 追従器 = 弧長刻み MPPI</text>
+
+          <rect class="dbx" x="20" y="40" width="150" height="58" rx="2"/>
+          <text class="dst" x="30" y="57">値プロパティ</text>
+          <text class="dnm" x="30" y="76">R : m</text>
+          <text class="dnum" x="30" y="92">= 0.42（実効最小）</text>
+
+          <rect class="dbx" x="185" y="40" width="150" height="58" rx="2"/>
+          <text class="dst" x="195" y="57">値プロパティ</text>
+          <text class="dnm" x="195" y="76">a_y,limit</text>
+          <text class="dnum" x="195" y="92">= 8.20 m/s²</text>
+
+          <rect class="dbx" x="350" y="40" width="150" height="58" rx="2"/>
+          <text class="dst" x="360" y="57">値プロパティ（PP）</text>
+          <text class="dnum" x="360" y="74">e_max 0.195  ld0 0.55</text>
+          <text class="dnum" x="360" y="90">ld_gain 0.26</text>
+
+          <rect class="dbx" x="20" y="150" width="230" height="76" rx="8"/>
+          <text class="dst" x="32" y="168">«constraint» 摩擦円</text>
+          <text class="dnum" x="32" y="190">{ v_f = √( a_y,limit · R ) }</text>
+          <text class="dnm" x="32" y="214">v_f = 1.86 m/s</text>
+
+          <rect class="dbx" x="270" y="150" width="230" height="76" rx="8"/>
+          <text class="dst" x="282" y="168">«constraint» 幾何上限（PP由来）</text>
+          <text class="dnum" x="282" y="190">{ v_g = (√(8·R·e_max) − ld0)/ld_gain }</text>
+          <text class="dnm" x="282" y="214">v_g = 1.00 m/s</text>
+
+          <rect class="dbx" x="20" y="272" width="480" height="64" rx="8"/>
+          <text class="dst" x="32" y="290">«constraint» 速度上限の合成</text>
+          <text class="dnum" x="32" y="314">{ v_tgt = min( v_f , <tspan font-weight="700">v_g</tspan> , v_max , v_gimmick ) }</text>
+          <text class="dsm" x="32" y="330">拘束は5つ</text>
+
+          <rect class="dbx2" x="110" y="380" width="300" height="62" rx="2"/>
+          <text class="dst" x="122" y="398">結果</text>
+          <text class="dnm" x="122" y="420">v_tgt = 1.00 m/s</text>
+          <text class="dsm" x="122" y="436">摩擦上限の 54%。幾何が律速</text>
+
+          <path class="dln" d="M95,98 V150"/>
+          <path class="dln" d="M95,124 H385 V150"/>
+          <path class="dln" d="M260,98 V128 H175 V150"/>
+          <path class="dln" d="M425,98 V150"/>
+          <path class="dln" d="M135,226 V272"/>
+          <path class="dln" d="M385,226 V272"/>
+          <path class="dln" d="M260,336 V374" marker-end="url(#oa4)"/>
+
+          <rect class="dbx" x="560" y="40" width="150" height="58" rx="2"/>
+          <text class="dst" x="570" y="57">値プロパティ</text>
+          <text class="dnm" x="570" y="76">R : m</text>
+          <text class="dnum" x="570" y="92">= 0.42（実効最小）</text>
+
+          <rect class="dbx" x="725" y="40" width="150" height="58" rx="2"/>
+          <text class="dst" x="735" y="57">値プロパティ</text>
+          <text class="dnm" x="735" y="76">a_y,limit</text>
+          <text class="dnum" x="735" y="92">= 8.20 m/s²</text>
+
+          <rect class="dgone" x="890" y="40" width="150" height="58" rx="2"/>
+          <text class="dst" x="900" y="57">値プロパティ（PP）</text>
+          <text class="dsm" x="900" y="76">e_max, ld0, ld_gain</text>
+          <text class="dsm" x="900" y="92">追従器に存在しない</text>
+
+          <rect class="dacc" x="560" y="150" width="230" height="76" rx="8"/>
+          <text class="dst" x="572" y="168">«constraint» 摩擦円</text>
+          <text class="dnum" x="572" y="190">{ v_f = √( a_y,limit · R ) }</text>
+          <text class="dnm" x="572" y="214">v_f = 1.86 m/s</text>
+
+          <rect class="dgone" x="810" y="150" width="230" height="76" rx="8"/>
+          <text class="dst" x="822" y="168">«constraint» ★退役</text>
+          <text class="dsm" x="822" y="190">先行注視点が無いので</text>
+          <text class="dsm" x="822" y="208">拘束式そのものが存在しない</text>
+          <path class="dln" d="M818,158 L1032,218" stroke="var(--soft)"/>
+
+          <rect class="dbx" x="560" y="272" width="480" height="64" rx="8"/>
+          <text class="dst" x="572" y="290">«constraint» 速度上限の合成</text>
+          <text class="dnum" x="572" y="314">{ v_tgt = min( v_f , v_max , v_gimmick ) }</text>
+          <text class="dsm" x="572" y="330">拘束は4つ ── 追従器の性質が速度計画に漏れ出さない</text>
+
+          <rect class="dacc" x="650" y="380" width="300" height="62" rx="2"/>
+          <text class="dst" x="662" y="398">結果</text>
+          <text class="dnm" x="662" y="420">v_tgt = 1.86 m/s</text>
+          <text class="dsm" x="662" y="436">摩擦上限そのもの。1.86 倍の余地が戻る</text>
+
+          <path class="dln" d="M635,98 V150"/>
+          <path class="dln" d="M800,98 V128 H715 V150"/>
+          <path class="dln" d="M675,226 V272"/>
+          <path class="dgone" d="M925,98 V150"/>
+          <path class="dgone" d="M925,226 V272"/>
+          <path class="dln" d="M800,336 V374" marker-end="url(#oa4)"/>
+
+          <text class="dlb" x="20" y="474">結線（binding connector）は矢印を持たない。破線＝ v2 で消える結線。</text>
+          <text class="dlbacc" x="560" y="474">拘束が1つ減っただけで min の結果が 1.86 倍になる ── これが M1 の全部。</text>
+        </svg>
+        <figcaption><b>この図の主張：</b>幾何上限は「速度計画のバグ」ではなく<b>追従器という設計要素が持ち込んだ拘束</b>だった。だから速度計画を直しても（＝ v_g を min に入れても）<b>遅くなる方向にしか動かない</b>。拘束ブロックごと外す唯一の方法が、先行注視点を持たない追従器に替えることだった。パラメトリック図にすると「どちらの直し方が正しいか」が式の結線として見える。</figcaption>
+      </figure>
+    </div>
+  </div>
+
+  <!-- ===== 図5 par コスト重み ===== -->
+  <div class="block">
+    <h3>図5 ／ パラメトリック図（par）— コストの重みは要求と「宣言」から計算で決まる</h3>
+    <div class="scroll">
+      <figure>
+        <svg class="dg" viewBox="0 0 1040 450" role="img" aria-label="パラメトリック図。要求Q5の許容追従誤差0.195メートルからw_cteが26.3と決まり、要求Q2の壁余裕下限0.123メートルからw_wallが61.6、接触は追従限界の10倍という宣言からw_obsが10.0、コリドー逸脱の宣言からw_boundが800と決まる。これらがコスト関数Jに結線される。">
+          <defs>
+            <marker id="oa5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse">
+              <path d="M0,0 L10,5 L0,10" fill="none" stroke="currentColor" stroke-width="1.4"/></marker>
+          </defs>
+
+          <rect class="dbx" x="20" y="26" width="230" height="62" rx="2"/>
+          <text class="dst" x="32" y="44">«requirement» Q5</text>
+          <text class="dnm" x="32" y="64">許容追従誤差</text>
+          <text class="dnum" x="32" y="82">e_max = 0.195 m</text>
+
+          <rect class="dbx" x="280" y="26" width="230" height="62" rx="2"/>
+          <text class="dst" x="292" y="44">«requirement» Q2</text>
+          <text class="dnm" x="292" y="64">壁余裕の物理下限</text>
+          <text class="dnum" x="292" y="82">floor = 0.123  d_inf = 0.25</text>
+
+          <rect class="dbx2" x="540" y="26" width="230" height="62" rx="2"/>
+          <text class="dst" x="552" y="44">«rationale» 設計者の宣言</text>
+          <text class="dnm" x="552" y="64">接触 ＝ 追従限界の 10 倍</text>
+          <text class="dsm" x="552" y="82">等価交換レート</text>
+
+          <rect class="dbx2" x="800" y="26" width="220" height="62" rx="2"/>
+          <text class="dst" x="812" y="44">«rationale» 設計者の宣言</text>
+          <text class="dnm" x="812" y="64">逸脱 0.05 m ＝ 2 倍</text>
+          <text class="dsm" x="812" y="82">等価交換レート</text>
+
+          <rect class="dacc" x="20" y="126" width="230" height="80" rx="8"/>
+          <text class="dst" x="32" y="144">«constraint» 正規化</text>
+          <text class="dnum" x="32" y="168">{ w_cte = 1 / e_max² }</text>
+          <text class="dsm" x="32" y="190">「許容限界で 1.0」に揃える基準</text>
+
+          <rect class="dbx" x="280" y="126" width="230" height="80" rx="8"/>
+          <text class="dst" x="292" y="144">«constraint»</text>
+          <text class="dnum" x="292" y="166">{ w_wall = w_cte·e_max²</text>
+          <text class="dnum" x="292" y="184">　　　　 / (d_inf − floor)² }</text>
+
+          <rect class="dbx" x="540" y="126" width="230" height="80" rx="8"/>
+          <text class="dst" x="552" y="144">«constraint»</text>
+          <text class="dnum" x="552" y="168">{ w_obs = 10 · w_cte · e_max² }</text>
+
+          <rect class="dbx" x="800" y="126" width="220" height="80" rx="8"/>
+          <text class="dst" x="812" y="144">«constraint»</text>
+          <text class="dnum" x="812" y="168">{ w_bound = 2 / 0.05² }</text>
+
+          <rect class="dbx" x="20" y="246" width="230" height="44" rx="2"/>
+          <text class="dnm" x="32" y="274">w_cte = 26.3</text>
+          <rect class="dbx" x="280" y="246" width="230" height="44" rx="2"/>
+          <text class="dnm" x="292" y="274">w_wall = 61.6</text>
+          <rect class="dbx" x="540" y="246" width="230" height="44" rx="2"/>
+          <text class="dnm" x="552" y="274">w_obs = 10.0</text>
+          <rect class="dbx" x="800" y="246" width="220" height="44" rx="2"/>
+          <text class="dnm" x="812" y="274">w_bound = 800</text>
+
+          <rect class="dbx2" x="20" y="336" width="1000" height="86" rx="8"/>
+          <text class="dst" x="32" y="354">«constraint» MPPI コスト関数（1ロールアウト分）</text>
+          <text class="dnum" x="32" y="378">{ J = Σ_n [ w_cte·e² + w_head·Δψ² + w_v·Δv² + w_wall·max(0, d_inf−room)²</text>
+          <text class="dnum" x="32" y="396">　　　　　　 + w_obs·max(0, 1−d/d_safe)² + w_bound·max(0,|e|−b)² + w_dsteer·Δδ² + w_steer·δ² ]</text>
+          <text class="dnum" x="32" y="414">　　　　+ w_term · (w_cte·e_N² + w_head·Δψ_N²) }</text>
+
+          <path class="dln" d="M135,88 V126"/>
+          <path class="dln" d="M395,88 V126"/>
+          <path class="dln" d="M655,88 V126"/>
+          <path class="dln" d="M910,88 V126"/>
+          <path class="dln" d="M135,206 V246"/>
+          <path class="dln" d="M395,206 V246"/>
+          <path class="dln" d="M655,206 V246"/>
+          <path class="dln" d="M910,206 V246"/>
+          <path class="dln" d="M135,290 V330" marker-end="url(#oa5)"/>
+          <path class="dln" d="M395,290 V330" marker-end="url(#oa5)"/>
+          <path class="dln" d="M655,290 V330" marker-end="url(#oa5)"/>
+          <path class="dln" d="M910,290 V330" marker-end="url(#oa5)"/>
+
+          <path class="dlnacc" d="M250,166 H276"/>
+          <text class="dlbacc" x="252" y="160">w_cte</text>
+          <path class="dlnacc" d="M250,150 V110 H600 V122"/>
+          <text class="dlbacc" x="360" y="106">w_cte</text>
+        </svg>
+        <figcaption><b>この図の主張：</b>重みは掃引で見つけた数ではなく、<b>要求（Q5・Q2）と2つの「宣言」から計算で出る</b>。図の上段は入力、中段は拘束式、下段は導出値である。青の結線は <code>w_cte</code> が他の重みの基準になっていることを示す ── だから <b>e_max を動かすと全部の重みが連動する</b>。<br>現行 <code>local_planner</code> は <code>w_clearance / w_reference = 0.064</code>（壁が参照線に 15.7 : 1 で負ける）だったが、この導出では <code>w_wall / w_cte = 2.34</code> になり比が反転する。「宣言」を rationale ブロックとして図に置くのは、<b>それが測定値ではなく価値判断であることを隠さない</b>ためである。</figcaption>
+      </figure>
+    </div>
+  </div>
+
+  <!-- ===== 図6 stm ===== -->
+  <div class="block">
+    <h3>図6 ／ 状態機械図（stm）— 追い越しと駐車は MPPI の内部。外へ出るのは2つだけ</h3>
+    <div class="scroll">
+      <figure>
+        <svg class="dg" viewBox="0 0 1240 490" role="img" aria-label="状態機械図。MPPI追従という複合状態の中に通常走行・追い越し・駐車の3つの部分状態があり、いずれも同じソルバを使う。外部状態は脱出と縮退運転の2つだけで、それぞれスタック検出とsolve超過で遷移する。">
+          <defs>
+            <marker id="oa6" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse">
+              <path d="M0,0 L10,5 L0,10" fill="none" stroke="currentColor" stroke-width="1.4"/></marker>
+          </defs>
+
+          <rect class="dacc" x="50" y="46" width="620" height="352" rx="12"/>
+          <text class="dnm" x="66" y="70">MPPI追従 ── 同一ソルバ・同一重み・同一刻み</text>
+          <path class="dlnacc" d="M50,84 H670"/>
+
+          <circle class="dfill" cx="80" cy="140" r="7"/>
+          <path class="dln" d="M87,140 H146" marker-end="url(#oa6)"/>
+
+          <rect class="dbx" x="150" y="100" width="480" height="80" rx="10"/>
+          <text class="dnm" x="164" y="124">通常走行</text>
+          <text class="dsm" x="164" y="144">σ_steer 0.10 ／ offset = 0 ／ 他車項は入力があるときだけ立つ</text>
+          <text class="dsm" x="164" y="164">entry / v_tgt ← min(摩擦円, 路面)　　do / solve 30 Hz</text>
+
+          <rect class="dbx" x="150" y="212" width="480" height="74" rx="10"/>
+          <text class="dnm" x="164" y="236">追い越し</text>
+          <text class="dsm" x="164" y="256">σ_steer 0.10（同じ）／ offset ≠ 0 ／ コリドー帯 b を拡張</text>
+          <text class="dsm" x="164" y="274">壁項 w_wall はそのまま効かせる（下限 0.123 m は不可侵）</text>
+
+          <rect class="dbx" x="150" y="312" width="480" height="74" rx="10"/>
+          <text class="dnm" x="164" y="336">駐車</text>
+          <text class="dsm" x="164" y="356">σ_steer 0.035 ／ v 上限 0.30 m/s ／ 他は同一</text>
+          <text class="dsm" x="164" y="374">弧長刻みなので v=0.30 でも先読み 1.50 m を保つ</text>
+
+          <path class="dln" d="M240,180 V206" marker-end="url(#oa6)"/>
+          <text class="dlb" x="250" y="199">[幅ゲート通過]</text>
+          <path class="dln" d="M560,212 V186" marker-end="url(#oa6)"/>
+          <text class="dlb" x="552" y="205" text-anchor="end">[完了 or 打切り]</text>
+          <path class="dln" d="M180,286 V306" marker-end="url(#oa6)"/>
+          <text class="dlb" x="190" y="300">[駐車ゾーン検出]</text>
+          <path class="dln" d="M600,312 V292" marker-end="url(#oa6)"/>
+          <text class="dlb" x="592" y="306" text-anchor="end">[停車完了]</text>
+
+          <rect class="dbx" x="820" y="100" width="390" height="88" rx="10"/>
+          <text class="dnm" x="836" y="124">脱出（ルールベース）</text>
+          <text class="dsm" x="836" y="144">後退 0.229 m → 回頭 → 前進。最悪 1.80 s</text>
+          <text class="dsm" x="836" y="164">検出 0.8 ＋ 1.80 ＝ 2.6 s &lt; 救済 3.0 s</text>
+          <text class="dsm" x="836" y="182">★v ≈ 0 は弧長刻みでも縮退域（&lt; 0.09 m/s）</text>
+
+          <rect class="dbx" x="820" y="228" width="390" height="88" rx="10"/>
+          <text class="dnm" x="836" y="252">縮退運転（Pure Pursuit）</text>
+          <text class="dsm" x="836" y="272">ld = 0.55 + 0.26·v ／ 掃引の対象にしない</text>
+          <text class="dsm" x="836" y="292">比較対照と保険。レース中に常用する設計ではない</text>
+          <text class="dsm" x="836" y="310">幾何上限 1.00 m/s が復活するので遅くなる</text>
+
+          <path class="dln" d="M670,132 H814" marker-end="url(#oa6)"/>
+          <text class="dlb" x="680" y="114">[v &lt; 閾 が 0.8 s 継続]</text>
+          <text class="dlb" x="680" y="128">/ BT が MPPI を停止</text>
+          <path class="dln" d="M670,268 H700 V262 H814" marker-end="url(#oa6)"/>
+          <text class="dlb" x="680" y="286">[solve p95 超過 ∨</text>
+          <text class="dlb" x="680" y="300">N_eff 異常 ∨ SDF 欠落]</text>
+          <path class="dln" d="M1015,316 V452 H360 V404" marker-end="url(#oa6)"/>
+          <text class="dlb" x="600" y="446">[人手で復帰 or 周期が回復]</text>
+          <path class="dln" d="M1150,188 V424 H300 V404" marker-end="url(#oa6)"/>
+          <text class="dlb" x="310" y="418">[脱出完了]</text>
+
+          <text class="dlbacc" x="820" y="348">★外へ出る遷移はこの2本だけ。追い越しと駐車は</text>
+          <text class="dlbacc" x="820" y="364">複合状態の内部 ＝ 同じソルバの別設定であり、</text>
+          <text class="dlbacc" x="820" y="380">「場面で追従器を切り替えない」第一条を守っている。</text>
+        </svg>
+        <figcaption><b>この図の主張：</b>状態の数だけ見ると5つだが、<b>追従器を持つ状態は1つしかない</b>。追い越しと駐車が複合状態の内側にあることが、「予選と決勝で制御を変えない／場面で方式を切り替えない」という原則の図としての表現である。外へ出る2本の遷移は<b>どちらも異常系</b>（スタック・計算資源不足）で、正常系では一度も発火しない ── だから両方に陽性対照カウンタが要る。</figcaption>
+      </figure>
+    </div>
+  </div>
+
+  <!-- ===== 図7 act ===== -->
+  <div class="block">
+    <h3>図7 ／ アクティビティ図（act）— 1周期 33 ms と、そこに効く設計値</h3>
+    <div class="scroll">
+      <figure>
+        <svg class="dg" viewBox="0 0 1120 270" role="img" aria-label="アクティビティ図。1周期は振る・転がす・採点する・混ぜる・平滑する・先頭1手を出力するの6動作からなり、それぞれにσとLPカットオフ、アクチュエータ較正、SDFとカプセルと重み、温度λ、平滑窓、ウォームスタートという設計値が入力される。">
+          <defs>
+            <marker id="oa7" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse">
+              <path d="M0,0 L10,5 L0,10" fill="none" stroke="currentColor" stroke-width="1.4"/></marker>
+          </defs>
+
+          <rect class="dbx" x="56" y="14" width="152" height="42" rx="2"/>
+          <text class="dsm" x="66" y="32">σ_steer 0.10 rad</text>
+          <text class="dsm" x="66" y="48">LP カットオフ 4.0 Hz</text>
+          <rect class="dbx" x="228" y="14" width="152" height="42" rx="2"/>
+          <text class="dsm" x="238" y="32">アクチュエータ較正</text>
+          <text class="dsm" x="238" y="48">実現率・τ・レート上限</text>
+          <rect class="dbx" x="400" y="14" width="152" height="42" rx="2"/>
+          <text class="dsm" x="410" y="32">SDF・カプセル</text>
+          <text class="dsm" x="410" y="48">重み9項（図5）</text>
+          <rect class="dbx" x="572" y="14" width="152" height="42" rx="2"/>
+          <text class="dsm" x="582" y="32">温度 λ 自動調整</text>
+          <text class="dsm" x="582" y="48">N_eff を記録する</text>
+          <rect class="dbx" x="744" y="14" width="152" height="42" rx="2"/>
+          <text class="dsm" x="754" y="32">平滑窓 = 5</text>
+          <rect class="dbx" x="916" y="14" width="152" height="42" rx="2"/>
+          <text class="dsm" x="926" y="32">warm start</text>
+          <text class="dsm" x="926" y="48">種を1歩進めて末尾複製</text>
+
+          <circle class="dfill" cx="26" cy="120" r="8"/>
+          <path class="dln" d="M34,120 H52" marker-end="url(#oa7)"/>
+
+          <rect class="dbx" x="56" y="92" width="152" height="58" rx="12"/>
+          <text class="dnm" x="66" y="116">① 振る</text>
+          <text class="dsm" x="66" y="136">K = 96 本</text>
+          <rect class="dbx" x="228" y="92" width="152" height="58" rx="12"/>
+          <text class="dnm" x="238" y="116">② 転がす</text>
+          <text class="dsm" x="238" y="136">弧長 0.10 × 15</text>
+          <rect class="dacc" x="400" y="92" width="152" height="58" rx="12"/>
+          <text class="dnm" x="410" y="116">③ 採点する</text>
+          <text class="dsm" x="410" y="136">9項を積算</text>
+          <rect class="dbx" x="572" y="92" width="152" height="58" rx="12"/>
+          <text class="dnm" x="582" y="116">④ 混ぜる</text>
+          <text class="dsm" x="582" y="136">exp(−ΔJ/λ) 加重平均</text>
+          <rect class="dbx" x="744" y="92" width="152" height="58" rx="12"/>
+          <text class="dnm" x="754" y="116">⑤ 平滑する</text>
+          <text class="dsm" x="754" y="136">時間方向</text>
+          <rect class="dbx" x="916" y="92" width="152" height="58" rx="12"/>
+          <text class="dnm" x="926" y="116">⑥ 出力する</text>
+          <text class="dsm" x="926" y="136">先頭の1手だけ</text>
+
+          <path class="dln" d="M208,121 H224" marker-end="url(#oa7)"/>
+          <path class="dln" d="M380,121 H396" marker-end="url(#oa7)"/>
+          <path class="dln" d="M552,121 H568" marker-end="url(#oa7)"/>
+          <path class="dln" d="M724,121 H740" marker-end="url(#oa7)"/>
+          <path class="dln" d="M896,121 H912" marker-end="url(#oa7)"/>
+          <path class="dln" d="M1068,121 H1086" marker-end="url(#oa7)"/>
+          <circle class="dln" cx="1098" cy="121" r="9"/>
+          <circle class="dfill" cx="1098" cy="121" r="5"/>
+
+          <path class="dln ddash" d="M132,56 V86" marker-end="url(#oa7)"/>
+          <path class="dln ddash" d="M304,56 V86" marker-end="url(#oa7)"/>
+          <path class="dln ddash" d="M476,56 V86" marker-end="url(#oa7)"/>
+          <path class="dln ddash" d="M648,56 V86" marker-end="url(#oa7)"/>
+          <path class="dln ddash" d="M820,56 V86" marker-end="url(#oa7)"/>
+          <path class="dln ddash" d="M992,56 V86" marker-end="url(#oa7)"/>
+
+          <path class="dln ddash" d="M992,150 V186 H132 V156" marker-end="url(#oa7)"/>
+          <text class="dlb" x="500" y="180">u_nom を次周期の種にする</text>
+
+          <rect class="dbx2" x="56" y="206" width="1012" height="52" rx="2"/>
+          <text class="dsm" x="68" y="226">★返す予測軌跡は、④⑤ を通った <tspan font-weight="700">u_nom を K=1 で1本転がしたもの</tspan>にする。最小コストのサンプル X[argmin] を返すと、</text>
+          <text class="dsm" x="68" y="246">「一度も指令していない軌道」と実車を比べることになる（AIチャレンジ側の 2026-08-21 の訂正）。計算量は 1 本ぶんなので無視できる。</text>
+        </svg>
+        <figcaption><b>この図の主張：</b>MPPI の設計値は「どこかに書いてある定数」ではなく、<b>1周期の中で特定の動作に入力されるパラメータ</b>である。LP カットオフが ① に入って ② より前にあること（実現できない操舵列を最初から作らない）、アクチュエータ較正が ② に入ること（ここがずれると全部ずれる）、N_eff が ④ で測れることが、図の位置で読める。</figcaption>
+      </figure>
+    </div>
+  </div>
+
+  <div class="block">
+    <h2 class="sec">7枚をどう使うか — A3横6枚への割り当て</h2>
+    <div class="scroll">
+      <table class="tbl">
+        <caption>v1 モデル（A3横6枚）を v2 に改訂するときに、どの枚にどの図を置くか</caption>
+        <thead><tr><th>枚</th><th>内容</th><th>使う図</th><th>その枚で図が担うこと</th></tr></thead>
+        <tbody>
+          <tr><td>2</td><td>要求モデル</td><td><b>図1 req</b></td><td>要求の導出関係。とくに <b>設計判断 → Q1・Q3 という逆向きの導出</b>は文章では書きにくい</td></tr>
+          <tr><td>3</td><td>システム分析</td><td><b>図2 bdd ＋ 図3 ibd</b></td><td>判断層と実行層の<b>権限分離</b>、そして境界を通る情報が<b>横オフセット1本だけ</b>であること</td></tr>
+          <tr><td>4・5</td><td>設計モデル</td><td><b>図2 bdd ＋ 図6 stm ＋ 図7 act</b></td><td>実行層1つを詳細化し、その<b>選択根拠</b>（M0 の4理由）と状態・権限の境界を示す</td></tr>
+          <tr class="hi"><td>6</td><td><b>制御モデル</b></td><td><b>図4 par ＋ 図5 par</b></td><td>品質要求 Q5・Q2 の値が<b>制御の式のどの項に入るか</b>を結線で辿れる形にする</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="gap key">
+      <h4>★パラメトリック図を2枚使ったのは意図的</h4>
+      <p>制御モデルで本当に読まれるべきなのは<b>「品質要求と制御の式がどう繋がっているか」</b>である。図4 は Q5（追従精度 e_max）が速度上限を決めていることを、図5 は Q5・Q2 がコストの重みを決めていることを、どちらも<b>結線として</b>示す。「品質要求を考慮しました」と文章で書く代わりに、値がどの式のどの項に入るかを図で辿れる形にした。</p>
+      <p>一貫性は、<b>図1 の要求 ID → 図2 の value property → 図4・図5 の拘束式の記号</b>が同じ名前で貫通していることで担保している（<code>e_max</code>, <code>floor</code>, <code>a_y,limit</code>, <code>R</code>）。<b>e_max を動かすと、速度上限もコストの重みも同時に動く</b> ── これが1本の線で辿れることが、2枚に分けた理由である。</p>
+    </div>
+  </div>
+
+</section>
+<!-- ================= 3. 制御モデル ================= -->
+<section class="panel" id="p-3" role="tabpanel" aria-labelledby="t-3" hidden>
+
+  <div class="block">
+    <h2 class="sec">M0. 追従器の選定 — v1 の判断をやり直した</h2>
+    <p class="lede">v1（2026-08-13）は Pure Pursuit を採り、MPC と MPPI を4つの理由で却下していた。自動運転AIチャレンジ2026 の実測が入ったので、4つを1件ずつ検算した。<b>1件は今も正しく、1件は誤りで、2件は措置で閉じられる。</b></p>
+    <div class="scroll">
+      <table class="tbl">
+        <thead><tr><th>v1 の却下理由</th><th>検算の結果</th><th>v2 での扱い</th></tr></thead>
+        <tbody>
+          <tr class="hi"><td>① 合わせ込み済みの車両モデルが無い（μ は材質見積り、タイヤ径・総減速比は未実測）</td><td><b>正しい。しかも MPPI では MPC より重い</b> ── ロールアウトが車両モデルそのものだから。AIチャレンジ側が動くのは舵の実現モデルを<b>実ログ3本・R² 0.99 で較正してある</b>から（実現率 0.515×1.639 ＝ 0.845、τ 0.25 s）</td><td><b>唯一の無条件の前提条件にする。</b>Phase 2 で較正3項目を実測するまで本番投入しない</td></tr>
+          <tr class="hi"><td>② 支配要因は追従の最適性ではなく速度上限の設計と誤検出の除去だった（78.2 → 42.6 s は ay_limit の再設計）</td><td><b>半分が誤りだった。</b>「速度上限の設計が支配要因」は正しいが、<b>その上限の1つが追従器の幾何そのもの</b>だった（M1）。⇒ 結局<b>追従器が律速</b>だった</td><td><b>却下理由から、採用理由へ反転する</b></td></tr>
+          <tr><td>③ 「止まると＋5 s」に対し常に答えを返す必要がある（QP／サンプリングは解が無い周期が原理的にある）</td><td><b>MPPI には当たらない。</b>MPPI は必ず重み付き平均を返す。代わりに <b>「答えが 0 に潰れる」</b>という別の失敗をする（低速縮退）。解が無いなら検出できるが、縮退は<b>無言で直進する</b>ので、こちらのほうが悪い ── AIチャレンジの実測で <b>1台1レースあたり 41.9 秒</b></td><td><b>弧長刻み</b>でしきい値を 0.39 → 0.09 m/s に押し下げ（M3）、<b>N<sub>eff</sub> 監視</b>で検出、<b>Pure Pursuit フォールバック</b>で受ける（M7）</td></tr>
+          <tr><td>④ 純関数なので制御の正しさとモデルの正しさを分離検証できる</td><td><b>正しい。そして MPPI でも維持できる。</b>ソルバを ROS 非依存の純関数に閉じ込め、seed を引数にすれば bit-exact 回帰が成立する（Q3）</td><td><code>mppi_core.py</code> を ROS 非依存にする。<b>これは設計上の必須条件</b>（単体ハーネスの前提でもある）</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>採用の理由 — 4つ</h3>
+    <div class="rules">
+      <dl class="rule"><dt>理由1 ／ 律速の除去</dt><dd>幾何上限が消える<small>Pure Pursuit の先行注視点に由来する速度上限 1.00 m/s が無くなり、摩擦上限 1.86 m/s が唯一の拘束になる。<b>1.86 倍の余地</b>（M1）</small></dd></dl>
+      <dl class="rule"><dt>理由2 ／ 錬成の連続性</dt><dd>予選と決勝で同じつまみを回す<small>重み・σ・刻みを1回決めれば両ラウンドに効く。場面で方式を切ると掃引の本数が2倍になり、有限の走行枠では回らない（C7）</small></dd></dl>
+      <dl class="rule"><dt>理由3 ／ 微分不可能なコスト</dt><dd>壁 SDF・他車カプセルを直接書ける<small>方程式を解かずランダムな候補を採点するので、当たり判定のような不連続な量をそのまま扱える</small></dd></dl>
+      <dl class="rule"><dt>理由4 ／ 出口が1つ</dt><dd>UC2・UC4・UC7・UC8 が同じ実装を通る<small>v1 は 4つのユースケースに3つの方式が割り当たっていた。不具合の切り分け先が1つに減る</small></dd></dl>
+    </div>
+
+    <div class="gap key">
+      <h4>★設計原則（第一条）— 場面で追従器を切り替えない。目的（＝コストの重み）だけを切り替える</h4>
+      <p>AIチャレンジ側は低速域だけ Pure Pursuit に替える案（D4a）を安全ゲートでは採用したが、<b>「レースの密集には汎用化できない」</b>と記録している。さらに <b>「ゲートの処置をレース既定に入れると負ける ── 場面ではなく目的で切るべきだった」</b>という訂正も残っている。</p>
+      <p>⇒ 場面で切る設計は、<b>他人が実測して失敗を記録済み</b>である。ミニカーでは最初からやらない。</p>
+      <p class="src">出典：finals_brushup_dossier.html「★MPPIの構造的な弱点」／「⚠️ ゲートの処置は『レース既定』に入れてはいけない — 目的関数が逆」</p>
+    </div>
+  </div>
+
+  <div class="block">
+    <h2 class="sec">M1. ★律速の所在 — 摩擦ではなく先行注視点が縛っていた</h2>
+    <p class="lede">これが再設計の全部の根拠。v1 の制御モデル（6枚目）で「設計の穴」として指摘した項目が、実は<b>追従器の選定そのものを決める</b>性質を持っていた。</p>
+
+    <h3>Pure Pursuit の閉ループと2つの限界</h3>
+    <div class="eq"><b>横方向の閉ループ（小偏差・定速）</b>ë + (2V/ld)·ė + (2V²/ld²)·e = 0
+  ⇒ ω<sub>n</sub> = √2·V/ld ,  <b>ζ = 1/√2 ＝ 一定</b>（V にも ld にも依存しない）</div>
+    <div class="eq"><b>下限：遅れに対する安定余裕</b>ld ≥ √2 · T<sub>d</sub> · V / m    ,  T<sub>d</sub> = 33 + 20 + 60 ms = 0.113 s
+  実装 ld_gain = 0.26  ⇒  m = 0.616 rad = <b>35.3°</b> の位相余裕
+
+<b>上限：定常円旋回の追従誤差</b>e ≈ ld² / (8R)  ,  e<sub>max</sub> = 0.195 m
+  ⇒ ld ≤ √(8·R·e<sub>max</sub>)   R = 0.42 m で <b>ld ≤ 0.8094 m</b></div>
+    <p class="prose">実装は <code>ld = 0.55 + 0.26·V</code>。切片 0.55 の内訳は 車体前端 0.13 ＋ 経路サンプル間隔 0.15 ＋ 地図照合周期ぶん（1.32 m/s × 0.2 s ＝ 0.26）＝ <b>0.54</b> で、設計値とほぼ一致する。</p>
+
+    <h3>上限式を速度について解くと、第5の速度制約が出てくる</h3>
+    <div class="eq"><b>幾何由来の速度上限（v1 で発見・速度計画に入っていなかった）</b>V ≤ ( √(8·R·e<sub>max</sub>) − ld<sub>0</sub> ) / ld_gain
+  = ( 0.8094 − 0.55 ) / 0.26 = <b>1.00 m/s</b>   （R = 0.42 m）
+
+<b>摩擦由来の速度上限</b>V ≤ √( a<sub>y,limit</sub> · R ) = √( 8.20 × 0.42 ) = <b>1.86 m/s</b>
+  a<sub>y,limit</sub> = 0.98 × μ·g = 0.98 × 0.85 × 9.81 = 8.20 m/s²   ※現行掃引値（v1 は 86% で 7.17）</div>
+    <div class="bar">
+      <span style="flex:0 0 53.8%;background:var(--blue)">幾何上限 1.00 m/s ＝ Pure Pursuit で使える範囲</span>
+      <span class="dim" style="flex:1">1.00 → 1.86 ＝ 摩擦があるのに使えなかった 46.2%</span>
+    </div>
+    <p class="barnote">✎ <b>2026-09-13 更新：</b>a<sub>y,limit</sub> を v1 設定 7.17 m/s²（μg の 86%）から<b>現行掃引値 8.20 m/s²（98%）</b>に統一した。倍率は 1.74 → <b>1.86 倍</b>になるが、<b>幾何が律速という結論は変わらない</b>。2つの値が本文に混在していたのは台帳の規律「数値を混ぜて書かない」に反するので揃えた。<br>R = 0.42 m（走路の実効最小半径）における速度上限の内訳。<b>幾何のほうが 1.86 倍厳しい。</b>しかも v1 の速度計画にはこの制約が入っておらず、車はこの上を走って追従誤差を吹かしていた。</p>
+
+    <div class="gap hot">
+      <h4>★この穴の閉じ方は2つあり、片方は必ず遅くなる</h4>
+      <ul>
+        <li><b>(a) 第5制約を速度計画に追加する</b> ── 正しい。ただしコーナーで 1.00 m/s に落ちる ＝ 摩擦上限の 57%。<b>タイムは確実に悪化する</b></li>
+        <li><b>(b) 追従器を MPPI に替える</b> ── <b>制約そのものが消える。</b>MPPI は先行注視点を持たず、参照線からの偏差をコストとして扱うだけなので、「ld² / 8R」という誤差の下駄が存在しない</li>
+      </ul>
+      <p>⇒ <b>(a) は正しいが遅い。(b) が本命。</b>これが予選にも MPPI を採る決定的な理由である。v1 の「支配要因は追従の最適性ではない」という結論は正しかったが、<b>その速度上限の一つが追従器の幾何に由来していた</b>ので、回り込んで追従器が律速になっていた。</p>
+    </div>
+
+    <h3>MPPI に替えたあと、速度計画の拘束は4つになる</h3>
+    <div class="scroll">
+      <table class="tbl">
+        <thead><tr><th>#</th><th>拘束</th><th class="n">R=0.42 での値</th><th>v1</th><th>v2</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td>機構上限 v_max</td><td class="n">—</td><td>○</td><td>○</td></tr>
+          <tr><td>2</td><td>横摩擦 √(a<sub>y,limit</sub>·R)</td><td class="n">1.86 m/s</td><td>○</td><td>○</td></tr>
+          <tr><td>3</td><td>摩擦円連成 a<sub>x</sub> = a<sub>x,pure</sub>·√(1−util<sub>y</sub>²)</td><td class="n">a<sub>x,pure</sub> 5.00 m/s²</td><td>○</td><td>○</td></tr>
+          <tr><td>4</td><td>ギミック別上限（滑り板 μ 0.25／坂 0.70／でこぼこ 0.55）</td><td class="n">路面ごと</td><td>○</td><td>○</td></tr>
+          <tr class="hi"><td>5</td><td><b>幾何（Pure Pursuit の追従誤差）</b></td><td class="n">1.00 m/s</td><td><b>抜けていた</b></td><td><b>消滅</b></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="prose">⇒ v2 の速度計画は <b>摩擦円と路面だけ</b>で決まる。追従器の性質が速度計画に漏れ出さない、という意味でも構成として素直になる。<b>ただし期待利得は「上限が 1.86 倍になる」ことであって「タイムが 1.86 倍速くなる」ことではない。</b>実効的には加速度上限（a<sub>x,pure</sub> 5.00 m/s²）と摩擦円連成で頭打ちになるので、<b>取り分は単体ハーネスと bench で測る</b>（Phase 1 の判定線）。</p>
+  </div>
+
+  <div class="block">
+    <h2 class="sec">M2. MPPI の1周期（33 ms）でやっていること</h2>
+    <ol class="plain">
+      <li><b>振る</b> ── 前周期の操作列 u_nom を種に、舵へガウス雑音（σ = 0.10 rad）と速度へ σ = 0.15 m/s を載せて <b>K = 96 本</b>を作る。★<b>ロールアウトの前に</b>雑音を低域通過させる（LP-MPPI／カットオフ 4.0 Hz）。後段で平滑するのと違い、<b>「実現できない操舵列を最初から作らない」</b></li>
+      <li><b>転がす</b> ── 各本を<b>弧長 0.10 m 刻み × 15 ステップ ＝ 1.50 m 先</b>まで前進させる（M3）。ロールアウトの中に<b>アクチュエータ</b>（実現率・時定数 τ・レート上限）を入れる ── ここを入れないと単体試験が実装欠陥を掴めない</li>
+      <li><b>採点する</b> ── 壁 SDF・他車カプセル・追従（横／向き）・速度・コリドー・入力・終端の9項（M4）</li>
+      <li><b>混ぜる</b> ── w<sub>k</sub> ∝ exp( −(J<sub>k</sub> − J<sub>min</sub>) / λ )、λ で加重平均（✎ λ は N_eff が K の 15% に乗るよう毎周期二分探索で選ぶ ── M10③）。時間方向に平滑（窓 5）して <b>先頭の1手だけ</b>を指令にする。残りは次周期の種（warm start）</li>
+      <li><b>返す予測は、実際に出す列のもの</b> ── u_nom を K=1 で1本だけ転がした軌跡を返す。<b>最小コストのサンプルを返してはいけない</b>（AIチャレンジで「一度も指令していない軌道と実車を比べていた」という訂正がある）</li>
+      <li><b>診断を出す</b> ── 壁余裕の最小値・許容を割り込んだ深さ・N<sub>eff</sub>・発火カウンタ（SS9）</li>
+    </ol>
+
+    <h3>諸元（設計値）</h3>
+    <div class="scroll">
+      <table class="tbl">
+        <thead><tr><th>項目</th><th class="n">値</th><th>根拠</th></tr></thead>
+        <tbody>
+          <tr><td>制御周期</td><td class="n">30 Hz</td><td>既存 <code>path_follow_controller</code> と同一。<code>cmd_arbiter</code> 50 Hz の上流</td></tr>
+          <tr class="hi"><td>サンプル数 K</td><td class="n">96</td><td>計算量から逆算（M8）。AIチャレンジ 256 の 0.375 倍</td></tr>
+          <tr class="hi"><td>ステップ数 N</td><td class="n">15</td><td>弧長 1.50 m ÷ 刻み 0.10 m</td></tr>
+          <tr class="hi"><td><b>刻み</b></td><td class="n"><b>弧長 0.10 m</b><br>dt = 0.10 / max(v, 0.30)<br>dt 上限 0.35 s</td><td>★M3。AIチャレンジが日程制約で出せなかった修正（D4b）を初日から入れる</td></tr>
+          <tr><td>先読み</td><td class="n">1.50 m（車体長の 3.19 倍）</td><td>制動距離 0.169 ＋ 車体 0.470 ＝ 0.639 m に対し <b>余裕 2.35 倍</b>（v = 1.30 m/s）</td></tr>
+          <tr><td>σ（舵）</td><td class="n">0.10 rad</td><td>δ<sub>max</sub> 0.42 の 24%。AIチャレンジ 0.15/0.64 ＝ 23% と同率</td></tr>
+          <tr><td>σ（速度）</td><td class="n">0.15 m/s</td><td>目標速度の許容誤差 0.20 m/s の 0.75 倍</td></tr>
+          <tr><td>λ（温度）</td><td class="n"><s>3.0</s> → <b>自動調整</b><br><small>N_eff 狙い 15%・下限 3.0</small></td><td>✎ 実装で訂正。固定 λ はコスト分散が場面で2桁動く（直線とヘアピン）ため帯を保てない ── ハーネス実測で λ=3 はヘアピンで N<sub>eff</sub>≈1、λ=30 は直線で N<sub>eff</sub>≈0.7K に飽和。<b>毎周期 N<sub>eff</sub> が狙い（K の 15%）に乗る λ を二分探索で選ぶ</b>（決定的・M10③ の解）</td></tr>
+          <tr><td>舵の上限</td><td class="n">0.42 rad</td><td>機構（C3）</td></tr>
+          <tr><td>加速度（指令）</td><td class="n">±5.00 m/s²</td><td>a<sub>x,pure</sub> = μ·g·0.60（前輪駆動の荷重配分）</td></tr>
+          <tr class="hi"><td><b>rollout_a_max</b></td><td class="n"><s>0.35 m/s²</s> → <b>加速 1.2<br>減速 2.5 m/s²</b></td><td>✎ 実装で訂正。0.35 だと予測内の速度がほぼ動かず、<b>速度コストがサンプル間で無差別になり、速度指令が雑音のランダムウォークに退化する</b>（ハーネス実測：コーナーで勝手に加速→ロスト）。プラント相当（モーター律速 2.4／制動 2.5）に寄せ、「予測で他車に追いつきすぎない」意図は加速側を半分に抑えて残す</td></tr>
+          <tr class="hi"><td><b>速度列の種</b></td><td class="n"><b>毎周期 v_target 中心に振り直す</b><br><small>ウォームスタートは舵のみ</small></td><td>✎ 実装で追加。速度をウォームスタートすると、コストと速度雑音の相関が弱い場面で u_nom の速度行が高止まりする（上と同じ実測）。速度雑音の役目は<b>目標まわりの局所変調</b>（壁・他車での減速）に限る。持続的な制動は上流の v_target（free_ahead 制約）の仕事 ── 速度サンプルは ±σ しか振れないので、他車項の選別だけでは原理的に止まれない（陽性対照で実証）</td></tr>
+          <tr><td>速度サンプル上限</td><td class="n">v_target + 0.3 m/s</td><td>✎ 実装で追加。目標＝上限だとサンプルが下にしか振れず加重平均が構造的に目標を下回る（AIチャレンジ実測：達成 85%）。指令は v_target でクリップするので超過はしない</td></tr>
+          <tr><td>LP カットオフ</td><td class="n">4.0 Hz<br><small>✎ 前後2パス（零位相）</small></td><td>サーボの τ から。ロールアウト前に適用（LP-MPPI・arXiv:2503.11717）。✎ 実装は 1 次 IIR の前向き＋後ろ向き ── 片方向だと位相遅れがそのまま探索の偏りになる（本家 mppi.py も sosfiltfilt の零位相）</td></tr>
+          <tr><td>後段平滑の窓</td><td class="n">5</td><td>AIチャレンジ 9（N=33）を N=15 にスケール</td></tr>
+          <tr><td>アクチュエータ</td><td class="n">実現率・τ・レート上限<br><b>Phase 2 で実測</b></td><td>★<b>これが未実測の間は本番投入しない</b>（M0 理由①）</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+  <div class="block">
+    <h2 class="sec">M3. 弧長刻み — MPPI の構造的な弱点を設計で消す</h2>
+    <p class="lede">MPPI の先読みが<b>時間で固定</b>されていると、遅いほど見える距離が短くなる。弧長が車体長を下回ると全候補が実質同じ場所で終わり、<b>コストに差が出ず、加重平均は中央に戻って舵が 0 に潰れる</b>。舵が出なければ抜け出せず、さらに遅くなる ── 正のフィードバックである。</p>
+
+    <div class="split">
+      <div><h4>時間刻み（AIチャレンジの出荷構成）</h4>
+        <ul>
+          <li>dt = 0.08 s 固定 × N = 15 ⇒ T<sub>h</sub> = 1.20 s</li>
+          <li>見える距離 ＝ 1.20 × v（速度に比例）</li>
+          <li>v = 1.30 m/s ⇒ 1.560 m（3.32 体長）</li>
+          <li><b>v = 0.39 m/s ⇒ 0.468 m ＝ 1.00 体長 ← ここから縮退</b></li>
+        </ul></div>
+      <div><h4>弧長刻み（v2 で採る）</h4>
+        <ul>
+          <li>dt = 0.10 / max(v, 0.30)、上限 0.35 s</li>
+          <li>見える距離 ＝ <b>1.50 m 一定</b>（v ≥ 0.30 の全域）</li>
+          <li>v = 0.30〜1.86 m/s ⇒ すべて 3.19 体長</li>
+          <li><b>v = 0.09 m/s ⇒ 0.450 m ＝ 0.96 体長 ← 縮退はここまで下がる</b></li>
+        </ul></div>
+    </div>
+
+    <div class="scroll">
+      <table class="tbl">
+        <caption>弧長刻み（arc 0.10 m ／ N 15 ／ v_floor 0.30 ／ dt_max 0.35）での先読み距離。車体長 0.470 m</caption>
+        <thead><tr><th class="n">v [m/s]</th><th class="n">dt [s]</th><th class="n">先読み [m]</th><th class="n">体長比</th><th>状態</th></tr></thead>
+        <tbody>
+          <tr><td class="n">1.86</td><td class="n">0.057</td><td class="n">1.500</td><td class="n">3.19</td><td><span class="st st-ok">健全</span> 摩擦上限</td></tr>
+          <tr><td class="n">1.30</td><td class="n">0.077</td><td class="n">1.500</td><td class="n">3.19</td><td><span class="st st-ok">健全</span> 巡航</td></tr>
+          <tr><td class="n">1.00</td><td class="n">0.100</td><td class="n">1.500</td><td class="n">3.19</td><td><span class="st st-ok">健全</span> 旧幾何上限</td></tr>
+          <tr><td class="n">0.50</td><td class="n">0.200</td><td class="n">1.500</td><td class="n">3.19</td><td><span class="st st-ok">健全</span></td></tr>
+          <tr class="hi"><td class="n">0.30</td><td class="n">0.333</td><td class="n">1.500</td><td class="n">3.19</td><td><span class="st st-ok">健全</span> ← v_floor が効き始める</td></tr>
+          <tr><td class="n">0.20</td><td class="n">0.333</td><td class="n">1.000</td><td class="n">2.13</td><td><span class="st st-ok">健全</span> 駐車・脱出帯</td></tr>
+          <tr><td class="n">0.12</td><td class="n">0.333</td><td class="n">0.600</td><td class="n">1.28</td><td><span class="st st-wip">薄い</span></td></tr>
+          <tr><td class="n">0.09</td><td class="n">0.333</td><td class="n">0.450</td><td class="n">0.96</td><td><span class="st st-ng">縮退</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="meas">
+      <div><dt>縮退しきい値（時間刻み）</dt><dd>0.39 m/s</dd></div>
+      <div><dt>縮退しきい値（弧長刻み）</dt><dd>0.09 m/s</dd></div>
+      <div><dt>改善</dt><dd>4.3 倍</dd></div>
+      <div><dt>駐車の運転速度</dt><dd>0.30 m/s（健全域）</dd></div>
+    </div>
+
+    <div class="gap ok">
+      <h4>★これは「他人が筋が良いと判定したが日程で出せなかった修正」である</h4>
+      <p>AIチャレンジ側の対策一覧では、弧長刻み（D4b）は <b>「未実施。筋は良いが共有ソルバの変更 ＝ 提出物全体に risk。必要本数 46 レースも算出済み」</b>とされている。実装は既にコード内にある（<code>arc_step_m</code> / <code>arc_v_floor</code> / <code>arc_dt_max</code>、既定 0.0 ＝ 無効）が、本番直前に共有ソルバを触れないという理由で有効化されていない。</p>
+      <p><b>ミニカーには その制約が無い。</b>新規に書くソルバなので初日から弧長刻みにできる。<b>他チームの「未実施で終わった最良の案」を、こちらは既定で持てる</b>というのが今回の移植でいちばん割の良い部分である。</p>
+      <p class="src">出典：finals_brushup_dossier.html「★MPPIの構造的な弱点 ＝ 低速縮退」D4a/D4b/D4c の表</p>
+    </div>
+
+    <div class="gap hot">
+      <h4>⚠️ この効果は実走では測れない — 判定は必ず単体ハーネスで行う</h4>
+      <p>AIチャレンジ側の D4c（近接時だけ刻みを伸ばす）は <b>32 レース・128 台で平均順位 2.39 対 2.61（差 −0.22、判定線 0.45 に届かず）・符号検定 p = 0.557</b> で不採用になっている。台帳の記録は <b>「4指標とも方向は良いが『測れない』ので既定0のまま」</b>。走行ゼロで 41.9 秒の取り分が見えていたのに、実走では判定できなかった。</p>
+      <p>⇒ ミニカーで弧長刻みの採否を <b>3周走行の bench（qualify_*）で判定しようとすると同じ結末になる。</b>判定は単体ハーネス（走行ゼロ・seeds ≥ 2 の中央値）で行い、bench は「悪化していないこと」の確認だけに使う。</p>
+    </div>
+  </div>
+
+  <div class="block">
+    <h2 class="sec">M4. コスト関数 — 重みを「宣言」から導く</h2>
+    <p class="lede">現行 <code>local_planner</code> の重みは実測から掃引で決めた値だが、<b>比を見ると構造的な問題がある</b>。v2 では掃引の前に、重みが満たすべき関係を先に決める。</p>
+
+    <div class="gap hot">
+      <h4>★現行の重みは「壁から離れたい」が「線に乗りたい」に 15.7 : 1 で負ける形をしている</h4>
+      <div class="scroll">
+        <table class="tbl">
+          <thead><tr><th>現行 local_planner</th><th class="n">値</th><th class="n">w_reference 比</th></tr></thead>
+          <tbody>
+            <tr><td><code>w_reference</code></td><td class="n">9.3901</td><td class="n">1.00</td></tr>
+            <tr><td><code>w_reach</code></td><td class="n">1.9596</td><td class="n">4.8 : 1</td></tr>
+            <tr><td><code>w_switch</code></td><td class="n">0.5913</td><td class="n">15.9 : 1</td></tr>
+            <tr class="hi"><td><code>w_clearance</code></td><td class="n">0.6000</td><td class="n"><b>15.7 : 1</b></td></tr>
+            <tr class="hi"><td><code>w_curvature</code></td><td class="n">0.0300</td><td class="n"><b>313 : 1</b></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>参照線から離れる弧は <code>w_reference</code> で罰せられ、その罰に <code>w_clearance</code> が <b>15.7 分の1の重み</b>で対抗している。⇒ 回避が原理的に発動できない可能性がある。<b>これは AIチャレンジ側が <code>w_obs</code> で踏んだ「一桁小さい」穴と同型</b>で、あちらは <code>mppi_cost_decomp.py</code>（ロールアウトを候補クラスに分けて項別コストを出す）で掘り当てた。</p>
+      <p>⇒ Phase 0 の第一の仕事は、<b>この比が本当に回避を殺しているかを走行ゼロで確認すること</b>（検証の規律タブ）。</p>
+    </div>
+
+    <h3>導出手順 — 3段</h3>
+    <ol class="plain">
+      <li><b>各項を「許容限界に達したとき 1.0」に正規化する。</b>⇒ 重み ＝ 1 / (許容限界)²。許容限界は品質要求 Q2・Q5 と幾何の下限 M6 から来るので、<b>勘の入る余地が無い</b></li>
+      <li><b>項の間の優先順位を「等価交換レート」として宣言する。</b>例：「他車との接触は、追従誤差が限界に達することの <b>10 倍</b>悪い」「コリドー逸脱 0.05 m は限界追従誤差の <b>2 倍</b>悪い」。この宣言は設計者の価値判断であり、<b>台帳に書いて残す対象</b>である</li>
+      <li><b>掃引はこの初期値から始める。</b>順序は コスト分解（走行ゼロ）→ 直交表 L12（11因子×2水準・24試行）で寄与率 → 上位因子に絞って (1+1)-ES。v1 で確立した手順をそのまま使う（最大寄与は <code>w_switch</code> 25.1% だった）</li>
+    </ol>
+
+    <h3>コスト関数（9項）と初期重み</h3>
+    <div class="scroll">
+      <table class="tbl">
+        <caption>1 ステップあたりのコスト。e ＝ 参照線からの横ずれ − 判断層の横オフセット、room ＝ 3ディスクから壁 SDF までの最小余裕</caption>
+        <thead><tr><th>項</th><th>式</th><th class="n">重み</th><th class="n">1.0 になる点</th><th>設計の意図</th></tr></thead>
+        <tbody>
+          <tr><td>追従（横）</td><td>w<sub>cte</sub>·e²</td><td class="n">26.3</td><td class="n">e = 0.195 m</td><td>基準。コリドー半幅から壁下限を引いた残り（Q5）</td></tr>
+          <tr><td>追従（向き）</td><td>w<sub>head</sub>·Δψ²</td><td class="n">25.0</td><td class="n">Δψ = 0.20 rad</td><td>位置は合っているが横を向いている解を許さない</td></tr>
+          <tr><td>速度</td><td>w<sub>v</sub>·(v − v<sub>tgt</sub>)²</td><td class="n">25.0<br><small>✎ 目標未満側は ×0.25</small></td><td class="n">0.20 m/s</td><td>v<sub>tgt</sub> は摩擦円と路面だけから決まる（M1）。✎ 実装で非対称化 ── 対称のままだと「止まって他車を避ける」（25·1.2²/step）が「接触して突き抜ける」（10/step）より高くつき、正面の静止他車で原理的に減速しない（陽性対照で実測。AIチャレンジの「w_obs が一桁小さい」と同型の穴が宣言値に居た）</td></tr>
+          <tr class="hi"><td><b>壁</b></td><td>w<sub>wall</sub>·max(0, 0.25 − room)²</td><td class="n"><b>61.6</b></td><td class="n">room = 0.123 m</td><td><b>許容を超える前から立ち上がる</b>。走路が広い区間では厳密に 0 ＝ 単独走行に無影響</td></tr>
+          <tr class="hi"><td><b>他車</b></td><td>w<sub>obs</sub>·max(0, 1 − d/d<sub>safe</sub>)²</td><td class="n"><b>10.0</b></td><td class="n">接触</td><td>宣言：接触 ＝ 追従限界の 10 倍。予選では入力が空なので<b>恒等的に 0</b></td></tr>
+          <tr><td>コリドー</td><td>w<sub>bound</sub>·max(0, |e| − b)²</td><td class="n">800</td><td class="n">逸脱 0.05 m で 2.0</td><td>★<b>ペナルティを弱めるのではなく帯を作る。</b>追い越しは <code>b</code> を広げて表す</td></tr>
+          <tr><td>舵の変化</td><td>w<sub>dsteer</sub>·Δδ²</td><td class="n"><s>400</s> → <b>44</b></td><td class="n"><s>Δδ = 0.05</s> → <b>0.15 rad/step</b></td><td>低速でコストが操舵に平坦になり u_nom がランダムウォークするのを防ぐ。✎ 実装で再正規化 ── 許容 0.05 rad/step はサーボ実力（6 rad/s × dt ≈ 0.4 rad/step）の 1/8 で、<b>ヘアピンの切り込みを原理的に殺していた</b>（コスト分解で検出。Phase 0 判定線の1件）。実現可能性の担保は LP フィルタとロールアウト内レート上限の仕事で、この項の役目は反ランダムウォークに限る</td></tr>
+          <tr><td>舵の大きさ</td><td>w<sub>steer</sub>·δ²</td><td class="n">1.13</td><td class="n">δ = 0.42 rad で 0.2</td><td>直線で舵を 0 に引き戻す</td></tr>
+          <tr><td>終端</td><td>w<sub>term</sub> × (追従項の最終ステップ)</td><td class="n">2.0 倍</td><td class="n">—</td><td>地平の端で姿勢が崩れる解を弾く</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="meas">
+      <div><dt>再設計後 w_wall / w_cte</dt><dd>2.34 倍</dd></div>
+      <div><dt>現行 w_clearance / w_reference</dt><dd>0.064 倍</dd></div>
+      <div><dt>比の反転</dt><dd>36.6 倍</dd></div>
+      <div><dt>等価交換の宣言</dt><dd>接触 = 追従限界 ×10</dd></div>
+    </div>
+    <div class="gap ok">
+      <h4>✅ 実測（2026-09-13）— コスト分解で仮説を確認し、新しい誤スケールを2件掘り当てた</h4>
+      <p><b>① 現行 local_planner の仮説は実測どおり：</b>他車で前が細る場面の 15 本弧を項別に分解すると、壁項の最大値 0.230 に対し参照線項の候補間差は 4.182（18:1）。<b>回避はコストでは一度も勝てず、hard_min の打ち切りだけが安全装置</b>だった。</p>
+      <p><b>② MPPI 側は比の反転が機能する：</b>同じ場面のロールアウト分解で、他車ありのとき「右に出る」クラスが重み和 0.795 を取り（直進 0.179）、他車なしでは直進が 0.962 ── <b>回避が発動し、単独走行では無影響</b>という設計意図どおりの形。</p>
+      <p><b>③ ただし宣言値のまま通らなかったのが2件：</b>w_dsteer の正規化点（上表 ✎）と、速度コストの対称性（上表 ✎）。どちらも「機構が原理的に発動しない」型で、<b>走行ゼロのコスト分解と陽性対照だけで検出・修正できた</b> ── 3段の漏斗の狙いどおり。</p>
+      <p class="src">出典：tools/mppi_cost_decomp.py・tools/test_mppi_invariants.py の陽性対照（2026-09-13 実行）</p>
+    </div>
+
+    <h3>幾何の表現 — 壁・自車・他車</h3>
+    <div class="split">
+      <div><h4>壁：SDF（符号付き距離場）</h4>
+        <ul>
+          <li>占有格子 56×48 / 0.05 m ＝ 2688 セル</li>
+          <li><code>distance_transform_edt</code> 1回 ＝ マイクロ秒</li>
+          <li><b>余裕が二値判定から連続量になる</b> ── 「0.20 m 空いている」と「0.14 m しかない」を区別できるようになる</li>
+          <li>毎周期の最近傍探索が不要なので 30 Hz が出せる</li>
+        </ul></div>
+      <div><h4>自車：3ディスク</h4>
+        <ul>
+          <li>r = 0.095 m（実車の半幅）</li>
+          <li>中心は車体後端から 0.095 / 0.235 / 0.375 m</li>
+          <li>0〜0.470 m を<b>過不足なく</b>覆う（半幅 ＝ 半径なので厳密）</li>
+          <li>点や1円で見ると<b>旋回中の余裕判定が楽観側に外れる</b></li>
+        </ul></div>
+      <div><h4>他車：カプセル</h4>
+        <ul>
+          <li>線分長 0.250 ＋ 半径 0.110（規定最大 470×220 を仮定）</li>
+          <li>実効安全距離（中心間）＝ 0.110 ＋ 0.095 ＋ 0.080 ＋ 0.080 ＝ <b>0.365 m</b></li>
+          <li>★<b>等方円だと横に大きすぎ、安全な並走を脅威と誤認して壁側へ逃げる圧力になる</b></li>
+          <li>真横（縦オフセット小）だけ横半径を縮める</li>
+        </ul></div>
+    </div>
+    <p class="prose"><b>検算：</b>マージン合計 0.160 m は車体長 0.470 m の 34%。AIチャレンジのマージン合計 0.70 m は車体長 2.06 m の 34% で<b>同率</b>。そして現行 <code>safety_margin_m</code> 0.2270 と実測 <code>min_clearance</code> 0.344〜0.383 がこの帯に乗っている ⇒ <b>既存の安全マージンはスケール則と整合しており、触る必要がない。</b></p>
+
+    <h3>他車の予測 — 経路フレームで分解し、横だけ飽和させる</h3>
+    <div class="eq"><b>他車位置の参照方位で縦横に分解してから外挿する</b>v_lon, v_lat ← 他車位置の参照方位 ψ_ref で分解
+d_lon = v_lon · t                                  <b># 縦は地平いっぱい</b>
+d_lat = v_lat · τ·(1 − exp(−t/τ))                  <b># 横だけ時定数で頭打ち</b>
+
+<b>保険：継ぎ目で参照線の接線が壊れている場合</b>|ψ_ref − ψ_v| &gt; 90°  ⇒  ψ_ref ではなく<b>他車の進行方向</b>を軸にする
+  （横成分 0 ＝ 素直な等速直線外挿。world 外挿より必ず良い）</div>
+    <p class="prose">横を飽和させるのは、<b>旋回中の他車が走路を斜めに横断する幻</b>を避けるため。保険を入れるのは、AIチャレンジで<b>参照線の継ぎ目の接線が実測 94° 誤っていた</b>実例があるから ── 修正が新しい不具合になることを前提にした分岐である。ミニカーの参照線 522 点も閉ループなので<b>同じ継ぎ目を持つ</b>。</p>
+  </div>
+
+  <div class="block">
+    <h2 class="sec">M5. 予選構成と決勝構成 — 同じコード、設定だけ違う2本</h2>
+    <div class="gap key"><h4>★いま立てるのは予選構成 Q だけ</h4><p>当面の目標は予選ラウンド（11/7・8）なので、<b>決勝構成 F は作らない</b>。ただし<b>他車項のコードは予選構成にも入れる</b> ── 入力が空リストならループが回らず恒等的に 0 になるので、<b>害がなく、決勝で足す作業がゼロになる</b>。これが「分岐を書かない」原則の実利である。以下の表は、決勝に進んだときに何が変わるかの設計として残す。</p></div>
+    <p class="lede">AIチャレンジ側が F1（実機用）／F2（SIM用）を<b>同一コードベースの設定違い2本</b>で出しているのと同じ方式。「錬成の連続性」の技術的な中身はここにある。</p>
+    <div class="scroll">
+      <table class="tbl">
+        <thead><tr><th>項目</th><th>予選構成 Q</th><th>決勝構成 F</th></tr></thead>
+        <tbody>
+          <tr><td colspan="3" style="background:var(--row-hi)"><b>■ 共有するもの（＝錬成が両方に効く部分）</b></td></tr>
+          <tr><td>ソルバ</td><td colspan="2"><code>mppi_core.py</code> ── 完全に同一。ROS 非依存の純関数</td></tr>
+          <tr><td>刻み・地平</td><td colspan="2">弧長 0.10 m × 15 ＝ 1.50 m</td></tr>
+          <tr><td>コスト9項と重み</td><td colspan="2">M4 の表と同一。<b>1回決めれば両方に効く</b></td></tr>
+          <tr><td>K・N・σ・λ・平滑・LP</td><td colspan="2">96 / 15 / 0.10 / 3.0 / 窓5 / 4.0 Hz</td></tr>
+          <tr><td>アクチュエータモデル</td><td colspan="2">実現率・τ・レート上限（Phase 2 の実測値）</td></tr>
+          <tr><td>幾何（SDF・3ディスク）</td><td colspan="2">同一</td></tr>
+          <tr><td colspan="3" style="background:var(--row-hi)"><b>■ 切り替わるもの（＝設定とデータの有無だけ）</b></td></tr>
+          <tr class="hi"><td>他車の入力</td><td><b>空リスト</b> ⇒ 他車項は恒等的に 0</td><td>カプセル 最大2台</td></tr>
+          <tr class="hi"><td>判断層（幅ゲート）</td><td>無効 ⇒ 横オフセット常に 0</td><td>有効</td></tr>
+          <tr><td>カメラ</td><td>非搭載（C5）</td><td>有効（矢印 ⑥・駐車 ⑧）</td></tr>
+          <tr><td>速度上限</td><td>摩擦円と路面のみ</td><td>＋ 矢印指示 ＋ 駐車モード 0.30 m/s</td></tr>
+          <tr><td>σ（舵）</td><td>0.10</td><td>0.10（駐車ゾーンのみ 0.035 に絞る）</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="gap key">
+      <h4>★コードパスの差はゼロにする — 「if 予選」を書かない</h4>
+      <p>他車が空リストなら他車項のループが回らないだけ。判断層が無効なら横オフセットが 0 で入ってくるだけ。<b>分岐ではなく「データの有無」で表す</b>。こうしておくと、予選構成で掘った不具合が決勝構成にも必ず存在することが保証され、逆も同じになる。</p>
+      <p>逆に <code>if round == "qualify"</code> のような分岐を1つ入れた瞬間に、<b>テストしなければならない組み合わせが 2 倍になる</b>。走行枠が有限（C7）である以上、これは払えないコストである。</p>
+    </div>
+    <div class="gap">
+      <h4>走路設計（大回り）は MPPI に委ねない — v1 の成果をそのまま残す</h4>
+      <p>v1 は参照線の側で 滑り板 5.7% → <b>0.0%</b>、坂 3.8% → 2.7%、人工芝 14.9%（あえて通る）を達成している。これを MPPI のコストに置き換えない理由は3つ：</p>
+      <ul>
+        <li>走路設計は<b>走行ゼロで検証でき、決定論的</b>。確率的な最適化に委ねる理由が無い</li>
+        <li>MPPI の地平 1.50 m は、1周 30.912 m の中で「大回りか近回りか」を判断するには<b>短すぎる</b></li>
+        <li>μ 0.25 の滑り板に<b>入ってから</b>最適化しても手遅れ。回避は経路の側で決めるべき問題</li>
+      </ul>
+      <p>⇒ 役割分担：<b>参照線が「どこを通るか」、MPPI が「その線をどう辿るか」。</b>μ をロールアウトの摩擦円に入れるのは Phase 4 以降の検討事項とし、v2 では入れない。</p>
+    </div>
+  </div>
+
+  <div class="block">
+    <h2 class="sec">M6. 幾何の下限 — 「効くか」より先に「壊れるか」を計算する</h2>
+    <p class="lede">処置を設計する前に<b>動かしてよい範囲</b>を先に出す。AIチャレンジ側では、この表が無かった頃に <code>sdf_room</code> を 1.0 → 0.7 に緩めて<b>接触が 6.5 → 18.2 秒（2.8 倍）</b>になった失敗があり、それが規律の第1条になっている（0.7 は<b>自車が入らない値</b>だった）。</p>
+    <div class="eq"><b>壁余裕の物理的な下限</b>自車半幅 0.095 ＋ ヨー張り出し p90 0.028 = <b>0.123 m</b>
+  ヨー張り出し = 半長 0.235 × sin(Δψ_p90)   ,  sin(Δψ_p90) = 0.1175（6.7°）
+  ※ Δψ の分布は無次元なので AIチャレンジ（0.121 / 半長 1.03）から移せる
+
+<b>検算</b>現行 min_clearance_m = 0.1398  &gt;  0.123      ⇒ 余地 +0.017 m <b>（正しい設定）</b>
+実測 min_clearance = 0.344〜0.383      ⇒ 下限の 2.8〜3.1 倍で走っている</div>
+    <div class="eq"><b>追い越しに要る幅</b>実効安全距離（中心間）      0.365 m
+ ＋ 自車半幅                0.095 m
+ ────────────────────────────────
+   追い越しに要る幅          <b>0.460 m</b>
+ ＋ 両側の壁下限 0.123 × 2   0.246 m
+ ────────────────────────────────
+   <b>必要な走路幅            0.705 m</b>
+
+<b>レギュレーション寸法図との突き合わせ（2026-09-13）</b>主通路          1.400 m   →  余裕 +0.695 m   <b>成立する</b>
+ 狭い道（片側）  0.650 m   →  不足 −0.055 m   <b>成立しない</b>
+ 参考：狭い道を1台で通る場合  0.650 − 0.190（車幅）＝ 片側 0.230 m
+       壁下限 0.123 m に対し 1.87 倍 ⇒ 単独通過には十分</div>
+    <div class="gap hot">
+      <h4>⚠️ 訂正 — 以前ここに書いていた「0.105 m 不足」は、比べる相手を間違えていた</h4>
+      <p>前版は必要幅 0.705 m を <code>route.yaml</code> の<b>コリドー幅 0.600 m</b> と比べて「追い越しはコリドーの外へ出る動作になる」と結論していた。しかし 0.600 m は<b>参照線の設計値</b>であって走路の物理幅ではない。一次資料（レギュレーション寸法図）を当たると <b>主通路は 1.40 m</b> で、追い越しは<b>余裕 0.695 m をもって成立する</b>。</p>
+      <p>これは台帳の規律<b>「計器の出所を、指令に効く層まで辿ってから読む」</b>の同型の失敗である ── 設計パラメータを物理量として読んだ。⇒ 規律に1条追加：<b>幾何の判定に使う寸法は、必ず一次資料（規約の寸法図）から取る。</b>repo の設定値を物理量の代用にしない。</p>
+    </div>
+    <div class="gap key">
+      <h4>★正しい結論：追い越しが成立しないのは「狭い道」だけ。だから幅ゲートは場所で決まる</h4>
+      <p>必要幅 0.705 m に対し <b>狭い道のレーン幅は 0.65 m</b>。<b>0.055 m 足りない</b>ので、狭い道の中で他車の横を抜くことは幾何的に成立しない。逆に主通路（1.40 m）では余裕がある。⇒ 設計は次の2つ：</p>
+      <ul>
+        <li><b>(a) 実行層：</b>追い越し中だけ <code>w_bound</code> の帯 <code>b</code> を広げる。壁の項（w_wall 61.6）は<b>そのまま効かせる</b>ので物理下限 0.123 m は守られる</li>
+        <li><b>(b) 判断層：</b>幅ゲートは「空き幅の実測」に加えて <b>「狭い道の区間では着手しない」という場所の条件</b>を持つ。狭い道は参照線上の既知区間なので、<b>センサではなく地図で判定できる</b>（＝誤検出しない）</li>
+      </ul>
+      <p>さらに狭い道は <b>⑥矢印信号と一体</b>で、決勝では矢印の指す側を通ると +0.5 周。つまり狭い道の手前は<b>「追い越しを諦めて正しい側へ寄る」区間</b>であり、追い越しの打ち切り判断がボーナス獲得と同じ動作になる。</p>
+    </div>
+    <div class="gap">
+      <h4>次に出すべき数字：通路幅プロファイル（走行ゼロで出せるようになった）</h4>
+      <p>レギュレーションの寸法図（全体 10.30 m × 5.60+ m、壁材の一覧つき）が手に入ったので、<b>参照線 522 点の各点における走路幅</b>を机上で計算できる。⇒ 「0.705 m 以上ある区間が全周の何%か」は Phase 0 で確定する（前版では Phase 2 待ちとしていた）。</p>
+    </div>
+    <div class="gap">
+      <h4>規律：安全余裕を削る枝は恒久的に閉じる</h4>
+      <p>タイムが出ないときに <code>min_clearance_m</code> や <code>w_wall</code> を緩めるのは、<b>他人が実測して 2.8 倍悪化を確認した道</b>である。0.123 m は交渉の対象にしない。緩めたくなったら、緩める代わりに<b>参照線を引き直す</b>（走行ゼロで効く側）。</p>
+    </div>
+  </div>
+  <div class="block">
+    <h2 class="sec">M7. 方式の切替えと権限 — 誰が舵を出すかは常に1つ</h2>
+    <p class="lede">追従器は MPPI 1本だが、<b>「MPPI が舵を出さない場面」は3つある</b>。どれも BT が MPPI を止めてから別の主体に渡すので、2つが同時に舵を出すことはない。</p>
+    <div class="scroll">
+      <table class="tbl">
+        <thead><tr><th>場面</th><th>舵を出すもの</th><th>起動条件</th><th>権限の形</th><th>これは方式の切替えか</th></tr></thead>
+        <tbody>
+          <tr class="hi"><td>通常走行（予選・決勝）</td><td><b>MPPI</b></td><td>既定</td><td>—</td><td>—</td></tr>
+          <tr><td>追い越し</td><td><b>MPPI</b>（横オフセット付き）</td><td>判断層の幅ゲート通過</td><td>判断層は<b>「行くな」しか言えない</b></td><td><span class="st st-ok">いいえ</span> 同じソルバ・入力が増えるだけ</td></tr>
+          <tr><td>駐車 ⑧</td><td><b>MPPI</b>（σ 0.035・v 上限 0.30）</td><td>駐車ゾーン検出</td><td>BT が設定を切り替える</td><td><span class="st st-ok">いいえ</span> 同じソルバの別設定</td></tr>
+          <tr><td>脱出 ⑨回避</td><td><b>ルールベース</b></td><td>v &lt; しきい値が 0.8 s 継続</td><td>BT が MPPI を<b>止めてから</b>渡す</td><td><span class="st st-wip">はい</span> ただし追従ではなく復帰</td></tr>
+          <tr><td>縮退運転</td><td><b>Pure Pursuit</b></td><td>solve p95 超過 ／ N<sub>eff</sub> 異常 ／ SDF 欠落</td><td>✎ 実装では <b>MPPI の自己診断</b>（<code>/mppi/healthy</code>）を <b>BT が見て同じ枝内で切替</b>（コントローラの排他は従来どおり BT の仕事。cmd_arbiter は触らない、の原則を守った）。sim で縮退→復帰の往復まで確認済み</td><td><span class="st st-wip">はい</span> フォールバック専用</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>脱出をルールベースに残す理由 — v1 の3つに、v2 で1つ増えた</h3>
+    <ol class="plain">
+      <li><b>スタックは運動モデルの前提が壊れた状態</b>である。ロールアウトが嘘になるので、予測に基づく最適化そのものが成立しない</li>
+      <li><b>最悪実行時間が設計時に確定する必要がある。</b>0.15 ＋ 0.55 ＋ 0.70 ＋ 0.40 ＝ 1.80 s ＋ 検出 0.8 s ＝ <b>2.6 s &lt; 救済 3.0 s</b>（Q4）。MPPI は確率的なので最悪が確定しない</li>
+      <li><b>後退量は幾何から一意に決まる。</b>s<sub>min</sub> = r<sub>min</sub>·asin(W / r<sub>min</sub>) ＝ <b>0.229 m</b>。最適化の自由度が無い</li>
+      <li>★<b>弧長刻みでも v &lt; 0.09 m/s では縮退する</b>（M3）。脱出の初期は v ≈ 0 なので、その瞬間だけは MPPI が原理的に舵を出せない。<b>MPPI を採ったからこそ、脱出をルールベースに残す必要が増した</b></li>
+    </ol>
+    <p class="prose">v1 の「脱出をルールベースにした」判断は、MPPI を採用しても<b>撤回されない</b>。むしろ理由④が加わって強くなる。なお v1 の実測で、脱出の真の課題は脱出動作ではなく<b>誤検出</b>だった（<code>/odom</code> 欠測 10.38 s・発進直後の誤発火・latched QoS の 0.296 s 遅延を潰して 救済 8回 127.76 s → <b>0回 77.36 s</b>、ばらつき 97〜111 s → <b>±0.3 s</b>）。この結論も変わらない。</p>
+
+    <h3>Pure Pursuit をフォールバックとして残す理由</h3>
+    <div class="split">
+      <div><h4>安全上</h4><ul><li>MPPI が Q1（p95 &lt; 20 ms）を満たせない周期があっても走り続けられる</li><li>SDF が欠落しても参照線だけで走れる</li><li>N<sub>eff</sub> 異常（＝ 舵が潰れている兆候）を検出して逃げられる</li></ul></div>
+      <div><h4>検証上（こちらが本命）</h4><ul><li><b>MPPI の妥当性を「同じ土俵で比べる」形で常に検証できる</b></li><li>単体ハーネスは両方を同じ指標（cte p50/p95/max・head p95・jitter）で回せる</li><li>v1 の資産（ld 設計領域の導出）が死なない</li></ul></div>
+      <div><h4>錬成の連続性を壊さないか</h4><ul><li>壊さない。Pure Pursuit は<b>掃引の対象にしない</b>（つまみを回さない）</li><li>「比較対照」と「最後の保険」に用途を限る</li><li>レース中に常用する設計にはしない ── <b>場面で切る設計をしない</b>という第一条を守る</li></ul></div>
+    </div>
+  </div>
+
+  <div class="block">
+    <h2 class="sec">M8. 計算量 — 測るまで採否を決めない</h2>
+    <div class="scroll">
+      <table class="tbl">
+        <thead><tr><th>構成</th><th class="n">K × N</th><th class="n">刻み数／周期</th><th class="n">刻み数／秒</th><th>計算機</th></tr></thead>
+        <tbody>
+          <tr><td>AIチャレンジ（カート）</td><td class="n">256 × 33</td><td class="n">8,448</td><td class="n">253,440</td><td>x86</td></tr>
+          <tr class="hi"><td><b>ミニカー v2（提案）</b></td><td class="n"><b>96 × 15</b></td><td class="n"><b>1,440</b></td><td class="n"><b>43,200</b></td><td>Jetson Orin Nano</td></tr>
+          <tr><td>ミニカー現行 <code>local_planner</code></td><td class="n">15 弧 × 約15点</td><td class="n">225</td><td class="n">3,375</td><td>Jetson Orin Nano</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="meas">
+      <div><dt>現行プランナ比</dt><dd>12.8 倍</dd></div>
+      <div><dt>AIチャレンジ比（1周期）</dt><dd>0.17 倍</dd></div>
+      <div><dt>配列サイズ（float64）</dt><dd>11.2 KB</dd></div>
+      <div><dt>go / no-go</dt><dd>p95 &lt; 20 ms</dd></div>
+    </div>
+    <p class="prose"><b>削減が正当化される根拠：</b>地平は 2.64 s ではなく<b>弧長 1.50 m</b>で足りる（M3・制動距離＋車体長に対して 2.35 倍の余裕）。K を 256 → 96 に落とすのは、舵の探索幅がコース規模に対して相対的に広いため（R<sub>min</sub> 0.470 m に対し δ<sub>max</sub> 0.42 rad）。<b>96 × 15 の配列は 11.2 KB で L2 に収まる</b>ので通る見込みだが、<b>予測で判断しない</b>。</p>
+    <div class="gap hot">
+      <h4>判定手順（Phase 3）— <code>bench_mppi.py</code> 相当を Jetson で回す</h4>
+      <ul>
+        <li>(K, N) ∈ {(96,15), (64,15), (128,15), (96,20), (256,33)} を掃引し、<b>solve 時間の中央値・p95・達成 Hz</b>を出す</li>
+        <li><b>合格線1：</b>p95 &lt; 20 ms（30 Hz ＝ 33 ms に対し余裕を持つ）</li>
+        <li><b>合格線2：</b>知覚・BT・<code>cmd_arbiter</code> の周期が落ちないこと。AIチャレンジ側の当日確認手順（<code>Ave:</code> が 29.5 Hz を割らない）をそのまま流用する</li>
+        <li><b>不合格のとき：</b>MPPI は不採用。S1 の成果（SDF・3ディスク・カプセル）は <code>local_planner</code> の側に残るので、投資は失われない</li>
+      </ul>
+    </div>
+    <div class="gap ok">
+      <h4>✅ 実測（2026-09-13・Jetson Orin Nano・G1 判定）— 96×15 は p95 5.1 ms で合格。ダウンサイズの判断も数字で裏づき</h4>
+      <div class="scroll">
+        <table class="tbl">
+          <caption>tools/bench_mppi.py（200 solve/構成・代表6シーン巡回・半数は他車カプセルあり・ウォームアップ除外）</caption>
+          <thead><tr><th class="n">K</th><th class="n">N</th><th class="n">p50 [ms]</th><th class="n">p95 [ms]</th><th class="n">最悪 [ms]</th><th>判定</th></tr></thead>
+          <tbody>
+            <tr class="hi"><td class="n"><b>96</b></td><td class="n"><b>15</b></td><td class="n">4.98</td><td class="n"><b>5.11</b></td><td class="n">5.48</td><td><span class="st st-ok">go</span></td></tr>
+            <tr><td class="n">64</td><td class="n">15</td><td class="n">3.87</td><td class="n">4.31</td><td class="n">4.42</td><td><span class="st st-ok">go</span></td></tr>
+            <tr><td class="n">128</td><td class="n">15</td><td class="n">6.00</td><td class="n">6.23</td><td class="n">6.84</td><td><span class="st st-ok">go</span></td></tr>
+            <tr><td class="n">96</td><td class="n">20</td><td class="n">6.28</td><td class="n">6.45</td><td class="n">6.67</td><td><span class="st st-ok">go</span></td></tr>
+            <tr><td class="n">256</td><td class="n">33</td><td class="n">18.79</td><td class="n">19.45</td><td class="n">19.92</td><td><span class="st st-wip">余裕なし</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>初版実装は 96×15 で p95 8.4 ms だったが、プロファイルで <code>np.clip</code> のディスパッチ（solve の2割）と他車カプセルのステップ毎ループ（15%）を潰して 5.1 ms にした。<b>AIチャレンジ構成 256×33 は 19.4 ms で、この車では初日から成立しなかった</b> ── K を 0.375 倍に落とす M8 の判断は実測どおり。</p>
+      <p><b>⚠️ 合格線2はまだ黄色：</b>sim のフル構成（vehicle_sim の物理 100 Hz ＋ カメラ描画を同居）では solve p95 が 20〜27 ms に達し、自己診断 → Pure Pursuit 縮退 → 復帰の往復が起きた（縮退機構は設計どおり動作。ただし<b>初版には「縮退中は計測窓が更新されず超過 p95 が永久に残る」ラッチ欠陥があり、修正済み</b>）。カメラ描画は実車に無い負荷なので K=96 を既定に保つが、<b>実車の知覚一式と同居させた 29.5 Hz 確認（S5 の走行前チェック）が本判定</b>。なお K=64 はハーネス品質同等（cte p95 0.16）だが sim ベンチで3周 +1.8 s 遅い ── CPU が本当に足りないときの逃げ道として (K,N) 掃引表を残す。</p>
+    </div>
+  </div>
+
+  <div class="block">
+    <h2 class="sec">M9. シミュレータの運動方程式 — 検証環境の妥当性</h2>
+    <p class="lede">MPPI のロールアウトは<b>運動学自転車モデル</b>（舵を切れば必ず曲がる）だが、検証に使うシミュレータは<b>摩擦限界つき</b>でなければならない。モデルとプラントを意図的に違えることで「モデル誤差に対する頑健さ」が測れる。</p>
+    <div class="eq"><b>シミュレータ（100 Hz・摩擦限界つき自転車モデル）</b>1. 4輪それぞれの接地位置から路面 μ を引く
+   carpet 0.85 ／ 人工芝 1.05 ／ 滑り板 0.25 ／ でこぼこ 0.55 ／ 坂 0.70
+2. 摩擦円連成      shrink = √(1 − util_x²)  ,  μ_f_eff = μ_f · shrink
+3. 横力の飽和と横滑り   slide_share 0.35 ／ slide_damp_ratio 0.35
+4. 左右 μ 差のヨーモーメント（一次遅れ 0.12 s）
+5. でこぼこ：速度比例抵抗 0.9 /s ＋ 有色ヨー雑音 0.12
+6. 坂：重力成分 grade 0.08
+7. 駆動：一次遅れ τ = 0.35 s（モータのトルク特性は持たない）
+8. 滑り板：slip_elastic 0.12 ／ slip_runaway 0.60</div>
+    <div class="split">
+      <div><h4>なぜ運動学モデルから置き換えたか</h4><p>運動学モデルでは<b>「舵を切れば必ず曲がる」</b>ため、走路設計（大回りするか否か）の是非を測れなかった。滑り板を通る経路と回避する経路が同じタイムになってしまう。</p></div>
+      <div><h4>MPPI のロールアウトは運動学のままにする</h4><p>摩擦限界をロールアウトに入れると、<b>未実測の μ がロールアウトの精度を直接支配する</b>（M0 理由①）。較正3項目が揃うまで、MPPI の内部モデルは運動学 ＋ アクチュエータのみにとどめる。<b>速度上限で摩擦を守る</b>という役割分担にする。</p></div>
+      <div><h4>限界（正直に書く）</h4><p>μ は<b>材質からの見積りで実測ではない</b>。タイヤ径・総減速比も未実測なので速度の絶対値が出ない。⇒ <b>シミュレータの数値は「構成間の相対比較」にしか使わない。</b>Phase 2 で 5.00 m 直進較正を行って置き換える。</p></div>
+    </div>
+  </div>
+
+  <div class="block">
+    <h2 class="sec">M10. 残るリスクと、意図的に保留したもの</h2>
+    <div class="gap hot">
+      <h4>① 較正3項目が未実測 — これが唯一の無条件のブロッカー</h4>
+      <p>舵の実現率とサーボ時定数／μ／タイヤ径・総減速比。<b>MPPI ではロールアウトが車両モデルそのもの</b>なので、ここがずれると全部ずれる。AIチャレンジ側が動くのは実ログ3本・R² 0.99 の較正があるから。⇒ <b>Phase 2 未達なら Phase 4 に進まない。</b></p>
+    </div>
+    <div class="gap">
+      <h4>② 重みは掃引前の初期値である</h4>
+      <p>M4 の9項は「許容限界を 1.0 に正規化 ＋ 等価交換レートの宣言」から導いた値で、<b>最適化は一度も行っていない</b>。AIチャレンジ側も近接系の閾値6値が未掃引のまま決勝を迎えており、<b>手で動かす試みは全敗（狭める側は接触が 2.1 倍）</b>と記録している。⇒ 手で触らない。掃引の順序（コスト分解 → L12 → (1+1)-ES）を守る。</p>
+    </div>
+    <div class="gap">
+      <h4>✅ ③ 解決（2026-09-13）— λ は固定できない。N<sub>eff</sub> 狙いの自動調整に置き換えた</h4>
+      <p>Phase 0 の掃引で決着した。コスト分散は直線とヘアピンで2桁動くため、<b>どの固定 λ も帯を保てない</b>（λ=3 はヘアピンで N<sub>eff</sub>≈1、λ=30 は直線で N<sub>eff</sub>≈0.7K）。⇒ <b>毎周期、N<sub>eff</sub> が狙い（K の 15%）に乗る λ を二分探索で選ぶ</b>（下限 3.0・決定的なので Q3 は壊れない）。走行中の N<sub>eff</sub> 実測は中央値 15〜35／K=96 で帯の内側。<b>陽性対照としての N<sub>eff</sub> 監視は残る</b> ── 帯を外れ続けるのは「λ で直せない何か」（SDF 欠落・コスト爆発）の信号で、縮退運転への切替条件のまま。</p>
+    </div>
+    <div class="gap">
+      <h4>④ コース実測幅が無い — M6 の (b) が計算できない</h4>
+      <p>「0.705 m 以上ある区間が全周の何%か」を出すには、<code>route.yaml</code> のコリドー幅 0.600 m ではなく<b>コースの実測幅</b>が必要。⇒ 試走会で LiDAR ログから全周の幅プロファイルを取る（Phase 2 の副産物として取れる）。</p>
+    </div>
+    <div class="gap ok">
+      <h4>⑤ 意図的に保留：μ をロールアウトの摩擦円に入れること</h4>
+      <p>入れれば「大回りするか」を MPPI が自動で出せるが、地平 1.50 m ではその判断には届かず、未実測の μ に依存を増やすだけになる。<b>参照線が「どこを通るか」、MPPI が「どう辿るか」</b>の役割分担を崩さない（M5）。Phase 4 以降の検討事項として記録に残す。</p>
+    </div>
+  </div>
+
+</section>
+<!-- ================= 4. 検証の規律 ================= -->
+<section class="panel" id="p-4" role="tabpanel" aria-labelledby="t-4" hidden>
+
+  <div class="block">
+    <h2 class="sec">検証の規律 — 移植でいちばん価値が高いのは制御則ではなく測り方</h2>
+    <p class="lede">AIチャレンジ側の台帳が自分で認めている最大の障害は <b>「測定ノイズが効果量より大きい」</b>ことだった。同じ設定を繰り返してもペナルティが 3/3/9 と 7/10/10 の間で動き、1本 8 分かかる。そこで作ったのが<b>シミュレータを起動せずに追従器だけを閉ループで回すハーネス</b>で、それが探索速度の源になっている。</p>
+    <div class="gap hot">
+      <h4>⚠️ ミニカーは今、同じ病気にかかっている</h4>
+      <p>検証の唯一の土俵が <code>bench_baseline.json</code> を作る3周走行で、1本が分オーダー。<b>「走行ゼロで枝を落とす」段が存在しない。</b>MPPI を入れるなら、ハーネスを先に作らないと採否の判定ができない（M3 の警告と同じ理由）。</p>
+    </div>
+  </div>
+
+  <div class="block">
+    <h2 class="sec">3段の漏斗</h2>
+    <div class="scroll">
+      <table class="tbl">
+        <thead><tr><th class="n">段</th><th>道具</th><th>何を測るか</th><th class="n">1本の所要</th><th>状態</th></tr></thead>
+        <tbody>
+          <tr class="hi"><td class="n">1</td><td><code>tools/mppi_isolated.py</code><br><code>tools/mppi_cost_decomp.py</code><br><code>tools/test_mppi_invariants.py</code></td><td>追従品質・ジッタ・solve 時間・項別コスト・不変量5件<br><b>シミュレータを起動しない</b></td><td class="n">数秒</td><td><span class="st st-ok">実装済み</span></td></tr>
+          <tr><td class="n">2</td><td><code>qualify_*</code> シナリオ（既存）</td><td>タイム・参照線偏差・最小余裕・救済回数</td><td class="n">分</td><td><span class="st st-ok">既存</span></td></tr>
+          <tr><td class="n">3</td><td><code>final_gate</code>（3台）＋ 実走</td><td>周回数・接触・追い越し成否</td><td class="n">時間</td><td><span class="st st-ok">既存</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="prose"><b>規律：走行ゼロで枝を落とすのが最も安い。</b>段2・段3 は「段1 で残った枝が悪化していないこと」の確認に使い、<b>採否の判定には使わない</b>。段3 で判定しようとして失敗した前例（D4c・32レースで p = 0.557）がある。</p>
+    <div class="gap ok">
+      <h4>✅ 漏斗を実際に通した結果（2026-09-13・sim）— 段1で採否を判定し、段2は「悪化していない」の確認に使えた</h4>
+      <div class="scroll">
+        <table class="tbl">
+          <caption>段1＝単体ハーネス（実コース壁・1800 step・プラントにむだ時間1周期＋一次遅れ τ0.06＋レート上限入り）／段2＝benchmark.py 3周×2本。段2の A/B は同一コードで use_mppi のみ切替</caption>
+          <thead><tr><th>指標</th><th class="n">MPPI（弧長刻み）</th><th class="n">Pure Pursuit（現行）</th><th>判定</th></tr></thead>
+          <tbody>
+            <tr class="hi"><td>段1 cte p50 / p95 / max [m]</td><td class="n"><b>0.015 / 0.160 / 0.24</b></td><td class="n">0.034 / 0.225 / 0.35</td><td><b>MPPI のみ Q5（p95 ≤ 0.195）合格</b></td></tr>
+            <tr><td>段1 ジッタ RMS(Δδ)</td><td class="n"><b>0.012</b></td><td class="n">0.015</td><td>サーボ負荷も MPPI が低い</td></tr>
+            <tr><td>段1 N<sub>eff</sub>（中央値）</td><td class="n">15〜35 / K=96</td><td class="n">—</td><td>帯（5〜40%）の内側</td></tr>
+            <tr class="hi"><td>段2 予選 nocam 3周成績 [s]</td><td class="n"><b>38.8</b></td><td class="n">38.4</td><td><b>同等（差はノイズ内）</b>・両者 救済0・接触0</td></tr>
+            <tr><td>段2 参照線偏差 mean [m]</td><td class="n">0.056</td><td class="n">0.054</td><td>同等</td></tr>
+            <tr><td>段2 全センサ / スタック注入 [s]</td><td class="n">40.6 / 49.3</td><td class="n">—</td><td>完走・救済0（脱出との権限受け渡しも動作）</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p><b>M1 の取り分について正直に：</b>sim では現行スタックの実測 ay_limit 掃引（8.20 m/s²・98%）が既に幾何上限の外側を使い切っており、<b>「1.86 倍の余地」は同等タイムとしてしか現れなかった</b>。MPPI の勝ち分は現時点ではタイムではなく、①同じ追従精度で Q5 を満たすのは MPPI だけ、②追い越し・駐車が同じソルバに乗る、の2つ。<b>幾何上限が実測で効いてくるのは実車（較正後）で、S4 の A/B がその判定日である</b>ことは変わらない。</p>
+      <p>速度計画で1件、台帳に無かった穴も踏んだ：地平の目標速度を「弧長 s+0.1n の直接引き」にすると、ヘアピンで s が進まない（横に膨らんでいる）間に「頂点はもう過ぎた」扱いになり<b>コーナーの途中で加速目標が入る</b>。参照プレビューの平滑（窓5）と併せて解消し、区間最小方式との差（3周 +0.6 s）も掃引して直接引きを採った。</p>
+      <p class="src">出典：tools/mppi_isolated.py（seeds 2 の中央値）・scratchpad/bench_results.json（2026-09-13）</p>
+    </div>
+  </div>
+
+  <div class="block">
+    <h2 class="sec">単体ハーネスの作り方</h2>
+    <div class="eq"><b>閉ループ（プラントは自転車モデル・制御周期 30 Hz・1200 ステップ）</b>状態 [x, y, ψ, v] ← 参照線上の点で初期化
+for step in range(1200):
+    δ_cmd, a = solve(state, obstacles, steer0=δ_real, seed=sd)
+    <b>δ_target = 実現率 × (δ_cmd × steer_scale)      # ★較正値を通す</b>
+    <b>δ_real  += (δ_target − δ_real) × min(1, dt/τ)  # ★一次遅れ</b>
+    v  = max(0, v + a·dt)
+    ψ += v·tan(δ_real)/L·dt ;  x += v·cosψ·dt ;  y += v·sinψ·dt
+    記録: cte, head, δ_cmd, v, solve_ms
+
+指標: cte_p50 / cte_p95 / cte_max / head_p95
+      <b>jitter = RMS(diff(δ))</b> / v_mean / solve_ms / lost(cte_max 超過)
+集約: <b>seeds ≥ 2 で回し、seed 間の中央値</b>を取る</div>
+    <div class="gap hot">
+      <h4>★プラントにアクチュエータを必ず入れる — これが最大の教訓</h4>
+      <p>AIチャレンジ側のコメントが名指しで記録している欠陥：<b>「ここは長らく core が返した steer をそのままタイヤ角として積分していた ＝ ゲイン往復も遅れも無い世界。そのせいで『ノードが steer/gain を publish していた（実現率 0.314 倍）』欠陥が単体試験に一度も現れなかった」</b>。</p>
+      <p><b>ミニカーではこれが教訓ではなく必須条件になる。</b>v1 で導出した先行注視距離の下限式 <code>ld ≥ √2·T_d·V/m</code> は <b>T<sub>d</sub> = 0.113 s という遅れそのもの</b>に依存している。遅れが入っていないプラントでは、どんな ld でも安定に見えてしまい、下限の検証が成立しない。</p>
+    </div>
+    <div class="gap">
+      <h4>指標の選び方 — 平均だけを見ない、飽和した指標は捨てる</h4>
+      <ul>
+        <li><b>jitter = RMS(diff(δ))</b> を独立に持つ。現行の <code>ref_err_mean</code> 0.048〜0.054 は<b>平均しか見ていない</b>ので、振動していても小さく出る。ミニカーは舵がサーボ直結なのでジッタはそのまま機構の負荷になる</li>
+        <li><b>p50 / p95 / max を分ける。</b>現行 <code>min_clearance</code> 0.344〜0.383 は最悪値だけの指標。<b>p10 と「余裕 0.15 m 未満の秒数」</b>を追加する</li>
+        <li>★<b>飽和した指標は捨てる。</b>AIチャレンジ側は「壁項が立っている割合」を出したが<b>常に 100%</b> になって弁別しなくなり、<code>room.min()</code> と「許容を割り込む深さ」に置き換えた。地平のどこか1点は必ず近いので、割合は飽和する</li>
+        <li><b>lost フラグ</b>で破綻した本を平均に混ぜない</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="block">
+    <h2 class="sec">陽性対照 — 「発火しているか」を数える</h2>
+    <p class="lede">AIチャレンジ側の実例：掃引ガードは <b>「発火はしているが補正が構造的に 0.20 m 上限で不活性」</b>だった。効いていないものを効いていると読んだまま2回原因を外している。だから <code>solve()</code> に発火カウンタが仕込まれている。</p>
+    <div class="scroll">
+      <table class="tbl">
+        <thead><tr><th>機構</th><th>数えるもの</th><th>異常と判断する値</th></tr></thead>
+        <tbody>
+          <tr class="hi"><td>MPPI の重み分布</td><td><b>N<sub>eff</sub> = 1 / Σw²</b>（毎周期）</td><td>N<sub>eff</sub> ≈ 1（最良1本だけ ＝ MPPI になっていない）／ N<sub>eff</sub> ≈ K（一様 ＝ 舵が潰れている）</td></tr>
+          <tr><td>壁の項</td><td>room の最小値・許容を割り込んだ深さ</td><td>深さ &gt; 0 が出た周期数</td></tr>
+          <tr><td>他車の項</td><td>他車項が非ゼロだった周期数</td><td>決勝で 0 なら他車が入力されていない</td></tr>
+          <tr><td>判断層（幅ゲート）</td><td>着手した回数・見送った回数・見送り理由の内訳</td><td>着手 0 なら幅ゲートが厳しすぎる</td></tr>
+          <tr><td>矢印信号検出</td><td>検出した回・減速指令に至った回・誤検出で棄却した回</td><td>検出 &gt; 0 かつ指令 0 なら下流で落ちている</td></tr>
+          <tr><td>スタック検出／脱出</td><td>検出した回・脱出を完走した回</td><td><b><code>rescues 0</code> は「起きなかった」か「検出器が発火していない」か区別できない</b></td></tr>
+          <tr><td>弧長刻み</td><td>dt が rollout_dt を超えた周期数・そのときの v の分布</td><td>0 なら弧長刻みが効いていない</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="block">
+    <h2 class="sec">不変量試験 — 破れたら欠陥だと言える性質を書く</h2>
+    <p class="lede">09-09 に見つけた実装欠陥3件のうち1件は、こう見つかっている：<b>「コースの向きを回転させても、同じ相対位置の他車には同じコストが出るはず」という性質を試験にしたところ破れた。自分の式が正しいと信じずに、破れたら欠陥だと言える性質を書くやり方。</b>正体は「他車予測が world 座標を縦横と取り違えていた ── 南北向きの区間では前走車が『止まった壁』に見える」。</p>
+    <div class="rules">
+      <dl class="rule"><dt>不変量 1 ／ 回転</dt><dd>コース全体を任意角 θ 回転させてもコストは一致する<small>占有格子は車体フレームなので原理的に一致する。破れれば world / body 座標の混在がある</small></dd></dl>
+      <dl class="rule"><dt>不変量 2 ／ 鏡映</dt><dd>参照線を左右反転すると、選ばれる操舵列は左右対称になる<small>破れれば <code>w_bound</code> か判断層のヒステリシスに非対称がある</small></dd></dl>
+      <dl class="rule"><dt>不変量 3 ／ 平行移動</dt><dd>他車を静止させたとき、他車項の値は自車の絶対位置に依存しない<small>破れれば world 座標が混ざっている</small></dd></dl>
+      <dl class="rule"><dt>不変量 4 ／ 継ぎ目</dt><dd>参照線の s = 0 をまたいでも、追従誤差と方位誤差が連続である<small>★AIチャレンジで<b>継ぎ目の接線が実測 94° 誤っていた</b>。ミニカーの 522 点も閉ループなので同じ穴を持つ</small></dd></dl>
+      <dl class="rule"><dt>不変量 5 ／ 縮退</dt><dd>他車を空にすると、決勝構成と予選構成の出力が bit-exact で一致する<small>★M5 の「コードパスの差はゼロ」を機械的に検証する試験</small></dd></dl>
+    </div>
+  </div>
+
+  <div class="block">
+    <h2 class="sec">コスト分解 — 走行ゼロで最大の当たりが出る見込みの高い試験</h2>
+    <p class="lede">K 本のロールアウトを<b>候補クラスに分類して項別コストを表にする</b>。AIチャレンジ側はこれで <code>w_obs</code> が一桁小さかったことを掘り当てた。</p>
+    <div class="eq"><b>手順（30 行・走行ゼロ）</b>1. ある1周期の SDF・参照線・他車を固定する
+2. K 本のロールアウトを終端の横ずれで3クラスに分ける
+     「追い越し（左右に出る）」「減速（前で止まる）」「直進」
+3. クラスごとに <b>項別コストの平均</b>を表にする
+4. 見るべきこと：
+   ・回避クラスの <b>壁/他車の取り分</b>が、追従の罰を<b>一度でも超えられるか</b>
+   ・一度も超えられないなら、その機構は<b>原理的に発動しない</b>
+   ・N_eff がどのクラスに偏っているか</div>
+    <div class="gap key">
+      <h4>★仮説：現行 <code>local_planner</code> には同じ穴がある</h4>
+      <p><code>w_reference</code> 9.3901 に対し <code>w_clearance</code> 0.6000（15.7 : 1）。回避する弧は参照線から離れる分を <code>w_reference</code> で罰せられ、その罰に余裕の利得が 15.7 分の1の重みで対抗している。<b>この試験は MPPI を1行も書かずに実行できる</b>（現行の15本弧をそのまま3クラスに分ければよい）。</p>
+      <p>⇒ <b>Phase 0 の判定線：重みの誤スケールを1件以上掘り当てる。</b>掘れなければ、ハーネスの側を疑う。</p>
+    </div>
+  </div>
+
+  <div class="block">
+    <h2 class="sec">その他の規律 — すべて他人の失敗が出典</h2>
+    <div class="gap">
+      <h4>測った量と、使われる量を一致させる</h4>
+      <p>AIチャレンジの訂正（2026-08-21・実車の検算で発見）：<b>「ここは長らく最小コストのサンプル X[argmin] を返していた。しかし車に出すのは重み付き平均 u_nom（さらに平滑したもの）で、両者は別物。予測誤差を測ると『一度も指令していない軌道』と実車を比べることになる」</b>。⇒ <b>点検項目：RViz に出している経路・ログに残している経路が、<code>cmd_arbiter</code> を通って実際に出た指令の経路と同一か。</b>別物なら、これまでの追従誤差 0.048〜0.054 m は「出していない軌道との差」を測っていたことになる。</p>
+    </div>
+    <div class="gap">
+      <h4>帰無ペアを必ず同梱する</h4>
+      <p><code>duel4.sh</code> は<b>「同じ設定を2本」を必ず入れる</b>。これがあるので「差が出た」と「ノイズ」を切り分けられる。⇒ ★<b>この穴は 2026-09-13 に実際に踏んだ。</b>最初の MPPI 実測 42.9 s を<b>古い基準 70.35 s</b> と比べて「−27.5 s 改善」と読みかけ、<code>use_mppi</code> だけを切り替えた<b>同一セッションの A/B</b> で初めて「現行より 4.5 s 遅い」が見えた（そこから掃引で 38.8 s まで詰めた）。<b>比較は常に同一セッションの A/B で取る。</b>保存された旧基準は「別の条件で測った量」であり、効果量の相手にならない。</p>
+    </div>
+    <div class="gap">
+      <h4>計器の出所を、指令に効く層まで辿ってから読む</h4>
+      <p>AIチャレンジでは <code>bt_navigator</code> が判断のログ行を出すが<b>指令には一切効いておらず</b>、そのログを根拠に原因を特定して2回外している。⇒ ミニカーでの等価：<b>BT のログ行と <code>cmd_arbiter</code> が実際に採用した指令を別の印で区別する。</b></p>
+    </div>
+    <div class="gap">
+      <h4>原典は「読んだページ」ではなく「目次の全ページ」で棚卸しする</h4>
+      <p>AIチャレンジは当日手順のページを1枚読み落として、<b>会場ではシミュレータが自分の PC で動かない</b>ことを直前に知った。⇒ ミニカーでの等価：<b>regulation.pdf を目次から全ページ棚卸しする</b>（8ギミックの完全な一覧と大会日程が未確定＝「用語と未解決」タブ）。</p>
+    </div>
+  </div>
+
+</section>
+<!-- ================= 5. 計画 ================= -->
+<section class="panel" id="p-5" role="tabpanel" aria-labelledby="t-5" hidden>
+
+  <div class="block">
+    <h2 class="sec">目標は予選ラウンド（11/7・8）— 決勝の設計はいま作らない</h2>
+    <p class="lede">決勝でしか効かない機能（駐車 ⑧・矢印 ⑥・他車の追い越し）は、<b>決勝に進めなければ 0 点</b>である。いまの投資先は <b>「3周タイム」と「止まらないこと」の2つだけ</b>。この2つはどちらも予選の得点そのもので、しかも <b>決勝でも同じだけ効く</b>（決勝の順位も ①周回数 ②救済回数の少なさ）。</p>
+    <div class="gap key">
+      <h4>★予選に絞ると、MPPI を採る理由はむしろ強くなる</h4>
+      <p>予選の成績は <b>3周タイム ＋ 5 s × 手動復帰</b>。そして M1 のとおり、Pure Pursuit のままだと R = 0.42 m のコーナーで <b>幾何上限 1.00 m/s</b> に縛られる（摩擦上限は 1.86 m/s）。<b>この律速は予選タイムに直撃する。</b>決勝のための布石ではなく、<b>予選そのものを速くするための変更</b>である。</p>
+      <p>いっぽう予選は <b>10分内に何度でも再トライでき、最速の1本を採用する</b>。⇒ 評価されるのは<b>平均ではなく最良</b>で、多少ばらついても速い本が1本出ればよい。MPPI が確率的であることの不利は、この得点形式では小さい。</p>
+    </div>
+    <div class="split">
+      <div><h4>いま作るもの（予選構成 Q）── ✅ 実装済み・sim 検証済み</h4>
+        <ul><li>✅ 弧長刻み MPPI ＋ 壁 SDF ＋ 自車3ディスク</li><li>✅ 速度計画（摩擦円と路面だけ）</li><li>✅ ルールベース脱出との権限受け渡し（スタック注入 bench で確認）</li><li>✅ Pure Pursuit フォールバック（<code>/mppi/healthy</code> 経由で BT が同じ枝内で縮退・復帰まで sim で確認）</li></ul></div>
+      <div><h4>作るが使わないもの ── ✅ 入れて、不変量5で「使っていない」ことも機械検証した</h4>
+        <ul><li>✅ 他車カプセルのコスト項 ── 入力が空なら恒等的に 0。<b>rivals=[] と rivals=None が bit-exact 一致することを試験で確認</b></li><li>✅ 横オフセットの入力口 ── 常に 0 で入る</li></ul></div>
+      <div><h4>着手しないもの（決勝に進んでから）</h4>
+        <ul><li>駐車チャレンジ ⑧（+2 周・σ 絞りモード未実装）</li><li>矢印の検出と狭い道の選択 ⑥（+0.5 周）</li><li><s>判断層（幅ゲート）の実装</s> ✎ 骨格は実装済み（<code>overtake_gate.py</code>・MODE_FINAL でのみ着手・予選では無風）。ただし sim の他車は1台・衝突物理なしで、<b>ゲートの空き幅入力はコーナーで過大に出る</b> ── 実車の LiDAR クラスタでの再設計と「狭い道は地図で不許可」の条件が決勝前の残作業</li><li>カメラを<b>制御に使う</b>系統（矢印・駐車枠検出。デバッグ録画は予選から行う ── C5 ✎）</li></ul></div>
+    </div>
+  </div>
+
+  <div class="block">
+    <h2 class="sec">日程 — 試走会は 10/10 と 10/24 の半日 × 2 回</h2>
+    <div class="scroll">
+      <table class="tbl">
+        <caption>基準日 2026-09-13。試走会場は 9/2〜12/4 OPEN。走行できるのは実質この2回だけ（＋本番前日の事前試走会）</caption>
+        <thead><tr><th>期間・期日</th><th>区分</th><th>やること</th><th class="n">残り</th></tr></thead>
+        <tbody>
+          <tr><td>9/13 〜 10/9</td><td><span class="st st-ok">走行ゼロ</span></td><td><b>S0</b> ハーネスと現行の穴 ／ <b>S1</b> コスト部品＋計算量 bench ── <b>✅ 主要項目 9/13 完了（G1 合格）。</b>残：通路幅プロファイル・飽和指標の置き換え・S3 の前倒し掃引の較正後やり直し</td><td class="n">27 日</td></tr>
+          <tr class="hi"><td><b>10/10(土) 半日</b></td><td><span class="st st-wip">試走会①</span></td><td><b>S2 測定</b> ── 較正3項目 ＋ 黒シート反射 ＋ ベースライン</td><td class="n">—</td></tr>
+          <tr><td>10/11 〜 10/23</td><td><span class="st st-todo">走行ゼロ</span></td><td><b>S3</b> 較正を入れ直して予選構成 Q を確定・重み掃引</td><td class="n">13 日</td></tr>
+          <tr class="hi"><td><b>10/24(土) 半日</b></td><td><span class="st st-wip">試走会②</span></td><td><b>S4 検証</b> ── ★<b>採否の判定日</b>。ここで勝てなければ Pure Pursuit で出る</td><td class="n">—</td></tr>
+          <tr><td>10/25 〜 11/5</td><td><span class="st st-todo">走行ゼロ</span></td><td><b>S5</b> 設定の凍結と当日運用手順</td><td class="n">12 日</td></tr>
+          <tr><td>11/6(金)</td><td><span class="st st-wip">事前試走会</span></td><td><b>S6</b> 本番コースでの確認のみ。<b>設定は触らない</b></td><td class="n">1 日</td></tr>
+          <tr class="hi"><td><b>11/7(土)・8(日)</b></td><td><span class="st st-ok">本番</span></td><td><b>予選ラウンド</b> @トヨタ博物館</td><td class="n">0 日</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="gap hot">
+      <h4>⚠️ 走行枠は半日 × 2 回しかない ── これが設計の一番きつい制約（C7）</h4>
+      <p>3〜4時間 × 2 回 ＝ 合計 7〜8 時間。<b>この中で「測る」と「確かめる」を1回ずつしかできない。</b>だから：</p>
+      <ul>
+        <li><b>10/10 は測定に徹する。</b>速く走らせて喜ぶ時間は無い。ベースライン走行も「比較の基準を1本置く」ためだけに行う</li>
+        <li><b>走行ゼロでできることを、走行日までに全部終わらせる。</b>当日に「実装が間に合っていない」状態で行くと、半日がまるごと消える</li>
+        <li><b>測定メニューは紙に印刷して持って行く。</b>その場で考えると必ず取り漏らす</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="block">
+    <h2 class="sec">判定ゲート — 撤退線を先に決めておく</h2>
+    <div class="scroll">
+      <table class="tbl">
+        <thead><tr><th>ゲート</th><th>期日</th><th class="n">合格線</th><th>落ちたときにどうするか</th></tr></thead>
+        <tbody>
+          <tr><td><b>G1</b> 計算量 <span class="st st-ok">✅ 9/13 合格</span></td><td><s>10/9 まで</s> 9/13 完了</td><td class="n">Jetson で solve p95 &lt; 20 ms<br>他ノード ≥ 29.5 Hz</td><td><b>実測 p95 = 5.1 ms（96×15・M8）で合格。</b>sim フル構成でも MPPI の制御周期 30 Hz を維持（診断トピック 29.9 Hz 実測）。合格線2（他ノード ≥ 29.5 Hz）の本判定は実車の知覚一式と同居させる S5 の走行前チェックで行う</td></tr>
+          <tr><td><b>G2</b> 較正</td><td>10/10 当日</td><td class="n">舵の実現率の回帰 R² &gt; 0.95<br>黒シートが LiDAR に写る</td><td>舵が取れなければ MPPI 中止。黒シートが写らなければ<b>トンネル区間を地図で守る</b>設計へ（後述）</td></tr>
+          <tr class="hi"><td><b>G3</b> 採否<br>✎ 二段に改訂</td><td><b>10/24 当日</b></td><td class="n"><b>(a) 必須：</b>両者とも救済0・接触0<br><b>(b) タイム：</b>3周ベストの差が<br>帰無ペアの散らばりを超えるか<br><b>(c) 同等なら：</b>cte p95 と<br>min_clearance p10 で決める</td><td>(a) を落とした側が即落選。(b)(c) とも MPPI が勝てなければ <b>Pure Pursuit で予選に出る</b> ── <b>あらかじめ決めてあった分岐</b>である</td></tr>
+          <tr><td><b>凍結</b></td><td>11/5</td><td class="n">設定ファイルの md5 を紙に記録</td><td>以降は触らない。11/6 の事前試走会も<b>確認だけ</b></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="gap hot">
+      <h4>✎ 2026-09-13 改訂 — 「タイムだけ」の G3 は、sim の実測と噛み合わなくなった</h4>
+      <p>sim の A/B は <b>MPPI 38.8 s ／ 現行スタック 38.4 s ＝ 同等</b>だった。いっぽう単体ハーネスの追従精度は <b>MPPI cte p95 0.160 ／ PP 0.225</b> で、<b>Q5（≤ 0.195）を満たすのは MPPI だけ</b>。つまり現行スタックは <b>a<sub>y,limit</sub> 98% で幾何上限の外側を走り、追従誤差を犠牲にしてタイムを出している</b>。</p>
+      <p>⇒ 旧 G3（「MPPI がタイムで上回る」）をそのまま 10/24 に当てると、<b>MPPI は同等かわずかに遅いで不合格になり、Q5 を破っている側が採用される</b>。sim は壁に当たらない（衝突物理が弱い）のでこれが見えないが、実車では cte 0.225 は走路幅 1.40 m・狭い道 0.65 m の余裕を直接食う。</p>
+      <p>⇒ <b>(a) 安全（救済0・接触0）を必須にし、(b) タイム差が有意でなければ (c) 追従精度と壁余裕で決める</b>、の二段にした。これは台帳の規律<b>「測った量が使われる量と違う」</b>の適用そのもの ── 予選で負ける原因はタイムではなく手動復帰（+5 s ＋ 試行回数）だからである。</p>
+    </div>
+    <p class="prose">★<b>G3 で Pure Pursuit に戻す判断は、あらかじめ書いておくから価値がある。</b>当日に「もう少しで動きそう」と粘るのが最悪で、それを防ぐために合格線を今のうちに数値で決めておく。予選は 10分で何度でも再トライできるので、<b>「確実に完走する構成」の価値が高い</b>ことも忘れない。</p>
+  </div>
+
+  <div class="block">
+    <h2 class="sec">S0・S1 — 9/13 〜 10/9（走行ゼロ・27日）</h2>
+    <div class="pri done">
+      <div class="pri-head"><span class="pri-tag">S0</span><span class="pri-title">ハーネスを作り、現行の穴を掘る ── ✅ 主要項目 9/13 完了（判定線クリア）</span><span class="pri-when">〜 9/26 目安</span></div>
+      <div class="pri-body">
+        <ol>
+          <li>✅ <b>単体ハーネス</b>（<code>tools/mppi_isolated.py</code>）── PP と MPPI を同じ指標で回せる。プラントは むだ時間1周期＋一次遅れ τ0.06＋レート上限 入り（設計値、10/10 の実測で差し替え）。<b>壁は実コースの39線分から作る</b>（参照線オフセット壁はヘアピンで自己交差する偽物 ── 実装で実測）</li>
+          <li>✅ <b>コスト分解</b>（<code>tools/mppi_cost_decomp.py</code>）── 仮説どおり<b>回避はコストで一度も勝てない</b>ことを実測（壁項最大 0.230 vs 参照線項差 4.182）。M4 の ✅ 枠に詳細</li>
+          <li>✅ <b>不変量試験 5件</b>（<code>tools/test_mppi_invariants.py</code>）── 回転・鏡映・平行移動・継ぎ目・縮退＋Q3 決定性、<b>全て合格</b>。陽性対照（他車項の発火・オフセットで舵が寄る・free_ahead 込みで減速）も同梱</li>
+          <li>✅ <b>陽性対照カウンタ</b> ── <code>/mppi/diag</code>（N<sub>eff</sub>・壁/他車/コリドー項の発火数・dt 上限到達数・λ_eff）と <code>/overtake/gate_state</code>（着手/見送り回数）を実装。<b>残：</b>脱出・超音波の発火カウンタは bench_eval 側が既存の stuck episodes で代用中</li>
+          <li><span class="st st-todo">残</span> <b>通路幅プロファイル</b> ── 規約の寸法図から机上計算（10/10 までに）</li>
+          <li><span class="st st-todo">残</span> <b>飽和指標の置き換え</b> ── <code>min_clearance</code> の p10 と「余裕 0.15 m 未満の秒数」は bench_eval 未改修</li>
+        </ol>
+        <p><b>判定線：重みの誤スケールを1件以上掘り当てる ── ✅ 3件掘れた。</b>①仮説どおりの w_clearance/w_reference＝0.064、②w_dsteer の正規化点がサーボ実力の 1/8（M4 ✎）、③速度コスト対称だと「停止回避」が「接触」より高い（M4 ✎）。②③は v2 の宣言値そのものに居た ── <b>コスト分解と陽性対照は自分の設計にも向ける</b>のが正しかった。</p>
+      </div>
+    </div>
+    <div class="pri done">
+      <div class="pri-head"><span class="pri-tag">S1</span><span class="pri-title">コスト部品を入れ、Jetson で計算量を測る（★G1）── ✅ 9/13 完了・G1 合格</span><span class="pri-when">〜 10/9</span></div>
+      <div class="pri-body">
+        <ol>
+          <li>✅ <b>SDF 化</b>／<b>自車3ディスク</b>（r 0.095）── mppi_controller が <code>/fusion/local_map</code> から距離変換（独立ノードは立てない・アーキテクチャタブ ✎）。<b>O(1) 最近傍格子は不要になった</b> ── route_guide が既に車体座標の前方断片（17 点）を出しており、総当たりで足りる（522 点全体を引く場面が無い）</li>
+          <li>✅ <b>重みを M4 の導出値に差し替え</b>（＋Phase 0 で見つけた誤スケール2件の修正込み。<code>planning.yaml</code> に焼いた）</li>
+          <li>✅ <b><code>mppi_core.py</code></b>（ROS 非依存・seed 引数・弧長刻み・bit-exact 確認済み）。さらに <code>mppi_controller.py</code>・<code>overtake_gate.py</code>・BT の縮退配線（<code>/mppi/healthy</code>）まで実装し、<b>sim で 3周 bench まで通した</b>（検証の規律タブ ✅）</li>
+          <li>✅ ★<b><code>bench_mppi.py</code> を Jetson で実測</b> ── 96×15 で p95 5.1 ms（M8 ✅ の表）。256×33 も測り「AIチャレンジ構成はこの車に載らない」を数字で確定</li>
+        </ol>
+        <p><b>前倒しで S3 の一部にも着手済み：</b>速度計画パラメータ（実現可能性係数 γ・地平ターゲットの引き方）は sim bench で掃引して既定を決めた（γ=0＋直接引き。検証の規律タブ ✅ の注記）。ただし<b>これは sim の μ・モーター値の上での最適</b>で、10/10 の較正後に S3 でやり直す対象。</p>
+        <div class="gap key">
+          <h4>★計算量の測定を試走会より前に持ってきた（前版では較正の後ろにあった）</h4>
+          <p>solve 時間は<b>較正値に依存しない</b>ので、試走会を待つ理由が無い。逆に、<b>MPPI が 20 ms に入らないことを 10/10 より後に知ると、半日の走行枠を無駄に使ったことになる</b>。⇒ G1 を試走会の前に置き、落ちたら MPPI 用の測定項目を当日メニューから外す。</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+
+
+  <div class="block">
+    <h2 class="sec">S3 — 10/11 〜 10/23（走行ゼロ・13日）</h2>
+    <div class="pri">
+      <div class="pri-head"><span class="pri-tag">S3</span><span class="pri-title">較正を入れ直し、予選構成 Q を確定する</span><span class="pri-when">10/23 まで</span></div>
+      <div class="pri-body">
+        <ol>
+          <li><b>ハーネスのプラントを実測値に差し替える</b>（実現率・τ・レート上限）。差し替え前後で cte p95 がどう動いたかを記録 ── <b>動かなければハーネスが遅れを見ていない</b></li>
+          <li>μ・タイヤ径・総減速比を <code>sim.yaml</code> に反映し、<b>速度計画を摩擦円だけで引き直す</b>（M1）</li>
+          <li><b>重みの掃引</b> ── コスト分解 → 直交表 L12 → (1+1)-ES の順序を守る。<b>手で触らない</b></li>
+          <li>トンネル対策（10/10 ① の結果しだい）── 地図で守る実装、または ToF を壁の最小値に混ぜる</li>
+          <li><b>予選構成 Q を1枚の設定ファイルに固める</b>。他車入力は空、横オフセットは 0、カメラ無効</li>
+          <li>10/24 の<b>検証メニューを先に書く</b> ── 当日に考えない</li>
+        </ol>
+        <p><b>判定線：ハーネスの cte 予測が 10/10 のベースライン実走の <code>ref_err</code> と同オーダーに乗る。</b>乗らなければ、10/24 に持って行く構成の信用度が低いということなので、<b>MPPI ではなく Pure Pursuit の改善に振り替える</b>。</p>
+      </div>
+    </div>
+  </div>
+
+
+
+
+
+  <div class="block">
+    <h2 class="sec">決勝に進んだら、そのとき初めて着手すること</h2>
+    <p class="lede">いま作らないが、<b>作れるように口だけ開けてある</b>もの。どれも「同じソルバに入力か設定を足す」形なので、予選構成を壊さずに後から乗る。</p>
+    <div class="scroll">
+      <table class="tbl">
+        <thead><tr><th>項目</th><th class="n">取り分</th><th>いま開けてある口</th><th>必要な追加作業</th></tr></thead>
+        <tbody>
+          <tr class="hi"><td><b>駐車チャレンジ ⑧</b></td><td class="n">+2 周</td><td>同じソルバの σ 0.035・v 上限 0.30 設定（M7）。弧長刻みなので 0.30 m/s でも先読み 1.50 m を保つ</td><td>駐車枠の検出（カメラ）、自動モード切替、自律停止の確認、逆走禁止の拘束</td></tr>
+          <tr><td>矢印信号 ⑥</td><td class="n">+0.5 周/回</td><td>参照線の分岐（狭い道は左右2本）を持てる構造</td><td>カメラ搭載、LED の「最も薄い色」での検出、分岐の選択ロジック</td></tr>
+          <tr><td>追い越し</td><td class="n">場合による</td><td>他車カプセルのコスト項（<b>実装済み・不変量5で検証済み</b>）、横オフセットの入力口、<b>幅ゲートの骨格（overtake_gate.py・MODE_FINAL のみ着手）も実装済み</b>。sim スモーク（mode:=final＋他車1台）で追い越し成立を確認</td><td>幅ゲートの空き幅入力の再設計（sim の地上真値はコーナーで過大 ── 実車は LiDAR クラスタから）と「狭い道では着手しない」地図条件（M6）。sim の他車は1台・衝突物理なしなので、3台の検証は実車のみ</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="prose">★<b>「追従器は1つ」の原則が効くのはここ。</b>決勝で足すのは<b>入力と設定だけ</b>で、予選で錬成した重み・刻み・アクチュエータモデルはそのまま引き継がれる。<b>予選に集中することが、決勝の準備を捨てることにならない</b> ── これが設計原則の実利である。</p>
+  </div>
+
+</section>
+<!-- ================= 9. 当日メニュー ================= -->
+<section class="panel" id="p-9" role="tabpanel" aria-labelledby="t-9" hidden>
+
+  <div class="block">
+    <h2 class="sec">当日メニュー — 印刷して持って行く</h2>
+    <p class="lede">走行枠は <b>半日 × 2 回（合計 7〜8 時間）</b>しかない。<b>その場で考えると必ず取り漏らす</b>ので、やることと合格線を先に決めてある。日程と判定ゲートの全体像は「計画」タブ。</p>
+    <div class="gap hot">
+      <h4>3つの原則</h4>
+      <ul>
+        <li><b>10/10 は測定に徹する。</b>速く走らせて喜ぶ時間は無い</li>
+        <li><b>当日はデータを取るだけ。解析は持ち帰って行う。</b>ログが全部残る状態にしてから行く（陽性対照カウンタが入っていること、<code>/scan</code> の生ログを bag で残すこと）</li>
+        <li><b>上から順に実施し、時間が尽きたところで切る。</b>下の項目は落としてよいが、上の項目は落とせない</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="block">
+    <h2 class="sec">★S2 — 10/10(土) 試走会① 測定メニュー（半日・3〜4時間）</h2>
+    <p class="lede">上から順に実施し、時間が尽きたところで切る。<b>①〜③ が取れなければ MPPI は進まない</b>ので、この3つは何があっても終わらせる。印刷して持って行く。</p>
+    <div class="scroll">
+      <table class="tbl">
+        <thead><tr><th class="n">順</th><th>測る量</th><th class="n">所要</th><th>やり方</th><th class="n">合格線</th><th>落ちたら</th></tr></thead>
+        <tbody>
+          <tr class="hi"><td class="n">①</td><td><b>トンネルの漆黒シートに対する LiDAR ／ ToF の反射</b></td><td class="n">30 分</td><td>黒シートに正対して 0.3／0.6／1.0／1.5／2.0 m で静止し、各 10 秒ぶん <code>/scan</code> を記録。<b>欠測率と強度</b>を距離別に出す。ToF ×4 も同じ距離で読む</td><td class="n">欠測率 &lt; 5%<br>@ 1.5 m</td><td>★<b>トンネル区間を参照線の既知区間として登録し、そこだけ横方向の帯 <code>b</code> を地図で絞る</b>（センサに頼らない）。ToF が生きていればそちらを壁の最小値に使う</td></tr>
+          <tr class="hi"><td class="n">②</td><td><b>舵の実現率とサーボ時定数</b></td><td class="n">60 分</td><td><b>ゲイン：</b>静止でδ指令を −0.42〜+0.42 rad の階段（9点×3回）にし、実タイヤ角を分度器／写真で測る → 線形回帰。<b>時定数：</b>直線を一定速で走りながらステップ操舵 → IMU のヨーレート応答の立ち上がりから τ</td><td class="n">回帰 R² &gt; 0.95<br>（実ログ3本）</td><td><b>MPPI 中止（G2）。</b>ロールアウトの舵がずれると全部ずれる</td></tr>
+          <tr class="hi"><td class="n">③</td><td><b>タイヤ径・総減速比</b></td><td class="n">30 分</td><td>直線 5.00 m を一定速で走り、車輪速パルス総数と実走距離を突き合わせ。タイヤ径はノギスで実測（荷重あり／なし）</td><td class="n">距離誤差 &lt; 2%</td><td>速度の絶対値が出ない。sim は相対比較専用のままとする</td></tr>
+          <tr><td class="n">④</td><td>μ の直進較正（カーペット）</td><td class="n">40 分</td><td>5.00 m 全開加速 → 惰行、と 全開制動。加速度から μ を逆算（μ ≒ a/g）。3本ずつ</td><td class="n">3本のばらつき &lt; 10%</td><td>μ 0.85 の見積りを据え置き、速度上限に安全率を掛ける</td></tr>
+          <tr><td class="n">⑤</td><td><b>ベースライン走行</b>（現行構成）</td><td class="n">40 分</td><td>3周 × 3本。タイム・救済回数・<code>min_clearance</code> を記録。★<b>同一設定を2本入れる（帰無ペア）</b> ── これが無いと 10/24 の差が判定できない</td><td class="n">救済 0 回<br>2本の差を記録</td><td>救済が出た場所を記録し、S3 の最優先課題にする</td></tr>
+          <tr><td class="n">⑥</td><td>坂道の段差 1 cm と地上高の干渉</td><td class="n">10 分</td><td>低速で坂道ショートカットを 3 回通過。底打ち・引っ掛かりの有無を目視</td><td class="n">接触なし</td><td>参照線から坂道を外す（現状 2.7% しか通っていない）</td></tr>
+          <tr><td class="n">⑦</td><td>狭い道の単独通過</td><td class="n">10 分</td><td>レーン幅 0.65 m を 3 回通過。壁までの最小余裕を記録</td><td class="n">余裕 &gt; 0.123 m</td><td>参照線を狭い道の中央に寄せ直す</td></tr>
+          <tr class="hi"><td class="n">⑧</td><td>✎ <b>MPPI の実機スモーク</b>（v2 が1か月前倒しで実装済みなので追加）</td><td class="n">20 分</td><td>较正前の暫定値のまま <code>use_mppi:=true</code> で低速（v_max 0.6）で2周。<b>タイムは測らない。</b>見るのは <code>/mppi/diag</code>（N<sub>eff</sub>・発火数・dt 上限到達）と <code>/mppi/healthy</code>、縮退が誤発火しないこと</td><td class="n">発散しない<br>N<sub>eff</sub> が帯の内側<br>縮退の誤発火なし</td><td>10/24 の A/B が「初めて実機で動かす日」になるのを避けられる。落ちても較正後にやり直せる</td></tr>
+          <tr><td class="n">⑤b</td><td>✎ <b>MPPI のベースラインも1本</b></td><td class="n">10 分</td><td>⑤ と同条件で MPPI を1本。10/24 の差分を読むための基準</td><td class="n">完走</td><td>⑧ が落ちたら省略</td></tr>
+          <tr><td class="n">—</td><td>予備・やり直し</td><td class="n">20 分</td><td colspan="3">必ず確保する。①〜③ のどれかを撮り直すための枠。<b>合計 3時間40分 → 4時間10分</b>になるので、⑥⑦ は時間が無ければ落とす</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="gap">
+      <h4>持ち物と事前確認</h4>
+      <ul>
+        <li><b>ログが全部残る状態にしてから行く</b> ── 陽性対照カウンタ（S0-④）が入っていること、<code>/scan</code> の生ログを bag で残すこと。<b>当日はデータを取るだけ、解析は持ち帰って行う</b></li>
+        <li>分度器またはスマホ（舵角の撮影）、ノギス、巻尺 5 m、ストップウォッチ、養生テープ（5.00 m のマーキング）</li>
+        <li><b>事前に運営へ確認：</b>試走会場に<b>①トンネルが設置されているか</b>（漆黒シートの測定はこれが無いと成立しない）。狭い道は「試走会でも設置予定」と規約に明記されている</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="block">
+    <h2 class="sec">★S4 — 10/24(土) 試走会② 検証メニュー（半日・3〜4時間）</h2>
+    <p class="lede">この日の目的は<b>ただ一つ、G3 の判定</b>。「MPPI の3周ベストが Pure Pursuit の3周ベストを上回るか」。それ以外は付け足しである。</p>
+    <div class="scroll">
+      <table class="tbl">
+        <thead><tr><th class="n">順</th><th>やること</th><th class="n">所要</th><th class="n">合格線・記録する量</th></tr></thead>
+        <tbody>
+          <tr><td class="n">①</td><td><b>予測と実走の突き合わせ</b> ── 1本走らせ、ハーネスの予測 cte と実走 <code>ref_err</code> を並べる</td><td class="n">30 分</td><td class="n">同オーダー（2倍以内）</td></tr>
+          <tr class="hi"><td class="n">②</td><td>★<b>A/B 対決</b> ── Pure Pursuit 3周 × 4本 と MPPI 3周 × 4本を<b>交互に</b>走らせる（順序効果を消す）。<b>帰無ペアとして同一設定の2本を必ず含める</b></td><td class="n">80 分</td><td class="n"><b>MPPI ベスト &lt; PP ベスト</b><br>差が帰無ペアの散らばりを超えること<br>両者とも救済 0 回</td></tr>
+          <tr class="hi"><td class="n">③</td><td><b>10分間の本番リハーサル</b> ── 実際の予選と同じ条件（10分・何度でも再トライ・停止したら (a) 続行か (b) リセットを判断）で1セット通す</td><td class="n">40 分</td><td class="n"><b>10分で何本走れたか</b><br>回収・再配置の所要 [s]<br>ベストタイム</td></tr>
+          <tr><td class="n">④</td><td>路面別 μ の残り（人工芝・滑り板・でこぼこ・坂）</td><td class="n">30 分</td><td class="n">各3本、ばらつき &lt; 15%</td></tr>
+          <tr><td class="n">⑤</td><td>脱出の実地確認 ── 壁際に意図的に詰まらせ、<b>1往復で抜けるか</b>を見る</td><td class="n">20 分</td><td class="n"><b>3.0 s 以内に自力脱出</b><br>往復が2回以上なら設計不良</td></tr>
+          <tr><td class="n">—</td><td>予備</td><td class="n">20 分</td><td class="n">—</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="gap hot">
+      <h4>★③「10分間の本番リハーサル」が、この日いちばん取り分の大きい項目かもしれない</h4>
+      <p>予選の成績は「10分内の最速の1本」で決まる。つまり<b>10分で何本走れるか</b>が直接効く。ところがこの回数は、<b>マシンの速さではなく回収・再配置・再スタートの手順で決まる</b>。3周 42 s の走行に対し人手の段取りが 60 s かかるなら 1本 100 s ＝ <b>10分で6本</b>。段取りを 30 s に縮めれば <b>9本</b>になる。<b>速度を 10% 上げるより効く。</b></p>
+      <p>⇒ <b>当日の人の動きも設計対象。</b>誰がマシンを置き、誰が起動し、誰がストップウォッチを持つか。停止したときに (a) 続行 か (b) リセット かを<b>誰が何秒で判断するか</b>。この手順を 10/24 に一度通しておく。</p>
+    </div>
+  </div>
+
+  <div class="block">
+    <h2 class="sec">S5・S6 — 10/25 〜 11/6（凍結と当日運用）</h2>
+    <div class="pri done">
+      <div class="pri-head"><span class="pri-tag">S5</span><span class="pri-title">設定を凍結し、当日の手順書を作る</span><span class="pri-when">11/5 まで</span></div>
+      <div class="pri-body">
+        <ol>
+          <li>G3 の結果にしたがって<b>本番構成を1つだけ決める</b>（MPPI または Pure Pursuit）。両方を持って行かない</li>
+          <li><b>実機上の config の md5 を repo と照合し、紙に記録する</b></li>
+          <li>走行前チェック：<b>デバッグ録画（カメラ＋rosbag）を有効にした実運用の状態で</b>、周期が <b>29.5 Hz を割らない</b>／<b>N<sub>eff</sub> が K の 5〜40%</b> に入っている（MPPI 構成のとき）。★M8 の「カメラ描画は実車に無い負荷」は<b>描画</b>の話で、<b>録画の負荷は実車にも乗る</b> ── C5 ✎ で予選から録画すると決めたので、ここが G1 合格線2 の本判定になる</li>
+          <li><b>10分間の運用手順書</b>（S4-③ で実測した段取り）を紙にする ── 配置・起動・計測・判断（続行／リセット）・回収の担当と秒数</li>
+          <li>電池・予備タイヤ・工具の持ち物リスト</li>
+        </ol>
+      </div>
+    </div>
+    <div class="pri done">
+      <div class="pri-head"><span class="pri-tag">S6</span><span class="pri-title">11/6(金) 事前試走会 ── 確認だけ。設定は触らない</span><span class="pri-when">本番前日</span></div>
+      <div class="pri-body">
+        <ol>
+          <li>本番コースで <b>3周 × 2本</b>。タイムと救済回数が S4 と同オーダーか</li>
+          <li>トンネル・狭い道・矢印信号（予選は進行方向のみ）の設置が試走会場と同じか目視</li>
+          <li>周期と N<sub>eff</sub> の確認</li>
+        </ol>
+        <div class="gap hot">
+          <h4>⚠️ 前日に設定を触らない ── これは規律であって遠慮ではない</h4>
+          <p>前日に変えた値は<b>一度も回帰していない値</b>である。S4 までに通した構成だけが走行データに裏打ちされている。差が出ても、原因の切り分けをする時間がもう無い。</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+</section>
+
+<!-- ================= 6. 用語 ================= -->
+<section class="panel" id="p-6" role="tabpanel" aria-labelledby="t-6" hidden>
+
+
+
+  <div class="block">
+    <h2 class="sec">この台帳で使う言葉</h2>
+    <div class="rules">
+      <dl class="rule"><dt>AIチャレンジ</dt><dd>自動車技術会 自動運転AIチャレンジ2026<small>本記録で頻出する略称。フルサイズの自動運転カートで同じ MPPI を錬成した別競技で、そこでの実測・失敗記録（finals_brushup_dossier.html ほか）を本記録は「他競技」の出典として引く。ミニカーバトル（トヨタ技術会）とは別の大会</small></dd></dl>
+      <dl class="rule"><dt>MPPI</dt><dd>Model Predictive Path Integral<small>方程式を解いて最適解を出すのではなく、ランダムに振った操作の候補を大量に前向きシミュレーションして、コストの低い候補ほど重く平均する。微分できないコスト（壁までの距離、当たり判定）をそのまま扱えるのが採用理由</small></dd></dl>
+      <dl class="rule"><dt>ロールアウト</dt><dd>候補1本を前向きに転がした軌跡<small>K = 96 本、各 N = 15 ステップ。転がすのは運動学自転車モデル ＋ アクチュエータ</small></dd></dl>
+      <dl class="rule"><dt>弧長刻み</dt><dd>時間ではなく距離で刻む<small>dt = 0.10 / max(v, 0.30)。速度が落ちても先読み距離が縮まないので、低速縮退が起きない（M3）</small></dd></dl>
+      <dl class="rule"><dt>低速縮退</dt><dd>舵が 0 に潰れる正のフィードバック<small>先読み距離が車体長を下回ると全候補が同じ場所で終わり、コスト差が消えて加重平均が中央に戻る。遅い → 見えない → 舵が出ない → もっと遅い</small></dd></dl>
+      <dl class="rule"><dt>SDF</dt><dd>符号付き距離場<small>占有格子を前処理して「各セルから最も近い壁までの距離」にしたもの。毎周期の最近傍探索が不要になる</small></dd></dl>
+      <dl class="rule"><dt>N<sub>eff</sub></dt><dd>有効サンプル数 1 / Σw²<small>重みがどれだけ分散しているか。1 に近い＝最良1本だけ（MPPI になっていない）、K に近い＝一様（舵が潰れている）</small></dd></dl>
+      <dl class="rule"><dt>幅ゲート</dt><dd>判断層が持つ着手の判定<small>前の車の横を通るのに要る幅（0.705 m）と、実際に空いている幅を比べ、足りなければ着手しない。主通路 1.40 m では成立し、<b>狭い道 0.65 m では成立しない</b></small></dd></dl>
+      <dl class="rule"><dt>等価交換レート</dt><dd>項の間の優先順位の宣言<small>「他車との接触は追従誤差が限界に達することの 10 倍悪い」のような、設計者の価値判断。重みを掃引する前に文章で宣言して台帳に残す（M4）</small></dd></dl>
+      <dl class="rule"><dt>陽性対照</dt><dd>機構が発火したかを数える計器<small>「発火はしているが構造的に不活性」を検出するため。効いていない層のログを根拠に原因を外した前例がある</small></dd></dl>
+      <dl class="rule"><dt>不変量試験</dt><dd>破れたら欠陥だと言える性質<small>「コースを回転させてもコストは同じ」など。自分の式が正しいと信じずに書く</small></dd></dl>
+      <dl class="rule"><dt>帰無ペア</dt><dd>同一設定を2本入れること<small>「差が出た」と「ノイズ」を切り分ける。これが無いと効果量の判定線が引けない</small></dd></dl>
+      <dl class="rule"><dt>3段の漏斗</dt><dd>単体ハーネス（秒）→ 3周 bench（分）→ 3台走行（時間）<small>走行ゼロで枝を落とすのが最も安い。採否の判定は最上流で行い、下流は悪化の確認に使う</small></dd></dl>
+      <dl class="rule"><dt>縮退運転</dt><dd>Pure Pursuit へのフォールバック<small>solve 超過・N<sub>eff</sub> 異常・SDF 欠落を MPPI が自己診断（<code>/mppi/healthy</code>）し、BT が同じ枝内で切り替える（✎ 実装）。掃引の対象にはしない</small></dd></dl>
+      <dl class="rule"><dt>予選構成 Q ／ 決勝構成 F</dt><dd>同一コードの設定違い2本<small>差は「他車入力の有無」「判断層の有効/無効」「カメラ」「速度上限」「駐車の σ」だけ。分岐は書かない（M5）</small></dd></dl>
+    </div>
+  </div>
+
+  <div class="block">
+    <h2 class="sec">出典</h2>
+    <div class="scroll">
+      <table class="tbl">
+        <thead><tr><th>種別</th><th>資料</th><th>本台帳での使い方</th></tr></thead>
+        <tbody>
+          <tr class="hi"><td><b>一次資料</b></td><td><b>2026年 自動運転ミニカーバトル大会 コース・レギュレーション</b>（△1 誤記修正・追加 20260721／全35ページ）</td><td>日程・会場・トーナメント形式・加減点表・救済条件・勝敗の優先順位・車両規定・コース寸法・8ギミックの全解説。<b>2026-09-13 に全ページ棚卸し済み</b></td></tr>
+          <tr><td>実測</td><td><code>tools/bench_baseline.json</code></td><td>センサ構成別の回帰（71.15 / 70.495 / 70.35 / 74.905 s）。<b>★2026-09-13 に失効</b> ── 速度追い込み前の古い基準。現行は同一セッションの A/B で取る</td></tr>
+          <tr><td>実測</td><td>commit 履歴の測定表</td><td>速度掃引 78.21 → 42.10 s、救済 8回 127.76 s → 0回 77.36 s。<b>タイムは ★失効</b>（現行 38.4 s）、救済の改善は有効</td></tr>
+          <tr><td>設定</td><td><code>config/sim.yaml</code>・<code>route.yaml</code>・<code>local_planner</code> 重み</td><td>μ 表・522点/30.912 m・w_reference 9.3901 ほか</td></tr>
+          <tr class="hi"><td><b>他競技</b></td><td><b><code>finals_brushup_dossier.html</code></b>（自動車技術会 自動運転AIチャレンジ2026 決勝ブラッシュアップ台帳）</td><td><b>低速縮退 41.9 秒・D4a/b/c の判定・幾何の下限の規律・設定の優先順位の事故・shadow レイヤ・帰無ペア</b></td></tr>
+          <tr><td>他競技</td><td><code>mppi.py</code> / <code>mppi_controller.py</code> / <code>race_tactics.py</code></td><td>弧長刻みの実装・カプセル他車・経路フレーム外挿と継ぎ目の保険・判断層の権限分離</td></tr>
+          <tr><td>他競技</td><td><code>mppi_isolated.py</code> / <code>mppi_overtake_iso.py</code> / <code>mppi_cost_decomp.py</code> / <code>bench_mppi.py</code></td><td>単体ハーネス・指標の選び方・seeds ≥ 2 の中央値・コスト分解・(K,N) 掃引</td></tr>
+          <tr><td>文献</td><td>LP-MPPI（arXiv:2503.11717）</td><td>ロールアウト<b>前</b>に雑音を低域通過させる</td></tr>
+          <tr><td>本台帳</td><td>M1 の幾何上限の導出・M4 の重みの導出・M6 の追い越し必要幅</td><td><b>本台帳で新規に計算した値。</b>すべて式と入力値を併記してある</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="prose">★<b>数値の扱いの区別：</b>「実測」は repo の測定値そのまま、「他競技」は AIチャレンジ側の実測（ミニカーには適用できないが規律と構造は移せる）、「本台帳」は式と入力値から計算した導出値。<b>混ぜて書かない</b>のがこの台帳の約束である。</p>
+  </div>
+
+  <div class="block">
+    <h2 class="sec">v1 成果物との対応</h2>
+    <div class="scroll">
+      <table class="tbl">
+        <thead><tr><th>v1 モデル A3横6枚</th><th>本台帳での所在</th><th>改訂</th></tr></thead>
+        <tbody>
+          <tr><td>1枚 アブストラクト</td><td>「要約と勝ち筋」タブ</td><td>勝ち筋を「駐車 &gt; 止まらない &gt; 矢印 &gt; 速度」に整理</td></tr>
+          <tr><td>2枚 要求モデル</td><td>「要求」タブ</td><td>Q1（応答性）・Q3（確定性）を新設</td></tr>
+          <tr><td>3枚 システム分析</td><td>「アーキテクチャ」タブ</td><td>判断層を新設・LiDAR 3用途は維持</td></tr>
+          <tr><td>4枚 設計モデル①</td><td>「アーキテクチャ」タブ 後半</td><td>SS5 の実装が差し替わる。上流下流は不変</td></tr>
+          <tr><td>5枚 設計モデル②</td><td>「アーキテクチャ」タブ／「制御モデル」M7</td><td>権限の切り分けを明示</td></tr>
+          <tr class="hi"><td><b>6枚 制御モデル</b></td><td><b>「制御モデル」タブ M0〜M10</b></td><td><b>全面改訂。</b>追従器の選定をやり直し、Pure Pursuit → 弧長刻み MPPI</td></tr>
+          <tr><td>（v1 に無し）</td><td>「検証の規律」タブ</td><td><b>新設。</b>移植でいちばん価値が高い部分</td></tr>
+          <tr><td>（v1 に無し）</td><td>「計画」タブ</td><td><b>新設。</b>Phase 0〜5、各段に判定線</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+</section>
+
+<div class="foot wrap">
+  <p>トヨタ技術会 自動運転ミニカーバトル 2026 ／ 無制限部門 〜 ナレッジ・設計記録 〜（v2.1）— 2026-09-13。制御モデルは v1（2026-08-13・A3横6枚）の6枚目を全面改訂したもの。<br>レギュレーション（△1 版・全35ページ）を全ページ棚卸しして反映済み。<b>現在地：予選未出走（11/7・8）。v2 は実装済み・sim 検証済み（S0・S1・G1 完了）── 実装が設計を訂正した箇所は ✎、実測で確定した箇所は ✅ で本文に追記。</b><br>
+  数値の区別：「実測」＝ repo の測定値（2026-09-13 以降は sim bench／Jetson 実測を含む）、「他競技」＝ 自動車技術会 自動運転AIチャレンジ2026 の実測、「本台帳」＝ 式と入力値からの導出値。混ぜて書かない。</p>
+</div>
+
+<script>
+(function(){
+  var tabs = Array.prototype.slice.call(document.querySelectorAll('.tablist button'));
+  var panels = tabs.map(function(t){ return document.getElementById(t.getAttribute('aria-controls')); });
+  function select(i, focus){
+    tabs.forEach(function(t, j){
+      var on = (i === j);
+      t.setAttribute('aria-selected', on ? 'true' : 'false');
+      panels[j].hidden = !on;
+    });
+    if (focus) { tabs[i].focus(); }
+    try { history.replaceState(null, '', '#' + tabs[i].id); } catch (e) {}
+  }
+  tabs.forEach(function(t, i){
+    t.addEventListener('click', function(){ select(i, false); window.scrollTo({top:0,behavior:'instant'}); });
+    t.addEventListener('keydown', function(e){
+      var n = null;
+      if (e.key === 'ArrowRight') { n = (i + 1) % tabs.length; }
+      else if (e.key === 'ArrowLeft') { n = (i - 1 + tabs.length) % tabs.length; }
+      else if (e.key === 'Home') { n = 0; }
+      else if (e.key === 'End') { n = tabs.length - 1; }
+      if (n !== null) { e.preventDefault(); select(n, true); }
+    });
+  });
+  var start = 0;
+  var h = (location.hash || '').replace('#','');
+  tabs.forEach(function(t, i){ if (t.id === h) { start = i; } });
+  select(start, false);
+})();
+</script>
+</main>
+</body>
+</html>

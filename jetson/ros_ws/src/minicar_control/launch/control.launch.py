@@ -45,6 +45,13 @@ def generate_launch_description():
              name='path_follow_controller', output='screen',
              condition=IfCondition(use_planner), parameters=[plan_params]),
 
+        # 弧長刻み MPPI (台帳 v2 の唯一の追従器)。behavior.yaml の use_mppi が
+        # true のとき BT がこれを選び、不健全時は path_follow に縮退する。
+        # パラメータは path_follow と同じく planning.yaml 側。
+        Node(package='minicar_control', executable='mppi_controller.py',
+             name='mppi_controller', output='screen',
+             condition=IfCondition(use_planner), parameters=[plan_params]),
+
         Node(package='minicar_control', executable='recovery_controller.py',
              name='recovery_controller', output='screen', parameters=[params]),
 

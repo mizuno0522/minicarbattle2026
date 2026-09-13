@@ -33,4 +33,9 @@ def generate_launch_description():
         Node(package='minicar_planning', executable='local_planner.py',
              name='local_planner', output='screen',
              parameters=[params]),
+
+        # 判断層: 幅ゲート (決勝のみ着手)。横オフセット 1 本を MPPI へ渡す。
+        Node(package='minicar_planning', executable='overtake_gate.py',
+             name='overtake_gate', output='screen',
+             parameters=[params]),
     ])

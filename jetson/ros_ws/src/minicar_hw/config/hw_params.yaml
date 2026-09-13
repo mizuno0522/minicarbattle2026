@@ -48,7 +48,9 @@ camera_node:
     capture_fps: 60
     output_width: 640
     output_height: 360
-    flip_method: 0              # カメラを上下逆に付けた場合は 2
+    # 実機は上下逆付け (2026-08-16 実測: flip 0 だと自車の写り込みが画面上端、
+    # 見物人が下端に来て、crop_top_frac が捨てる向きまで逆になっていた)。
+    flip_method: 2              # 2 = 180度回転。カメラを正立させたら 0 に戻す
     publish_rate_hz: 30.0
     initial_profile: normal
     undistort: false            # BEV 変換で歪みごと補正するため既定 false

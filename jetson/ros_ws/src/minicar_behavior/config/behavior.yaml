@@ -10,6 +10,12 @@ behavior_tree_node:
     # 既定は false。フュージョン層 (/fusion/*) と route_guide は動いたままで、
     # 逆走判定や統合状態は使える。チューニングして勝てるようになったら true に。
     use_planner: true
+    # --- 追従器の統一 (台帳 v2: 弧長刻み MPPI) ---
+    # true: _plan_leaf の追従器が path_follow → mppi になる。MPPI が自己診断
+    # (/mppi/healthy) で不健全なら同じ枝の path_follow (Pure Pursuit) に縮退。
+    # 追い越しも overtake_controller ではなく MPPI + 幅ゲートが受け持つ。
+    use_mppi: true
+    overtake_via_mppi: true
     plan_min_clearance_m: 0.115   # 経路上のクリアランスがこれ未満なら譲る (車体半幅0.095)
     plan_min_sources: 1           # 格子に寄与した測距センサ数の下限
     plan_on_ticks: 3              # 連続でこの回数成立したら経路追従へ切替

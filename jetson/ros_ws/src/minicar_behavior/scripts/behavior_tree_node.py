@@ -45,6 +45,9 @@ class BehaviorTreeNode(Node):
         self.declare_parameter('plan_min_sources', 1)
         self.declare_parameter('planner_in_tunnel', True)
         self.declare_parameter('overtake_distance_m', 1.0)
+        # 追従器を MPPI に統一する (台帳 v2)。不健全時は path_follow に縮退。
+        self.declare_parameter('use_mppi', False)
+        self.declare_parameter('overtake_via_mppi', True)
 
         p = self.get_parameter
         tick_hz = float(p('tick_rate_hz').value)
@@ -60,6 +63,8 @@ class BehaviorTreeNode(Node):
             'plan_min_sources': int(p('plan_min_sources').value),
             'planner_in_tunnel': bool(p('planner_in_tunnel').value),
             'overtake_distance_m': float(p('overtake_distance_m').value),
+            'use_mppi': bool(p('use_mppi').value),
+            'overtake_via_mppi': bool(p('overtake_via_mppi').value),
         })
         self.tree = py_trees.trees.BehaviourTree(self.root)
         self.tree.setup(timeout=5.0)

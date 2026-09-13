@@ -16,6 +16,8 @@ install(PROGRAMS
   scripts/recovery_controller.py
   scripts/parking_controller.py
   scripts/overtake_controller.py
+  scripts/mppi_controller.py
+  scripts/mppi_core.py
   scripts/controller_base.py
   DESTINATION lib/${PROJECT_NAME}
 )

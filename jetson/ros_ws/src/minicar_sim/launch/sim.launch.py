@@ -199,6 +199,18 @@ def generate_launch_description():
              name='path_follow_controller', output='screen',
              parameters=[plan_params],
              condition=IfCondition(use_fusion)),
+        # 弧長刻み MPPI (台帳 v2 の唯一の追従器)。behavior.yaml の use_mppi が
+        # true のとき BT がこれを選び、不健全時は path_follow に縮退する。
+        Node(package='minicar_control', executable='mppi_controller.py',
+             name='mppi_controller', output='screen',
+             parameters=[plan_params],
+             condition=IfCondition(use_fusion)),
+        # 判断層: 幅ゲート。決勝 (MODE_FINAL) のみ着手し、横オフセット 1 本を
+        # /overtake/offset で MPPI へ渡す。
+        Node(package='minicar_planning', executable='overtake_gate.py',
+             name='overtake_gate', output='screen',
+             parameters=[plan_params],
+             condition=IfCondition(use_fusion)),
 
         # 推定ロジックは本物を動かす
         Node(package='minicar_perception', executable='surface_estimator.py',

@@ -12,6 +12,7 @@ find_package(minicar_msgs REQUIRED)
 install(PROGRAMS
   scripts/local_planner.py
   scripts/route_guide.py
+  scripts/overtake_gate.py
   scripts/path_search.py
   scripts/test_planner.py
   DESTINATION lib/${PROJECT_NAME}

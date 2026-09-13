@@ -16,6 +16,7 @@ install(PROGRAMS
   scripts/odometry_node.py
   scripts/lap_counter.py
   scripts/madgwick.py
+  scripts/accel_calib.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

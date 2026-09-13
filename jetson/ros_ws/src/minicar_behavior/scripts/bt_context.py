@@ -97,6 +97,10 @@ class BTContext:
         self.plan_usable = False
         self._plan_ok_n = 0
         self._plan_ng_n = 0
+        # MPPI の自己診断 (/mppi/healthy)。False または途絶で
+        # path_follow (Pure Pursuit) へ縮退する。
+        self.mppi_health = False
+        self.mppi_health_time = 0.0
 
         # ---------------- 最新データ ----------------
         self.run = False
@@ -170,6 +174,8 @@ class BTContext:
         node.create_subscription(OpponentInfo, '/opponent_info',
                                  self._cb_opponent, 10)
         node.create_subscription(PlanStatus, '/plan/status', self._cb_plan, 10)
+        node.create_subscription(Bool, '/mppi/healthy',
+                                 self._cb_mppi_health, 10)
         node.create_subscription(FusionState, '/fusion/state', self._cb_fusion, 10)
 
         # ツリーが毎ティック書き換える出力。
@@ -213,6 +219,17 @@ class BTContext:
             return
         self.plan = msg
         self.plan_time = time.monotonic()
+
+    def _cb_mppi_health(self, msg):
+        self.mppi_health = bool(msg.data)
+        self.mppi_health_time = time.monotonic()
+
+    @property
+    def mppi_usable(self):
+        """MPPI が使えるか (自己診断 True かつ途絶していない)。"""
+        return (self.mppi_health
+                and (time.monotonic() - self.mppi_health_time)
+                < self.data_timeout)
 
     def _cb_fusion(self, msg):
         if self._too_old(msg.header):

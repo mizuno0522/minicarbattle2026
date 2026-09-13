@@ -41,10 +41,11 @@ from minicar_msgs.msg import ZoneState
 from bt_behaviors import (IsRunning, IsStuck, IsParkingPhase, IsParkingDone,
                           IsZone, IsLaneValid, HasArrowDirection, IsFinal,
                           IsOpponentAhead, IsPlanValid, IsFusionHealthy,
+                          IsMppiHealthy,
                           ActivateController, SetGateDirection,
                           RunRecovery, RunParking, StopVehicle)
 from controller_names import (CTRL_LANE_FOLLOW, CTRL_WALL_FOLLOW,
-                              CTRL_OVERTAKE, CTRL_PATH_FOLLOW)
+                              CTRL_OVERTAKE, CTRL_PATH_FOLLOW, CTRL_MPPI)
 
 
 def _seq(name, children):
@@ -75,12 +76,29 @@ def _plan_leaf(name, ctx, params, label):
 
     フュージョン格子に測距が寄与していて、かつ経路が使えるときだけ成立する。
     成立しなければ Selector の下 (カメラ/ToF の反応制御) に落ちる。
+
+    use_mppi のとき追従器は MPPI になる (台帳 v2: 追従器は 1 つ)。
+    MPPI が自己診断で不健全 (solve p95 超過 / N_eff 異常 / 入力欠落) なら
+    同じ枝の中で path_follow (Pure Pursuit) に縮退する。どの区間の枝も
+    この 1 か所を通るので、追従器の選択は常に 1 点で決まる。
     """
+    if bool(params.get('use_mppi', False)):
+        follower = _sel(f"{name}Follower", [
+            _seq(f"{name}Mppi", [
+                IsMppiHealthy(f"IsMppiHealthy{name}", ctx),
+                ActivateController(f"Drive{name}Mppi", ctx, CTRL_MPPI, label),
+            ]),
+            ActivateController(f"Drive{name}PP", ctx, CTRL_PATH_FOLLOW,
+                               label + '_PP'),
+        ])
+    else:
+        follower = ActivateController(f"Drive{name}", ctx,
+                                      CTRL_PATH_FOLLOW, label)
     return _seq(name, [
         IsFusionHealthy(f"IsFusionHealthy{name}", ctx,
                         min_sources=int(params.get('plan_min_sources', 1))),
         IsPlanValid(f"IsPlanValid{name}", ctx),
-        ActivateController(f"Drive{name}", ctx, CTRL_PATH_FOLLOW, label),
+        follower,
     ])
 
 
@@ -242,8 +260,13 @@ def build_tree(ctx, params=None):
     fallback = ActivateController("FallbackToF", ctx,
                                   CTRL_WALL_FOLLOW, 'FALLBACK_TOF')
 
-    drive_branches = [tunnel, overtake, arrow_gate, narrow, low_mu, rough,
-                      slope, light]
+    # use_mppi のとき追い越しは MPPI + 幅ゲート (overtake_gate) が受け持つ
+    # (UC7: 判断層が横オフセット 1 本を渡し、MPPI が他車カプセルで避ける)。
+    # 専用コントローラへの切替は「場面で方式を切る」設計なので既定で外す。
+    via_mppi = bool(params.get('use_mppi', False)) and \
+        bool(params.get('overtake_via_mppi', True))
+    drive_branches = [tunnel] + ([] if via_mppi else [overtake]) + \
+        [arrow_gate, narrow, low_mu, rough, slope, light]
     if bool(params.get('use_planner', True)):
         # ギミック枝の下、反応制御の上。ギミック区間は詰めた既存の挙動を
         # 残しつつ、周回の大半を占める通常路を経路計画に任せる。

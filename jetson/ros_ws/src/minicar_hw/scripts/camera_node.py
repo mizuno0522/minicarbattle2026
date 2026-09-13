@@ -65,7 +65,7 @@ from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy
 
 from cv_bridge import CvBridge
 from sensor_msgs.msg import Image, CameraInfo
-from std_msgs.msg import Float32, String
+from std_msgs.msg import Bool, Float32, String
 from ament_index_python.packages import get_package_share_directory
 
 
@@ -143,6 +143,11 @@ class CameraNode(Node):
         self.declare_parameter('crop_top_frac', 0.10)
         self.declare_parameter('crop_bottom_frac', 0.0)
         self.declare_parameter('mask_file', 'camera_mask.yaml')
+        # 走行中にカメラが止まっても復帰できるようにする。
+        # nvarguscamerasrc / argus デーモンのストールは Jetson の既知の
+        # 故障モードで、そうなると cap.read() は False を返し続ける。
+        # 30Hz なので 30 回 = 約 1 秒で掴み直す。
+        self.declare_parameter('read_fail_limit', 30)
 
         p = self.get_parameter
         self.source = p('source').value
@@ -189,6 +194,9 @@ class CameraNode(Node):
         self.bridge = CvBridge()
         self.cap = None
         self.cap_lock = threading.Lock()
+        self.read_fail_limit = max(1, int(p('read_fail_limit').value))
+        self._read_fail = 0
+        self._ok = False           # 直近のフレームが取れているか
         self._open_capture()
 
         # ---------------- QoS ----------------
@@ -202,6 +210,9 @@ class CameraNode(Node):
         self.pub_info = self.create_publisher(CameraInfo, '/camera/camera_info', 10)
         self.pub_bright = self.create_publisher(Float32, '/camera/brightness', 10)
         self.pub_profile = self.create_publisher(String, '/camera/active_profile', 10)
+        # 健全性。IMU と同じく、下流が「カメラは死んでいる」と判断して
+        # 縮退できるようにするための信号 (1Hz)。
+        self.pub_health = self.create_publisher(Bool, '/camera/ok', 10)
 
         self.create_subscription(String, '/camera/exposure_profile',
                                  self.cb_profile, 10)
@@ -398,6 +409,11 @@ class CameraNode(Node):
         m.data = self.profile
         self.pub_profile.publish(m)
 
+        h = Bool()
+        h.data = bool(self._ok)
+        self.pub_health.publish(h)
+        self._ok = False      # 次の 1 秒でフレームが来なければ false になる
+
     # =================================================================
     def tick(self):
         if self.cap is None:
@@ -408,8 +424,26 @@ class CameraNode(Node):
             ok, frame = self.cap.read()
 
         if not ok or frame is None:
-            self.get_logger().warn("フレーム取得失敗", throttle_duration_sec=2.0)
+            # ここで黙って return し続けるのが従来の穴だった。self.cap を
+            # None に戻さない限り tick 冒頭の再オープン分岐に入らないので、
+            # 一度ストールすると永久に復帰しなかった。
+            self._read_fail += 1
+            self.get_logger().warn(
+                f"フレーム取得失敗 ({self._read_fail}/{self.read_fail_limit})",
+                throttle_duration_sec=2.0)
+            if self._read_fail >= self.read_fail_limit:
+                self.get_logger().error(
+                    f"カメラが {self._read_fail} 回連続で読めません → 掴み直します")
+                with self.cap_lock:
+                    try:
+                        self.cap.release()
+                    except Exception:       # noqa: BLE001
+                        pass
+                    self.cap = None
+                self._read_fail = 0
             return
+        self._read_fail = 0
+        self._ok = True
 
         if self.do_undistort:
             if self.map1 is None:

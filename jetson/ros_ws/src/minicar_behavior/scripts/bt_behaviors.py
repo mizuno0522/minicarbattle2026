@@ -117,6 +117,19 @@ class IsPlanValid(Condition):
         return bool(self.ctx.plan_usable)
 
 
+class IsMppiHealthy(Condition):
+    """
+    MPPI の自己診断 (/mppi/healthy) が True で、途絶していないか。
+
+    solve p95 超過・N_eff 異常・入力欠落を MPPI 自身が検出して False を
+    出す。ここが不成立だと同じ枝の path_follow (Pure Pursuit) に落ちる
+    = 縮退運転。判定そのものは BTContext.mppi_usable が一元管理する。
+    """
+
+    def check(self):
+        return bool(self.ctx.mppi_usable)
+
+
 class IsFusionHealthy(Condition):
     """
     フュージョンが測距を持っているか (格子が空でないか)。

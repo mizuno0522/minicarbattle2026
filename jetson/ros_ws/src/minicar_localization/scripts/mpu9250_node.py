@@ -22,6 +22,7 @@ Publish:
 import math
 import os
 import time
+from collections import deque
 
 import numpy as np
 import yaml
@@ -76,11 +77,23 @@ class MPU9250Node(Node):
         self.declare_parameter('dlpf_cfg', 3)             # 3 = 41Hz
         self.declare_parameter('enable_magnetometer', True)
         self.declare_parameter('calibration_file', 'mag_calib.yaml')
+        self.declare_parameter('accel_calibration_file', 'accel_calib.yaml')
         self.declare_parameter('gyro_bias_samples', 400)
         # 読み出し失敗がこの回数続いたら掴み直す (100Hz なら約 0.5 秒)
         self.declare_parameter('read_fail_limit', 50)
+        # 静止判定は「ばらつき」が主で、下の 2 つ (絶対値) は補助的に使う:
+        #   still_gyro_threshold  … バイアス確定後に定常旋回を弾くため
+        #   still_accel_threshold … 加速度較正が入っているときだけ有効
         self.declare_parameter('still_gyro_threshold', 0.02)   # rad/s
         self.declare_parameter('still_accel_threshold', 0.35)  # m/s^2
+        # ばらつきの閾値。実機の静止時ノイズは gyro sd 0.0014-0.0038 rad/s /
+        # accel sd 0.03 m/s^2 なので、実走の振動と分けられる範囲で余裕を持たせる。
+        self.declare_parameter('still_gyro_sd', 0.010)         # rad/s
+        self.declare_parameter('still_accel_sd', 0.150)        # m/s^2
+        self.declare_parameter('still_window_samples', 50)     # 100Hz で 0.5 秒
+        # MPU-9250 の zero-rate offset 規格は +/-5dps。これを超える推定値は
+        # 静止していなかったとみなして捨てる。
+        self.declare_parameter('max_gyro_bias', 0.0873)        # rad/s (= 5dps)
 
         p = self.get_parameter
         self.addr = int(p('i2c_address').value)
@@ -90,6 +103,10 @@ class MPU9250Node(Node):
         self.bias_samples = int(p('gyro_bias_samples').value)
         self.still_g_th = float(p('still_gyro_threshold').value)
         self.still_a_th = float(p('still_accel_threshold').value)
+        self.still_g_sd = float(p('still_gyro_sd').value)
+        self.still_a_sd = float(p('still_accel_sd').value)
+        self.still_win_n = max(2, int(p('still_window_samples').value))
+        self.max_bias = float(p('max_gyro_bias').value)
 
         # enable_magnetometer は再接続のたびに読み直したいので、
         # 「設定値」と「今回実際に使えているか」を分けて持つ。
@@ -115,10 +132,20 @@ class MPU9250Node(Node):
         self.mag_softiron = np.eye(3)
         self._load_mag_calib(p('calibration_file').value)
 
+        # 加速度のスケール/バイアス較正 (accel_calib.py が生成)
+        self.accel_cal_scale = np.ones(3)
+        self.accel_cal_bias = np.zeros(3)
+        # 較正済みのときだけ「ノルムの絶対値」を静止判定に使ってよい
+        self.accel_calibrated = False
+        self._load_accel_calib(p('accel_calibration_file').value)
+
         # --- ジャイロバイアス推定 ---
         self.gyro_bias = np.zeros(3)
         self.bias_buf = []
         self.bias_ready = False
+        # 静止判定用のスライディング窓 (ばらつきを見るため)
+        self.gyro_win = deque(maxlen=self.still_win_n)
+        self.accel_win = deque(maxlen=self.still_win_n)
 
         # --- Publisher ---
         self.pub_imu = self.create_publisher(Imu, '/imu/data_raw', 20)
@@ -201,6 +228,8 @@ class MPU9250Node(Node):
         self.gyro_bias = np.zeros(3)
         self.bias_buf = []
         self.bias_ready = False
+        self.gyro_win.clear()
+        self.accel_win.clear()
         self.ready = True
         self.get_logger().info(
             f"IMU 接続{'' if first else '復帰'} (mag={self.use_mag})。"
@@ -288,11 +317,43 @@ class MPU9250Node(Node):
         except Exception as e:  # noqa: BLE001
             self.get_logger().warn(f"地磁気較正なし ({e})")
 
+    def _load_accel_calib(self, fname):
+        """加速度のスケール/バイアスを読む。無ければ無補正で続行する。
+
+        未較正のままだと静止時ノルムが 9.80665 から 0.9m/s^2 ほどずれ、
+        still_accel_threshold を超えて静止判定が成立しなくなる
+        (= ジャイロバイアス推定が一生走らない) ので、既定値のままなら警告する。
+        """
+        try:
+            share = get_package_share_directory('minicar_localization')
+            path = os.path.join(share, 'config', fname)
+            with open(path, 'r') as f:
+                c = yaml.safe_load(f)
+            self.accel_cal_scale = np.array(c['accel_scale'], dtype=float)
+            self.accel_cal_bias = np.array(c['accel_bias'], dtype=float)
+            if (np.allclose(self.accel_cal_scale, 1.0)
+                    and np.allclose(self.accel_cal_bias, 0.0)):
+                self.accel_calibrated = False
+                self.get_logger().warn(
+                    f"加速度較正が既定値のままです ({path})。"
+                    " 静止判定はばらつきのみで行います (動作はします)。"
+                    " 6 面較正を実行してください: "
+                    "python3 src/minicar_localization/scripts/accel_calib.py")
+            else:
+                self.accel_calibrated = True
+                self.get_logger().info(
+                    f"加速度較正読込: scale={np.round(self.accel_cal_scale, 4)} "
+                    f"bias={np.round(self.accel_cal_bias, 4)}")
+        except Exception as e:  # noqa: BLE001
+            self.get_logger().warn(f"加速度較正なし ({e}) → 無補正で続行")
+
     # =================================================================
     def cb_recalib(self, msg: Bool):
         if msg.data:
             self.bias_buf = []
             self.bias_ready = False
+            self.gyro_win.clear()
+            self.accel_win.clear()
             self.get_logger().info("ジャイロバイアスを再推定します (静止させてください)")
 
     def tick(self):
@@ -328,23 +389,63 @@ class MPU9250Node(Node):
         gz = to_int16(raw[12], raw[13]) / self.gyro_scale * d2r
 
         gyro = np.array([gx, gy, gz])
-        accel = np.array([ax, ay, az])
+        # 6 面較正のスケール/バイアスを適用 (未較正なら scale=1, bias=0 で素通り)
+        accel = self.accel_cal_scale * (np.array([ax, ay, az]) - self.accel_cal_bias)
 
         # --- 静止判定 ---
-        a_norm_err = abs(np.linalg.norm(accel) - GRAVITY)
-        is_still = (np.max(np.abs(gyro - self.gyro_bias)) < self.still_g_th
-                    and a_norm_err < self.still_a_th)
+        # 「静止」とは値がゼロなことではなく **動いていない** こと。
+        # 旧実装は絶対値で見ていたため、センサ自身のバイアス/スケール誤差で
+        # 永久に不成立になっていた (実機実測: gy バイアス -0.044rad/s > 閾値 0.02、
+        # 加速度ノルム 0.905g で誤差 0.93m/s^2 > 閾値 0.35。結果 bias_ready が
+        # 一度も True にならず、ジャイロが無補正のまま publish されていた)。
+        # 標準偏差ならバイアスにもスケール誤差にも影響されないので鶏と卵が解ける。
+        self.gyro_win.append(gyro)
+        self.accel_win.append(float(np.linalg.norm(accel)))
+
+        is_still = False
+        if len(self.gyro_win) == self.still_win_n:
+            g_sd = float(np.max(np.std(np.array(self.gyro_win), axis=0)))
+            a_sd = float(np.std(np.array(self.accel_win)))
+            is_still = (g_sd < self.still_g_sd) and (a_sd < self.still_a_sd)
+
+            # 定常円旋回はばらつきが小さいので、ばらつきだけでは弾けない。
+            # バイアスが分かった後なら絶対値でも見て誤学習を防ぐ。
+            if is_still and self.bias_ready:
+                is_still = np.max(np.abs(gyro - self.gyro_bias)) < self.still_g_th
+            # 加速度較正が入っていればノルムの絶対値も確認できる。
+            # 未較正だと系統誤差で必ず落ちるので、その場合は飛ばす。
+            if is_still and self.accel_calibrated:
+                is_still = abs(self.accel_win[-1] - GRAVITY) < self.still_a_th
 
         # --- ジャイロバイアス推定 (起動時 + 静止中の緩やかな追従) ---
         if not self.bias_ready:
-            if is_still or len(self.bias_buf) == 0:
+            if is_still:
                 self.bias_buf.append(gyro)
+            elif self.bias_buf:
+                # 動いた分が混ざった平均は毒なので、連続した静止区間だけで取る。
+                self.bias_buf = []
             if len(self.bias_buf) >= self.bias_samples:
-                self.gyro_bias = np.mean(np.array(self.bias_buf), axis=0)
-                self.bias_ready = True
+                cand = np.mean(np.array(self.bias_buf), axis=0)
+                if np.max(np.abs(cand)) > self.max_bias:
+                    # ばらつきは小さいが実は定常旋回だった、等。素子の仕様
+                    # (zero-rate offset +/-5dps) を超えるバイアスはあり得ない。
+                    self.get_logger().warn(
+                        f"推定バイアス {np.round(cand, 4)} rad/s が大きすぎます"
+                        f" (上限 {self.max_bias:.3f})。旋回中の可能性があるため破棄し、"
+                        "静止させて取り直します。")
+                    self.bias_buf = []
+                else:
+                    self.gyro_bias = cand
+                    self.bias_ready = True
+                    self.get_logger().info(
+                        f"ジャイロバイアス確定: {np.round(self.gyro_bias, 5)} rad/s"
+                    )
+            else:
+                # 収束しないまま黙って走り出すのが今回のバグの温床だったので、
+                # 進捗が見えるようにしておく。
                 self.get_logger().info(
-                    f"ジャイロバイアス確定: {np.round(self.gyro_bias, 5)} rad/s"
-                )
+                    f"ジャイロバイアス推定中 {len(self.bias_buf)}/{self.bias_samples}"
+                    " (静止させてください)", throttle_duration_sec=5.0)
         elif is_still:
             # 温度ドリフト追従 (時定数 ~30s @100Hz)
             self.gyro_bias += 0.0003 * (gyro - self.gyro_bias)

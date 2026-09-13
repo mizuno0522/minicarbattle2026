@@ -46,16 +46,39 @@ import cv2
 import yaml
 
 
+def require_display():
+    """
+    クリックや目視が要るサブコマンドの前に画面の有無を確かめる。
+
+    SSH 越しに実行すると cv2.imshow が例外を投げるだけで理由が分からない。
+    Jetson の本体モニタに出すなら DISPLAY=:0 を付けて実行すること。
+    """
+    if os.environ.get('DISPLAY'):
+        return True
+    print("画面がありません (DISPLAY 未設定)。このコマンドはクリックが要ります。\n"
+          "  Jetson 本体のモニタに出す場合:  DISPLAY=:0 python3 "
+          "calibrate_fisheye.py ...\n"
+          "  SSH で使う場合:                ssh -X で接続するか、"
+          "画像を手元に持ってきて --image で実行する", file=sys.stderr)
+    return False
+
+
 def gst_pipeline(w=1280, h=720, out_w=1280, out_h=720, fps=30, sensor_id=0,
-                 sensor_mode=4):
+                 sensor_mode=4, flip_method=0):
     # sensor-mode は camera_node (hw_params.yaml) と必ず同じにすること。
     # IMX219 はモードごとに切り出し範囲が違い、画角も焦点距離も変わるので、
     # 別モードで較正した K はそのままでは使えない。
+    #
+    # ★ flip-method も camera_node と必ず揃えること。ここに入れ忘れていると
+    #   (2026-08-16 まで実際に抜けていた) 較正ツールは反転前、camera_node は
+    #   反転後の画像を見ることになり、マスクが上下逆に適用される。
+    #   K の cx/cy も 180 度回転で (W-cx, H-cy) に変わるので同じ問題が起きる。
     return (
         f"nvarguscamerasrc sensor-id={sensor_id} sensor-mode={sensor_mode} ! "
         f"video/x-raw(memory:NVMM),width={w},height={h},"
         f"format=NV12,framerate={fps}/1 ! "
-        f"nvvidconv ! video/x-raw,width={out_w},height={out_h},format=BGRx ! "
+        f"nvvidconv flip-method={flip_method} ! "
+        f"video/x-raw,width={out_w},height={out_h},format=BGRx ! "
         f"videoconvert ! video/x-raw,format=BGR ! appsink drop=true max-buffers=1"
     )
 
@@ -65,7 +88,8 @@ def open_camera(args):
         return cv2.VideoCapture(args.device, cv2.CAP_V4L2)
     return cv2.VideoCapture(
         gst_pipeline(sensor_id=args.sensor_id,
-                     sensor_mode=getattr(args, 'sensor_mode', 4)),
+                     sensor_mode=getattr(args, 'sensor_mode', 4),
+                     flip_method=getattr(args, 'flip_method', 0)),
         cv2.CAP_GSTREAMER)
 
 
@@ -131,6 +155,8 @@ def cmd_board(args):
 # capture
 # ======================================================================
 def cmd_capture(args):
+    if not require_display():
+        return 1
     os.makedirs(args.out, exist_ok=True)
     cap = open_camera(args)
     if not cap.isOpened():
@@ -313,6 +339,8 @@ def cmd_solve(args):
 # bev  (鳥瞰変換ホモグラフィ)
 # ======================================================================
 def cmd_bev(args):
+    if not require_display():
+        return 1
     img = cv2.imread(args.image)
     if img is None:
         print("画像を読めません", file=sys.stderr)
@@ -385,6 +413,218 @@ def cmd_bev(args):
 
 
 # ======================================================================
+# mask --auto  (自車の写り込みを時間変化から自動で見つける)
+# ======================================================================
+def _mask_frames(args):
+    """自動提案に使うグレースケール列を集める (クロップ済み)。"""
+    frames = []
+    if args.from_dir:
+        files = sorted(glob.glob(os.path.join(args.from_dir, '*.png')) +
+                       glob.glob(os.path.join(args.from_dir, '*.jpg')))
+        if not files:
+            print(f"{args.from_dir} に画像がありません", file=sys.stderr)
+            return None
+        for f in files[:args.frames]:
+            img = cv2.imread(f)
+            if img is not None:
+                frames.append(img)
+        print(f"{len(frames)} 枚を読み込んだ ({args.from_dir})")
+    else:
+        cap = open_camera(args)
+        if not cap.isOpened():
+            print("カメラを開けません", file=sys.stderr)
+            return None
+        print(f"{args.frames} フレーム撮ります。**車体を動かしてください** "
+              f"(押して転がす / 向きを変える)。")
+        print("自車は動かず背景だけが動く、という差でマスクを見つけます。")
+        for _ in range(15):          # AE が落ち着くまで捨てる
+            cap.read()
+        for i in range(args.frames):
+            ok, f = cap.read()
+            if ok:
+                frames.append(f)
+                if (i + 1) % 20 == 0:
+                    print(f"  {i + 1}/{args.frames}", flush=True)
+        cap.release()
+
+        # 撮影は人手が要る (車体を動かしてもらう) のに、判定の閾値を
+        # 変えるたび撮り直しでは割に合わない。保存しておけば以後は
+        # --from-dir で何度でも試せる。
+        if getattr(args, 'save_frames', None):
+            os.makedirs(args.save_frames, exist_ok=True)
+            for i, f in enumerate(frames):
+                cv2.imwrite(os.path.join(args.save_frames, f"{i:04d}.png"), f)
+            print(f"{len(frames)} 枚を保存: {args.save_frames}\n"
+                  f"  やり直すときは撮影不要: --from-dir {args.save_frames}")
+    return frames or None
+
+
+def cmd_mask_auto(args):
+    """
+    自車の写り込みは車が動いても**画面上で動かない**。逆に背景は動く。
+    フレーム間の画素ごとの標準偏差を取り、動かない領域のうち画面下端に
+    接しているものを自車とみなして多角形にする。
+
+    クリックが要らないので SSH からでも作れる。結果は必ずプレビュー PNG に
+    書き出すので、目で見てから採用すること。
+    """
+    frames = _mask_frames(args)
+    if frames is None:
+        return 1
+    if len(frames) < 10:
+        print(f"フレームが少なすぎます ({len(frames)})", file=sys.stderr)
+        return 1
+
+    h0 = frames[0].shape[0]
+    crop = int(round(h0 * args.crop_top))
+    grays = np.stack([cv2.cvtColor(f[crop:], cv2.COLOR_BGR2GRAY).astype(np.float32)
+                      for f in frames])
+    h, w = grays.shape[1:]
+    print(f"クロップ後 {w}x{h} (上 {crop}px を除去) / {len(frames)} フレーム")
+
+    std = grays.std(axis=0)
+    std = cv2.GaussianBlur(std, (9, 9), 0)
+
+    base = frames[len(frames) // 2][crop:]
+    s8 = np.clip(std / max(std.max(), 1e-6) * 255.0, 0, 255).astype(np.uint8)
+
+    def dump_diag(note, region=None):
+        """失敗時でも「何が動いていないと判定されたか」を目で見られるようにする。
+
+        中止パスで何も残らないと、撮り直しの度に当てずっぽうになる。
+        左=元画像 / 中=動きの大きさ / 右=判定された静止領域。
+        """
+        stdvis = cv2.applyColorMap(s8, cv2.COLORMAP_INFERNO)
+        if region is None:
+            right = np.zeros_like(base)
+        else:
+            right = base.copy()
+            right[region > 0] = (0, 0, 255)
+        cv2.imwrite(args.preview_out, np.hstack([base, stdvis, right]))
+        print(f"診断用プレビュー: {args.preview_out} "
+              f"(左=元画像 / 中=動きの大きさ / 右={note})", file=sys.stderr)
+
+    # シーンがそもそも動いていないと全面が「自車」になってしまう
+    moving = float(np.percentile(std, 75))
+    if moving < args.min_motion:
+        print(f"背景がほとんど動いていません (std の 75 パーセンタイル "
+              f"{moving:.1f} < {args.min_motion})。\n"
+              f"  車体を動かしながら撮り直してください。"
+              f"静止した場面では自車と背景を区別できません。", file=sys.stderr)
+        dump_diag('なし')
+        return 1
+
+    # 大津法で「動く/動かない」を分ける
+    thr, _ = cv2.threshold(s8, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    static = (s8 <= thr).astype(np.uint8) * 255
+    k = np.ones((7, 7), np.uint8)
+    static = cv2.morphologyEx(static, cv2.MORPH_OPEN, k)
+    static = cv2.morphologyEx(static, cv2.MORPH_CLOSE, k)
+
+    # ★魚眼の外周 (ケラレ) を除く。周辺は暗くコントラストが無いので、背景が
+    # どれだけ流れても画素値が変わらず std が小さい = 「静止」と誤判定される。
+    # しかもその暗いリングは下端に繋がって自車と一つの連結成分になり、
+    # RETR_EXTERNAL の外側輪郭で塗ると内側の実写領域まで巻き込む
+    # (2026-08-16 に実際に画面右側が丸ごと黒塗りになった)。
+    # 時間平均が暗いままの画素は「そもそも像が来ていない」ので候補から外す。
+    mean_img = grays.mean(axis=0)
+    usable = (mean_img >= args.min_brightness).astype(np.uint8) * 255
+    dark_frac = 1.0 - float(usable.mean()) / 255.0
+    print(f"ケラレ除外: 平均輝度 < {args.min_brightness} の画素は候補外 "
+          f"(画面の {dark_frac * 100:.0f}%)")
+    static = cv2.bitwise_and(static, usable)
+
+    # 自車は必ず画面下端に接している。空や遠景の「動かない」領域を除くため
+    # 下端に接する連結成分だけを残す。
+    n, lab, stats, _ = cv2.connectedComponentsWithStats(static, 8)
+    keep = np.zeros_like(static)
+    bottom = lab[h - 1, :]
+    for i in set(int(v) for v in np.unique(bottom) if v != 0):
+        if stats[i, cv2.CC_STAT_AREA] >= args.min_area_px:
+            keep[lab == i] = 255
+    if not keep.any():
+        print("画面下端に接する静止領域が見つかりません。\n"
+              "  自車が写り込んでいないか、逆に車が動いていない可能性があります。",
+              file=sys.stderr)
+        dump_diag('静止領域 (下端に接するものは無し)', static)
+        return 1
+
+    frac = float(keep.mean()) / 255.0
+    if frac > args.max_area:
+        print(f"提案領域が広すぎます (画面の {frac * 100:.0f}% > "
+              f"{args.max_area * 100:.0f}%)。背景の動きが足りないと思われます。\n"
+              f"  もっと大きく動かして撮り直すか、--max-area で上限を上げること。",
+              file=sys.stderr)
+        dump_diag(f'提案領域 ({frac * 100:.0f}%)', keep)
+        return 1
+
+    cnts, _ = cv2.findContours(keep, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    polys = []
+    for c in sorted(cnts, key=cv2.contourArea, reverse=True):
+        if cv2.contourArea(c) < args.min_area_px:
+            continue
+        # 頂点を間引く (そのままだと数百頂点になり YAML が読みづらい)
+        eps = args.simplify * cv2.arcLength(c, True)
+        ap = cv2.approxPolyDP(c, eps, True).reshape(-1, 2)
+        if len(ap) >= 3:
+            polys.append([(int(x), int(y)) for x, y in ap])
+    if not polys:
+        print("多角形を作れませんでした", file=sys.stderr)
+        return 1
+
+    # --- プレビュー: 元画像 / std マップ / 適用結果 を横に並べる ---
+    m = np.full((h, w), 255, np.uint8)
+    for p in polys:
+        cv2.fillPoly(m, [np.array(p, np.int32)], 0)
+
+    # RETR_EXTERNAL は穴を持つ領域 (C 字/リング状) の外側だけを返すので、
+    # 塗ると内側の実写領域まで巻き込むことがある。検出領域と塗り結果の
+    # 面積を突き合わせて、膨らんでいたら黙って採用しない。
+    filled_px = int((m == 0).sum())
+    keep_px = int((keep > 0).sum())
+    if keep_px and filled_px > keep_px * (1.0 + args.max_fill_growth):
+        cv2.imwrite(args.preview_out, np.hstack([
+            base, cv2.applyColorMap(s8, cv2.COLORMAP_INFERNO),
+            cv2.bitwise_and(base, base, mask=m)]))
+        print(f"★ 多角形化で塗り面積が {filled_px / keep_px:.2f} 倍に膨らみました "
+              f"(上限 {1.0 + args.max_fill_growth:.2f} 倍)。\n"
+              f"  検出領域が C 字/リング状で、外側輪郭が実写部分を囲んでいます。\n"
+              f"  保存を中止しました。プレビュー: {args.preview_out}",
+              file=sys.stderr)
+        return 1
+    applied = cv2.bitwise_and(base, base, mask=m)
+    stdvis = cv2.applyColorMap(s8, cv2.COLORMAP_INFERNO)
+    outlined = base.copy()
+    for p in polys:
+        cv2.polylines(outlined, [np.array(p, np.int32)], True, (0, 0, 255), 2)
+    prev = np.hstack([outlined, stdvis, applied])
+    cv2.imwrite(args.preview_out, prev)
+
+    data = {
+        'crop_top_frac': float(args.crop_top),
+        'image_width': int(w),
+        'image_height': int(h),
+        'polygons': [[[round(x / w, 5), round(y / h, 5)] for x, y in p]
+                     for p in polys],
+    }
+    os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
+    with open(args.out, 'w') as f:
+        f.write('# camera_node が配信前に塗り潰す領域 (自車の写り込み)。\n'
+                '# 座標は「クロップ後の画像」の正規化座標 (0..1)。\n'
+                '# calibrate_fisheye.py mask --auto が時間変化から自動生成した。\n'
+                '# ★必ずプレビュー PNG を見て確認すること。手直しは mask を\n'
+                '#   クリックで実行し直すか、この多角形を直接編集する。\n')
+        yaml.safe_dump(data, f, sort_keys=False)
+
+    print(f"保存: {args.out}")
+    print(f"  {len(polys)} 多角形 / 頂点 {[len(p) for p in polys]} / "
+          f"面積 {frac * 100:.1f}%")
+    print(f"プレビュー: {args.preview_out} (左=輪郭 / 中=動きの大きさ / 右=適用後)")
+    print("★ BEV が使う手前の路面まで塗っていないか必ず確認すること")
+    return 0
+
+
+# ======================================================================
 # mask  (自車の写り込みを塗り潰す多角形)
 # ======================================================================
 def cmd_mask(args):
@@ -394,6 +634,10 @@ def cmd_mask(args):
     座標は camera_node が**クロップした後**の画像の正規化座標で保存する。
     そのため、ここでも同じ crop_top_frac を掛けた絵の上でクリックさせる。
     """
+    if args.auto:
+        return cmd_mask_auto(args)
+    if not require_display():
+        return 1
     if args.image:
         frame = cv2.imread(args.image)
         if frame is None:
@@ -514,6 +758,10 @@ def main():
         p.add_argument('--sensor-id', type=int, default=0)
         p.add_argument('--sensor-mode', type=int, default=4,
                        help='camera_node (hw_params.yaml) と同じ値にすること')
+        # 実機は上下逆付けなので既定 2。揃っていないとマスクも K も上下が逆になる。
+        p.add_argument('--flip-method', type=int, default=2,
+                       help='camera_node (hw_params.yaml) の flip_method と'
+                            '同じ値にすること (2 = 180度回転。正立なら 0)')
 
     pboard = sub.add_parser('board', help='印刷用 ChArUco ボードを生成')
     add_board(pboard)
@@ -542,6 +790,30 @@ def main():
     pm.add_argument('--crop-top', type=float, default=0.10,
                     help='hw_params.yaml の crop_top_frac と同じ値にすること')
     pm.add_argument('--out', default='camera_mask.yaml')
+    # --- 自動提案 (クリック不要。SSH からでも作れる) ---
+    pm.add_argument('--auto', action='store_true',
+                    help='車体を動かしながら撮り、動かない領域を自車とみなす')
+    pm.add_argument('--frames', type=int, default=90,
+                    help='--auto で使うフレーム数')
+    pm.add_argument('--from-dir', default=None,
+                    help='--auto を保存済み画像列から実行する')
+    pm.add_argument('--save-frames', default=None,
+                    help='撮影したフレームを保存する。閾値を変えて試すときに'
+                         ' --from-dir で再利用でき、撮り直しが要らなくなる')
+    pm.add_argument('--min-brightness', type=float, default=20.0,
+                    help='時間平均輝度がこれ未満の画素は候補外 (魚眼のケラレ除け)')
+    pm.add_argument('--max-fill-growth', type=float, default=0.25,
+                    help='多角形化で塗り面積がこの割合を超えて増えたら中止')
+    pm.add_argument('--preview-out', default='mask_preview.png',
+                    help='--auto の確認用 PNG (輪郭 / 動きの大きさ / 適用後)')
+    pm.add_argument('--min-motion', type=float, default=6.0,
+                    help='背景がこれ未満しか動いていなければ中止')
+    pm.add_argument('--max-area', type=float, default=0.45,
+                    help='提案がこの割合を超えたら中止')
+    pm.add_argument('--min-area-px', type=int, default=400,
+                    help='これより小さい領域は無視')
+    pm.add_argument('--simplify', type=float, default=0.004,
+                    help='輪郭の間引き量 (周長比)')
     pm.set_defaults(func=cmd_mask)
 
     pb = sub.add_parser('bev')

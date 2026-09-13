@@ -9,7 +9,15 @@ mpu9250_node:
     dlpf_cfg: 3                # 41Hz LPF: 振動によるエイリアシング防止
     enable_magnetometer: true  # publish はするが姿勢推定には既定で使わない
     calibration_file: mag_calib.yaml
+    accel_calibration_file: accel_calib.yaml   # accel_calib.py で 6 面較正して生成
     gyro_bias_samples: 400
+    # 静止判定は「ばらつき」で行う。絶対値で見るとセンサ自身のバイアス
+    # (実測 gy -0.044rad/s) やスケール誤差 (実測ノルム 0.905g) で永久に不成立になる。
+    still_gyro_sd: 0.010          # rad/s  静止時ノイズ実測 0.0014-0.0038
+    still_accel_sd: 0.150         # m/s^2  静止時ノイズ実測 0.03
+    still_window_samples: 50      # 100Hz で 0.5 秒
+    max_gyro_bias: 0.0873         # rad/s (=5dps) 規格外の推定値は捨てる
+    # 以下は補助。バイアス確定後の定常旋回除け / 加速度較正済みのときだけ有効
     still_gyro_threshold: 0.02
     still_accel_threshold: 0.35
 

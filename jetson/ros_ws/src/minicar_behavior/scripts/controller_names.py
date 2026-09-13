@@ -16,6 +16,7 @@ CTRL_RECOVERY = 'recovery'
 CTRL_PARKING = 'parking'
 CTRL_OVERTAKE = 'overtake'
 CTRL_PATH_FOLLOW = 'path_follow'
+CTRL_MPPI = 'mppi'
 CTRL_TELEOP = 'teleop'
 
 ALL_CONTROLLERS = (
@@ -25,5 +26,6 @@ ALL_CONTROLLERS = (
     CTRL_PARKING,
     CTRL_OVERTAKE,
     CTRL_PATH_FOLLOW,
+    CTRL_MPPI,
     CTRL_TELEOP,
 )
