@@ -1785,7 +1785,7 @@ d_lat = v_lat · τ·(1 − exp(−t/τ))                  <b># 横だけ時定�
     </div>
     <div class="gap">
       <h4>次に出すべき数字：通路幅プロファイル（走行ゼロで出せるようになった）</h4>
-      <p>レギュレーションの寸法図（全体 10.30 m × 5.60+ m、壁材の一覧つき）が手に入ったので、<b>参照線 522 点の各点における走路幅</b>を机上で計算できる。⇒ 「0.705 m 以上ある区間が全周の何%か」は Phase 0 で確定する（前版では Phase 2 待ちとしていた）。</p>
+      <p>レギュレーションの寸法図（全体 10.30 m × 5.60+ m、壁材の一覧つき）が手に入ったので、<b>参照線 522 点の各点における走路幅</b>を机上で計算できる。⇒ 「0.705 m 以上ある区間が全周の何%か」は Phase 0 で確定する（前版では Phase 2 待ちとしていた）。<b>✅ 2026-09-13 机上計算：予選構成で 100 %、決勝（⑤仕切りあり）で 93.8 %（他車幅込み 0.895 m 基準）。狭いのは ⑤狭い道の 1.80 m だけ</b>（計画タブ S0 に詳細）。</p>
     </div>
     <div class="gap">
       <h4>規律：安全余裕を削る枝は恒久的に閉じる</h4>
@@ -2092,7 +2092,7 @@ for step in range(1200):
         <caption>基準日 2026-09-13。試走会場は 9/2〜12/4 OPEN。走行できるのは実質この2回だけ（＋本番前日の事前試走会）</caption>
         <thead><tr><th>期間・期日</th><th>区分</th><th>やること</th><th class="n">残り</th></tr></thead>
         <tbody>
-          <tr><td>9/13 〜 10/9</td><td><span class="st st-ok">走行ゼロ</span></td><td><b>S0</b> ハーネスと現行の穴 ／ <b>S1</b> コスト部品＋計算量 bench ── <b>✅ 主要項目 9/13 完了（G1 合格）。</b>残：通路幅プロファイル・飽和指標の置き換え・S3 の前倒し掃引の較正後やり直し</td><td class="n">27 日</td></tr>
+          <tr><td>9/13 〜 10/9</td><td><span class="st st-ok">走行ゼロ</span></td><td><b>S0</b> ハーネスと現行の穴 ／ <b>S1</b> コスト部品＋計算量 bench ── <b>✅ 主要項目 9/13 完了（G1 合格）。</b>残：S3 の前倒し掃引の較正後やり直し（✅ 通路幅プロファイルと飽和指標の置き換えは 9/13 完了）</td><td class="n">27 日</td></tr>
           <tr class="hi"><td><b>10/10(土) 半日</b></td><td><span class="st st-wip">試走会①</span></td><td><b>S2 測定</b> ── 較正3項目 ＋ 黒シート反射 ＋ ベースライン</td><td class="n">—</td></tr>
           <tr><td>10/11 〜 10/23</td><td><span class="st st-todo">走行ゼロ</span></td><td><b>S3</b> 較正を入れ直して予選構成 Q を確定・重み掃引</td><td class="n">13 日</td></tr>
           <tr class="hi"><td><b>10/24(土) 半日</b></td><td><span class="st st-wip">試走会②</span></td><td><b>S4 検証</b> ── ★<b>採否の判定日</b>。ここで勝てなければ Pure Pursuit で出る</td><td class="n">—</td></tr>
@@ -2145,7 +2145,7 @@ for step in range(1200):
           <li>✅ <b>コスト分解</b>（<code>tools/mppi_cost_decomp.py</code>）── 仮説どおり<b>回避はコストで一度も勝てない</b>ことを実測（壁項最大 0.230 vs 参照線項差 4.182）。M4 の ✅ 枠に詳細</li>
           <li>✅ <b>不変量試験 5件</b>（<code>tools/test_mppi_invariants.py</code>）── 回転・鏡映・平行移動・継ぎ目・縮退＋Q3 決定性、<b>全て合格</b>。陽性対照（他車項の発火・オフセットで舵が寄る・free_ahead 込みで減速）も同梱</li>
           <li>✅ <b>陽性対照カウンタ</b> ── <code>/mppi/diag</code>（N<sub>eff</sub>・壁/他車/コリドー項の発火数・dt 上限到達数・λ_eff）と <code>/overtake/gate_state</code>（着手/見送り回数）を実装。<b>残：</b>脱出・超音波の発火カウンタは bench_eval 側が既存の stuck episodes で代用中</li>
-          <li><span class="st st-todo">残</span> <b>通路幅プロファイル</b> ── 規約の寸法図から机上計算（10/10 までに）</li>
+          <li><span class="st st-ok">✅</span> <b>通路幅プロファイル</b> ── <code>tools/corridor_width_profile.py</code>（参照線 522 点 × 実コース壁 39 線分、2026-09-13）。予選（⑤仕切りなし）は <b>全周 100 % で w ≥ 0.705 m</b>（min 1.312 m）。決勝（仕切りあり）は他車幅 0.19 を足した 0.895 m 未満が<b>⑤狭い道の 1.80 m 区間だけ</b>（sim 壁モデルで 0.783 m。規約値 0.65 m は板厚・支柱ぶん狭い）── 幅ゲートの「地図で不許可」はこの 1 区間で足りる。副産物：<b>参照線の片側余裕が 0.300 m を割る点が ④人工芝の八角コーナーに 2 箇所</b>（s 14.9〜15.1 m で 0.228 m、s 16.6〜16.9 m で <b>0.169 m</b>）。ここは Q5 の 0.195 m を追従誤差で使い切る前に壁下限 0.123 m に当たる ── <b>参照線を引き直す側で直す</b>（M4 規律：余裕を削らない）</li>
           <li><span class="st st-todo">残</span> <b>飽和指標の置き換え</b> ── <code>min_clearance</code> の p10 と「余裕 0.15 m 未満の秒数」は bench_eval 未改修</li>
         </ol>
         <p><b>判定線：重みの誤スケールを1件以上掘り当てる ── ✅ 3件掘れた。</b>①仮説どおりの w_clearance/w_reference＝0.064、②w_dsteer の正規化点がサーボ実力の 1/8（M4 ✎）、③速度コスト対称だと「停止回避」が「接触」より高い（M4 ✎）。②③は v2 の宣言値そのものに居た ── <b>コスト分解と陽性対照は自分の設計にも向ける</b>のが正しかった。</p>
@@ -2258,13 +2258,13 @@ for step in range(1200):
 
   <div class="block">
     <h2 class="sec">★S4 — 10/24(土) 試走会② 検証メニュー（半日・3〜4時間）</h2>
-    <p class="lede">この日の目的は<b>ただ一つ、G3 の判定</b>。「MPPI の3周ベストが Pure Pursuit の3周ベストを上回るか」。それ以外は付け足しである。</p>
+    <p class="lede">この日の目的は<b>ただ一つ、G3 の判定</b>。判定線は二段（計画タブ ✎）：<b>(a) 両者とも救済0・接触0</b> を必須にし、<b>(b) 3周ベストの差が帰無ペアの散らばりを超えるか</b>、<b>(c) 同等なら cte p95 と min_clearance p10</b> で決める。「タイムで上回るか」ではない。それ以外は付け足しである。</p>
     <div class="scroll">
       <table class="tbl">
         <thead><tr><th class="n">順</th><th>やること</th><th class="n">所要</th><th class="n">合格線・記録する量</th></tr></thead>
         <tbody>
           <tr><td class="n">①</td><td><b>予測と実走の突き合わせ</b> ── 1本走らせ、ハーネスの予測 cte と実走 <code>ref_err</code> を並べる</td><td class="n">30 分</td><td class="n">同オーダー（2倍以内）</td></tr>
-          <tr class="hi"><td class="n">②</td><td>★<b>A/B 対決</b> ── Pure Pursuit 3周 × 4本 と MPPI 3周 × 4本を<b>交互に</b>走らせる（順序効果を消す）。<b>帰無ペアとして同一設定の2本を必ず含める</b></td><td class="n">80 分</td><td class="n"><b>MPPI ベスト &lt; PP ベスト</b><br>差が帰無ペアの散らばりを超えること<br>両者とも救済 0 回</td></tr>
+          <tr class="hi"><td class="n">②</td><td>★<b>A/B 対決</b> ── Pure Pursuit 3周 × 4本 と MPPI 3周 × 4本を<b>交互に</b>走らせる（順序効果を消す）。<b>帰無ペアとして同一設定の2本を必ず含める</b></td><td class="n">80 分</td><td class="n"><b>(a) 両者とも救済0・接触0</b>（落とした側が即落選）<br><b>(b)</b> 3周ベストの差が帰無ペアの散らばりを超えるか<br><b>(c)</b> 同等なら cte p95 と min_clearance p10（bag の /route/status・/fusion/local_map から算出）</td></tr>
           <tr class="hi"><td class="n">③</td><td><b>10分間の本番リハーサル</b> ── 実際の予選と同じ条件（10分・何度でも再トライ・停止したら (a) 続行か (b) リセットを判断）で1セット通す</td><td class="n">40 分</td><td class="n"><b>10分で何本走れたか</b><br>回収・再配置の所要 [s]<br>ベストタイム</td></tr>
           <tr><td class="n">④</td><td>路面別 μ の残り（人工芝・滑り板・でこぼこ・坂）</td><td class="n">30 分</td><td class="n">各3本、ばらつき &lt; 15%</td></tr>
           <tr><td class="n">⑤</td><td>脱出の実地確認 ── 壁際に意図的に詰まらせ、<b>1往復で抜けるか</b>を見る</td><td class="n">20 分</td><td class="n"><b>3.0 s 以内に自力脱出</b><br>往復が2回以上なら設計不良</td></tr>

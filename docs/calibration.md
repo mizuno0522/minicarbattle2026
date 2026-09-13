@@ -591,16 +591,24 @@ MPPI はロールアウトが車両モデルそのものなので、ここがず
 較正前でも **実機スモーク** (`use_mppi: true`・低速 v_max 0.6・2 周) は
 やっておく。見るのは `/mppi/diag` (N_eff が K の 5〜40% に入るか、
 dt 上限到達数) と `/mppi/healthy` が誤って False にならないこと。タイムは
-測らない。
+測らない。yaml は編集せず、起動引数で切り替える (録画は既定で入る):
 
 ```bash
+ros2 launch minicar_bringup race.launch.py use_mppi:=false             # ⑤ 現行構成 (PP) のベースライン
+ros2 launch minicar_bringup race.launch.py use_mppi:=true v_max:=0.6   # ⑧ MPPI スモーク (較正前・低速)
 ros2 topic echo /mppi/healthy
 ros2 topic hz /mppi/diag          # 30 Hz を割らないこと
 ros2 topic echo /mppi/diag        # [N_eff, solve_ms, ...] 陽性対照カウンタ
 ```
 
 走行前チェック (凍結後の本番構成): デバッグ録画 (カメラ + rosbag) を
-有効にした実運用状態で制御周期が 29.5 Hz を割らないこと。
+有効にした実運用状態で制御周期が 29.5 Hz を割らないこと。録画は
+race.launch.py の既定 (`record:=true`) で入るので、その状態のまま測る:
+
+```bash
+ros2 topic hz /mppi/diag /drive_cmd /fusion/odom   # いずれも 29.5 Hz 以上 (fusion は 15 Hz 設計)
+ls -la ~/bags/                                     # <日時>_<mode>/ が増えていること
+```
 
 ---
 

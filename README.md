@@ -113,9 +113,21 @@ ros2 launch minicar_bringup race.launch.py mode:=final start_lane:=2
 | `use_fusion` | `true` | `false` で融合・経路計画を止め、反応制御だけの構成に戻す (切り分け用) |
 | `route_name` | `shortcut` | `outer` で外周経路 (③ライトかく乱を通る 38.1m) |
 | `lidar_ip` | `192.168.0.10` | UST-20LX の IP を変えている場合 |
+| `use_mppi` | (空=yaml) | `false` で Pure Pursuit (`path_follow`) に切替。空なら `behavior.yaml` の値 (既定 true) |
+| `v_max` | (空=yaml) | 速度上限 [m/s] の一括上書き (例 `0.6`)。`cmd_arbiter.max_speed_mps` と lane_follow / mppi / local_planner の `v_max` を同じ値にする |
+| `record` | `true` | rosbag でデバッグ録画 (設計記録 C5: 予選から録画)。`bag_dir` (既定 `~/bags`) に `<日時>_<mode>/` を作る |
 
-追従器の切替は `minicar_behavior/config/behavior.yaml` の `use_mppi`
-(既定 true)。false で Pure Pursuit (`path_follow`) だけになる (A/B 比較用)。
+録画は全トピック対象で、生画像 (`/camera/image_raw`、20 MB/s) と知覚の
+debug_image だけ除外する。カメラは `/camera/image_raw/compressed` (JPEG 15 Hz、
+購読者がいる時だけエンコード) が入るので 1 分あたり約 25 MB。Ctrl-C で
+launch を止めれば bag は閉じる (metadata.yaml が書かれる)。
+
+試走会の切替例:
+
+```bash
+ros2 launch minicar_bringup race.launch.py use_mppi:=false            # ⑤ 現行構成 (PP)
+ros2 launch minicar_bringup race.launch.py use_mppi:=true v_max:=0.6  # ⑧ MPPI 較正前スモーク
+```
 
 > ノード構成は `minicar_sim/launch/sim.launch.py` と対応させてある。
 > **sim で検証した構成をそのまま実車で動かす**ため、どちらかにノードを

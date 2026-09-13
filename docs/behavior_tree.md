@@ -232,7 +232,7 @@ class IsBlockedByVehicle(Condition):
 | `tick_rate_hz` | 20.0 | BTのティック周期 |
 | `lane_min_confidence` | 0.25 | `IsLaneValid` が要求する最低信頼度 |
 | `use_planner` | true | 経路計画の枝 (PlannedDrive) を入れる |
-| `use_mppi` | **true** | 追従器を MPPI にする。false で Pure Pursuit (`path_follow`) のみ (A/B 用) |
+| `use_mppi` | **true** | 追従器を MPPI にする。false で Pure Pursuit (`path_follow`) のみ (A/B 用)。起動引数 `use_mppi:=false` でも上書きできる |
 | `overtake_via_mppi` | true | 追い越しを MPPI + 幅ゲートに委ねる (false で `overtake_controller`) |
 | `plan_min_sources` | 1 | 格子に寄与した測距センサ数の下限 |
 | `plan_on_ticks` / `plan_off_ticks` | 3 / 6 | 経路追従への切替・復帰のヒステリシス |

@@ -43,6 +43,9 @@ nvarguscamerasrc は実行時に露出を変更できないため、
 
 Publish:
   /camera/image_raw          sensor_msgs/Image  (bgr8)
+  /camera/image_raw/compressed sensor_msgs/CompressedImage (jpeg)
+                             デバッグ録画 (rosbag) 用。購読者がいる時だけ
+                             エンコードするので、録画しなければ負荷ゼロ。
   /camera/camera_info        sensor_msgs/CameraInfo
   /camera/brightness         std_msgs/Float32   平均輝度 0-255
   /camera/active_profile     std_msgs/String
@@ -64,7 +67,7 @@ from rclpy.node import Node
 from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy
 
 from cv_bridge import CvBridge
-from sensor_msgs.msg import Image, CameraInfo
+from sensor_msgs.msg import Image, CameraInfo, CompressedImage
 from std_msgs.msg import Bool, Float32, String
 from ament_index_python.packages import get_package_share_directory
 
@@ -148,6 +151,11 @@ class CameraNode(Node):
         # 故障モードで、そうなると cap.read() は False を返し続ける。
         # 30Hz なので 30 回 = 約 1 秒で掴み直す。
         self.declare_parameter('read_fail_limit', 30)
+        # デバッグ録画用の JPEG 配信 (台帳 C5: 予選からカメラ + rosbag で録画)。
+        # 生の bgr8 640x360@30Hz は 20 MB/s で bag が膨らむので、bag には
+        # こちらを入れる。エンコードは購読者がいる時だけ行う。
+        self.declare_parameter('compressed_jpeg_quality', 80)
+        self.declare_parameter('compressed_rate_hz', 15.0)
 
         p = self.get_parameter
         self.source = p('source').value
@@ -195,6 +203,12 @@ class CameraNode(Node):
         self.cap = None
         self.cap_lock = threading.Lock()
         self.read_fail_limit = max(1, int(p('read_fail_limit').value))
+        self.jpeg_quality = min(100, max(10, int(p('compressed_jpeg_quality').value)))
+        comp_rate = max(0.0, float(p('compressed_rate_hz').value))
+        # 時刻ではなくフレーム数で間引く (30 Hz 配信で 15 Hz なら 2 枚に 1 枚)。
+        # 時刻で間引くとジッタで 3 枚に 1 枚へ落ちることがある (実測 10.7 Hz)。
+        self.comp_every = max(1, int(round(self.rate / comp_rate))) if comp_rate > 0 else 1
+        self._comp_count = 0
         self._read_fail = 0
         self._ok = False           # 直近のフレームが取れているか
         self._open_capture()
@@ -207,6 +221,8 @@ class CameraNode(Node):
         )
 
         self.pub_img = self.create_publisher(Image, '/camera/image_raw', img_qos)
+        self.pub_comp = self.create_publisher(
+            CompressedImage, '/camera/image_raw/compressed', img_qos)
         self.pub_info = self.create_publisher(CameraInfo, '/camera/camera_info', 10)
         self.pub_bright = self.create_publisher(Float32, '/camera/brightness', 10)
         self.pub_profile = self.create_publisher(String, '/camera/active_profile', 10)
@@ -463,6 +479,7 @@ class CameraNode(Node):
         msg.header.stamp = stamp
         msg.header.frame_id = self.frame_id
         self.pub_img.publish(msg)
+        self._publish_compressed(frame, msg.header)
 
         # 平均輝度: トンネル(暗)/ライトかく乱(明) の一次判定に使う。
         # 画像全体を subscribe せずに済むので zone_estimator が軽くなる。
@@ -474,6 +491,23 @@ class CameraNode(Node):
             self.pub_info.publish(self._camera_info(stamp,
                                                     frame.shape[1],
                                                     frame.shape[0]))
+
+    def _publish_compressed(self, frame, header):
+        """録画用 JPEG。購読者ゼロならエンコードもしない (制御周期を守る)。"""
+        if self.pub_comp.get_subscription_count() == 0:
+            return
+        self._comp_count += 1
+        if self._comp_count % self.comp_every:
+            return
+        ok, buf = cv2.imencode('.jpg', frame,
+                               [int(cv2.IMWRITE_JPEG_QUALITY), self.jpeg_quality])
+        if not ok:
+            return
+        m = CompressedImage()
+        m.header = header
+        m.format = 'jpeg'
+        m.data = buf.tobytes()
+        self.pub_comp.publish(m)
 
     def _camera_info(self, stamp, w, h):
         """

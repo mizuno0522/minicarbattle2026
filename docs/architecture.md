@@ -50,8 +50,17 @@
 ```
 
 > 追従器は **1つ** (設計記録 v2)。予選と決勝の差は「設定」と「入力の有無」
-> (他車・幅ゲート) だけで表す。`behavior.yaml` の `use_mppi: false` で
+> (他車・幅ゲート) だけで表す。`behavior.yaml` の `use_mppi: false`、または
+> 起動引数 `use_mppi:=false` (race.launch.py / sim.launch.py 共通) で
 > 従来の Pure Pursuit (`path_follow`) に戻せる (A/B 比較用)。
+> 速度上限は `v_max:=0.6` のように起動引数で一括して絞れる
+> (`cmd_arbiter.max_speed_mps` を後ろ盾に、各追従器の `v_max` も同じ値にする)。
+
+> デバッグ録画 (設計記録 C5: 予選から カメラ + rosbag) は race.launch.py の
+> `record` (既定 true) が `ros2 bag record -a` を子プロセスで起動する。生画像は
+> 除外し、camera_node が購読者のいる時だけ出す JPEG (`/camera/image_raw/compressed`
+> 15 Hz) を入れる。実車の cte p95 (G3(c)) は bag の `/route/status.lateral_offset_m`、
+> 壁余裕は `/fusion/local_map` から後解析する。
 
 > 融合層・計画層は `use_fusion:=false` で丸ごと止められる。そのときは
 > BT も `path_follow` を選ばなくなり、反応制御 (lane/wall follow) だけの

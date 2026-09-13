@@ -28,7 +28,7 @@ import yaml
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument
+from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
@@ -75,6 +75,9 @@ def generate_launch_description():
 
     return LaunchDescription([
         DeclareLaunchArgument('mode', default_value='qualify'),
+        DeclareLaunchArgument('use_mppi', default_value='',
+                              description='追従器 (true=MPPI / false=Pure Pursuit)。'
+                                          '空なら behavior.yaml の値 (race.launch.py と同じ)'),
         DeclareLaunchArgument('qualify_laps', default_value='3',
                               description='予選モードの周回数 (検証で 6 等に増やせる)'),
         DeclareLaunchArgument('inject_stuck_at_s', default_value='-1.0',
@@ -246,6 +249,25 @@ def generate_launch_description():
              parameters=[beh_params, {'mode': mode,
                                       'qualify_laps': ParameterValue(
                                           qualify_laps, value_type=int)}]),
-        Node(package='minicar_behavior', executable='behavior_tree_node.py',
-             name='behavior_tree_node', output='screen', parameters=[beh_params]),
+        OpaqueFunction(function=_bt_node),
     ])
+
+
+def _bt_node(context):
+    """use_mppi:=true/false を与えた時だけ behavior.yaml を上書き (race.launch.py と同じ)。
+
+    benchmark.py の A/B (現行 PP との比較) はこれで yaml を触らずに回せる。
+    """
+    beh_params = os.path.join(
+        get_package_share_directory('minicar_behavior'), 'config', 'behavior.yaml')
+    raw = context.launch_configurations.get('use_mppi', '').strip().lower()
+    over = {}
+    if raw:
+        if raw not in ('true', 'false', '1', '0', 'yes', 'no'):
+            raise ValueError(f"use_mppi は true/false で指定してください: {raw!r}")
+        over['use_mppi'] = raw in ('true', '1', 'yes')
+    return [
+        Node(package='minicar_behavior', executable='behavior_tree_node.py',
+             name='behavior_tree_node', output='screen',
+             parameters=[beh_params, over]),
+    ]

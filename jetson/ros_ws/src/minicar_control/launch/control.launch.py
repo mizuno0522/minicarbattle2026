@@ -5,13 +5,30 @@
 import os
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument
+from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
 
-def generate_launch_description():
+def _speed_cap(context):
+    """v_max:=<m/s> が与えられた時だけ速度上限を一括で上書きする。
+
+    空文字 (既定) なら各 yaml の値をそのまま使う。10/10 試走会の
+    ⑧ MPPI 実機スモーク (v_max 0.6) のように「yaml を編集せずに低速で
+    走らせる」ための入口。cmd_arbiter の max_speed_mps を後ろ盾にして、
+    速度を自分で決めるコントローラ (lane_follow / mppi) にも同じ値を渡す
+    (MPPI は自分の目標速度を知らないと予測がずれるため)。path_follow は
+    速度を local_planner の推奨値から取るので、planning.launch.py 側で絞る。
+    """
+    v = context.launch_configurations.get('v_max', '').strip()
+    if not v:
+        return {}
+    v = float(v)
+    return {'max_speed_mps': v, 'v_max': v}
+
+
+def _nodes(context):
     pkg = get_package_share_directory('minicar_control')
     params = os.path.join(pkg, 'config', 'control.yaml')
 
@@ -22,19 +39,17 @@ def generate_launch_description():
     use_opponent = LaunchConfiguration('use_opponent')
     use_planner = LaunchConfiguration('use_planner')
 
-    return LaunchDescription([
-        DeclareLaunchArgument('use_parking', default_value='true'),
-        DeclareLaunchArgument('use_opponent', default_value='true',
-                              description='他車追い越しコントローラを起動する (決勝)'),
-        DeclareLaunchArgument('use_planner', default_value='true',
-                              description='ローカルプランナの経路を追従する '
-                                          'path_follow_controller を起動する'),
+    cap = _speed_cap(context)
+    arb_over = {'max_speed_mps': cap['max_speed_mps']} if cap else {}
+    v_over = {'v_max': cap['v_max']} if cap else {}
 
+    return [
         Node(package='minicar_control', executable='cmd_arbiter.py',
-             name='cmd_arbiter', output='screen', parameters=[params]),
+             name='cmd_arbiter', output='screen', parameters=[params, arb_over]),
 
         Node(package='minicar_control', executable='lane_follow_controller.py',
-             name='lane_follow_controller', output='screen', parameters=[params]),
+             name='lane_follow_controller', output='screen',
+             parameters=[params, v_over]),
 
         Node(package='minicar_control', executable='wall_follow_controller.py',
              name='wall_follow_controller', output='screen', parameters=[params]),
@@ -50,7 +65,7 @@ def generate_launch_description():
         # パラメータは path_follow と同じく planning.yaml 側。
         Node(package='minicar_control', executable='mppi_controller.py',
              name='mppi_controller', output='screen',
-             condition=IfCondition(use_planner), parameters=[plan_params]),
+             condition=IfCondition(use_planner), parameters=[plan_params, v_over]),
 
         Node(package='minicar_control', executable='recovery_controller.py',
              name='recovery_controller', output='screen', parameters=[params]),
@@ -62,4 +77,19 @@ def generate_launch_description():
         Node(package='minicar_control', executable='parking_controller.py',
              name='parking_controller', output='screen',
              condition=IfCondition(use_parking), parameters=[params]),
+    ]
+
+
+def generate_launch_description():
+    return LaunchDescription([
+        DeclareLaunchArgument('use_parking', default_value='true'),
+        DeclareLaunchArgument('use_opponent', default_value='true',
+                              description='他車追い越しコントローラを起動する (決勝)'),
+        DeclareLaunchArgument('use_planner', default_value='true',
+                              description='ローカルプランナの経路を追従する '
+                                          'path_follow_controller を起動する'),
+        DeclareLaunchArgument('v_max', default_value='',
+                              description='速度上限 [m/s] の一括上書き。空なら yaml のまま '
+                                          '(cmd_arbiter.max_speed_mps と各追従器の v_max)'),
+        OpaqueFunction(function=_nodes),
     ])

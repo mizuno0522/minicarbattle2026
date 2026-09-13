@@ -15,6 +15,20 @@ LiDAR を積まない / 故障した場合 (ToF x4 + 超音波 x2 + カメラだ
 反応制御だけの従来構成に戻す (フュージョンとプランナを止める。切り分け用):
     ros2 launch minicar_bringup race.launch.py use_fusion:=false
 
+追従器の切替と速度上限 (10/10 試走会の ⑤ 現行構成 (PP) / ⑧ MPPI 低速スモーク):
+    ros2 launch minicar_bringup race.launch.py use_mppi:=false          # ⑤ Pure Pursuit
+    ros2 launch minicar_bringup race.launch.py use_mppi:=true v_max:=0.6 # ⑧ MPPI 較正前
+    どちらも空 (既定) なら behavior.yaml / control.yaml / planning.yaml の値のまま。
+    v_max は cmd_arbiter.max_speed_mps を後ろ盾に、lane_follow / mppi /
+    local_planner (path_follow の速度源) の v_max もまとめて同じ値にする。
+
+デバッグ録画 (台帳 C5: 予選から カメラ + rosbag で残す。既定で有効):
+    ros2 launch minicar_bringup race.launch.py record:=false   # 止めるとき
+    bag は ~/bags/<日時>_<mode>/ に出る。画像は /camera/image_raw/compressed
+    (JPEG 15 Hz) だけを入れ、生画像 (20 MB/s) と debug_image は除外する。
+    S5 走行前チェック「録画有効の実運用状態で 29.5 Hz」はこの既定構成で測る。
+    実車 cte p95 (G3(c)) は bag の /route/status と /fusion/odom から出す。
+
 スタート:
     ros2 topic pub -1 /run std_msgs/Bool "data: true"
     (jetson/scripts/start.sh)
@@ -32,10 +46,11 @@ LiDAR を積まない / 故障した場合 (ToF x4 + 超音波 x2 + カメラだ
 """
 
 import os
+import time
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import (DeclareLaunchArgument, IncludeLaunchDescription,
-                            LogInfo)
+from launch.actions import (DeclareLaunchArgument, ExecuteProcess,
+                            IncludeLaunchDescription, LogInfo, OpaqueFunction)
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
@@ -59,6 +74,9 @@ def generate_launch_description():
     use_fusion = LaunchConfiguration('use_fusion')
     lidar_ip = LaunchConfiguration('lidar_ip')
     route_name = LaunchConfiguration('route_name')
+    use_mppi = LaunchConfiguration('use_mppi')
+    v_max = LaunchConfiguration('v_max')
+    record = LaunchConfiguration('record')
 
     def include(pkg_share, name, args=None, condition=None):
         return IncludeLaunchDescription(
@@ -88,9 +106,21 @@ def generate_launch_description():
                                           'false で反応制御だけの構成 (切り分け用)'),
         DeclareLaunchArgument('route_name', default_value='shortcut',
                               description='shortcut=②坂道ショートカット経由 / outer=外周'),
+        DeclareLaunchArgument('use_mppi', default_value='',
+                              description='追従器 (true=MPPI / false=Pure Pursuit)。'
+                                          '空なら behavior.yaml の値'),
+        DeclareLaunchArgument('v_max', default_value='',
+                              description='速度上限 [m/s] の一括上書き (例 0.6)。'
+                                          '空なら各 yaml の値'),
+        DeclareLaunchArgument('record', default_value='true',
+                              description='rosbag でデバッグ録画する (台帳 C5)'),
+        DeclareLaunchArgument('bag_dir', default_value='~/bags',
+                              description='bag の保存先ディレクトリ'),
 
         LogInfo(msg=['起動モード: ', mode, ' / スタートレーン: ', start_lane,
-                     ' / LiDAR: ', use_lidar, ' / フュージョン: ', use_fusion]),
+                     ' / LiDAR: ', use_lidar, ' / フュージョン: ', use_fusion,
+                     ' / MPPI: ', use_mppi, '(空=yaml) / v_max: ', v_max,
+                     '(空=yaml) / 録画: ', record]),
 
         include(hw, 'hw.launch.py', {'serial_port': serial_port}),
 
@@ -109,12 +139,42 @@ def generate_launch_description():
                 condition=IfCondition(use_fusion)),
 
         # 大域走路の参照 + その格子の上で経路を引くローカルプランナ。
-        include(plan, 'planning.launch.py', {'route_name': route_name},
+        include(plan, 'planning.launch.py', {'route_name': route_name,
+                                             'v_max': v_max},
                 condition=IfCondition(use_fusion)),
 
         include(ctrl, 'control.launch.py', {'use_parking': use_parking,
-                                            'use_planner': use_fusion}),
+                                            'use_planner': use_fusion,
+                                            'v_max': v_max}),
         include(beh, 'behavior.launch.py', {'mode': mode,
                                             'start_lane': start_lane,
-                                            'use_planner': use_fusion}),
+                                            'use_planner': use_fusion,
+                                            'use_mppi': use_mppi}),
+
+        # デバッグ録画。全トピックを対象にし、生画像 (/camera/image_raw、
+        # 20 MB/s) と知覚のデバッグ画像だけ外す。カメラは JPEG 側
+        # (/camera/image_raw/compressed) が入る。
+        OpaqueFunction(function=_bag_record, condition=IfCondition(record)),
     ])
+
+
+# bag に入れないトピック。生画像 (bgr8 640x360@30Hz) と知覚のデバッグ画像。
+# それ以外 (/scan, /fusion/*, /route/status, /mppi/*, /drive_cmd, /vehicle_status,
+# /behavior/*, /imu/*, /sensors/*, /camera/image_raw/compressed ...) は全部残す。
+BAG_EXCLUDE = r'^(/camera/image_raw|/.*/debug_image|/parameter_events)$'
+
+
+def _bag_record(context):
+    mode = context.launch_configurations.get('mode', 'qualify')
+    bag_dir = os.path.expanduser(context.launch_configurations.get('bag_dir', '~/bags'))
+    os.makedirs(bag_dir, exist_ok=True)
+    out = os.path.join(bag_dir, time.strftime('%Y%m%d_%H%M%S') + f'_{mode}')
+    return [
+        LogInfo(msg=['録画先: ', out]),
+        ExecuteProcess(
+            cmd=['ros2', 'bag', 'record', '-a', '-x', BAG_EXCLUDE, '-o', out,
+                 # 100 MB のキャッシュでまとめて書き、制御ノードと IO を取り合わない
+                 '--max-cache-size', str(100 * 1024 * 1024)],
+            name='rosbag_record', output='screen',
+        ),
+    ]

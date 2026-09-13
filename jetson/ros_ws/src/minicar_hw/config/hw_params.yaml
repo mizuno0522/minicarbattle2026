@@ -75,3 +75,7 @@ camera_node:
     #   ros2 run minicar_hw calibrate_fisheye.py mask --device /dev/video0
     # で作る。ファイルが無ければマスク無しで動く。
     mask_file: camera_mask.yaml
+    # デバッグ録画用 JPEG (/camera/image_raw/compressed)。購読者 (ros2 bag) が
+    # いる時だけエンコードする。15 Hz・品質 80 で 640x360 は約 0.5 MB/s。
+    compressed_jpeg_quality: 80
+    compressed_rate_hz: 15.0
