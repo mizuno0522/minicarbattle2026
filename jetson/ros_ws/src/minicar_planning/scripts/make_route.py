@@ -42,7 +42,10 @@ OUT = os.path.join(HERE, '..', 'config', 'route.yaml')
 # 「④を north 方向に通過する区間」だけに限る。全体を対象にすると、
 # 同じ箱に入る L3 レーン (y≈3.98 を west へ走る区間) まで引っ張られて
 # ルートが遠回りする (実際にそうなった)。
-TURF = (8.90, 4.15, 10.23, 6.15)
+# y1 は滑り板の北端 5.52 の手前まで。6.15 まで伸ばしていたら、外周の
+# 八角コーナー (斜め板 (10.293,5.196)-(9.787,6.000)) に x=9.82 のまま突っ込み、
+# 壁まで 0.169m しか残らなかった (2026-09-13 通路幅プロファイルで実測)。
+TURF = (8.90, 4.15, 10.23, 5.40)
 ROUGH = (0.92, 2.61, 1.71, 4.15)      # ⑦でこぼこ道 (内側のみ)
 SLOPE = (6.14, 2.84, 7.81, 3.70)      # ②坂道
 # ④滑り板の南側を東西に横切る区間 (L3 レーン)。ここも避ける必要がある。
@@ -202,7 +205,7 @@ def resample(pts, step=0.06):
     s = np.linspace(0.0, total, n, endpoint=False)
     x = np.interp(s, cum, p[:, 0])
     y = np.interp(s, cum, p[:, 1])
-    return list(zip(x, y))
+    return [(float(a), float(b)) for a, b in zip(x, y)]
 
 
 def smooth(pts, iters=60, w=0.25):
@@ -213,6 +216,54 @@ def smooth(pts, iters=60, w=0.25):
         nxt = np.roll(p, -1, axis=0)
         p = (1 - w) * p + w * 0.5 * (prev + nxt)
     return [(float(a), float(b)) for a, b in p]
+
+
+# --- 壁からの最小余裕 (参照線として許す下限) ---
+# コリドー半幅 0.300 = 車体半幅 0.095 + 壁下限 0.123 + 追従誤差の取り分。
+# 参照線がこれより壁に寄っていると、追従誤差を使う前に壁下限に当たる。
+# 寄せ (shift_region) の taper が東西区間の x を引っ張って角を壁側に
+# 押し出すことがあるので、最後に「壁から押し戻す」パスで保証する。
+MIN_ROUTE_CLEAR = 0.30
+
+
+def push_off_walls(pts, min_clear=MIN_ROUTE_CLEAR, iters=30, step=0.03):
+    """壁まで min_clear 未満の点を、最寄りの壁の法線方向へ押し戻す。
+
+    1 回の移動量を step に抑えて反復し、押した後に軽く平滑化する。
+    通路が min_clear*2 より狭い所 (⑤狭い道の仕切りあり 0.78m) では両側から
+    押されて中央に落ち着く。戻り値は (点列, 押した点の数, 押す前の最小余裕)。
+    """
+    w = np.asarray(WALLS_M, float)
+    a = w[:, :2]
+    ab = w[:, 2:] - a
+    L2 = np.maximum(1e-9, (ab * ab).sum(axis=1))
+    p = np.asarray(pts, float)
+    before = None
+    moved = set()
+    for _ in range(iters):
+        any_move = False
+        for i in range(len(p)):
+            t = np.clip(((p[i] - a) * ab).sum(axis=1) / L2, 0, 1)
+            proj = a + t[:, None] * ab
+            dv = p[i] - proj
+            d = np.hypot(dv[:, 0], dv[:, 1])
+            k = int(np.argmin(d))
+            if before is None or d[k] < before:
+                before = d[k] if before is None else min(before, d[k])
+            if d[k] < min_clear - 1e-4:
+                n = dv[k] / max(1e-9, d[k])
+                p[i] = p[i] + n * min(step, min_clear - d[k])
+                moved.add(i)
+                any_move = True
+        if not any_move:
+            break
+        # 押した所の折れだけ丸める (両隣との平均へ少し寄せる)
+        if moved:
+            q = p.copy()
+            for i in moved:
+                q[i] = 0.5 * p[i] + 0.25 * (p[i - 1] + p[(i + 1) % len(p)])
+            p = q
+    return [(float(x), float(y)) for x, y in p], len(moved), (before or 0.0)
 
 
 def min_wall_clearance(pts):
@@ -249,6 +300,12 @@ def build(use_shortcut):
         pts = perpendicular_slope(pts, SLOPE, SLOPE_CROSS_X, SLOPE_APPROACH)
 
     pts = smooth(resample(pts, 0.06), iters=10, w=0.2)
+    # 参照線の壁余裕を保証する (上の寄せで角が壁側へ出た所を押し戻す)
+    pts, n_pushed, clr_before = push_off_walls(pts)
+    if n_pushed:
+        print(f'  push_off_walls: {n_pushed} 点を押し戻した '
+              f'(押す前の最小余裕 {clr_before:.3f}m → 下限 {MIN_ROUTE_CLEAR}m)')
+    pts = resample(pts, 0.06)
     return pts, course
 
 
@@ -269,7 +326,7 @@ def main():
             width_m=float(course.half * 2))
         print(f'{name:9s}: {len(pts)}点 全長 {seg.sum():.2f}m '
               f'壁までの最小距離 {clr:.3f}m '
-              f'{"★車体半幅0.11mを割っている" if clr < 0.13 else "OK"}')
+              f'{"★車体半幅0.11mを割っている" if clr < 0.13 else ("★参照線の下限0.30mを割っている" if clr < MIN_ROUTE_CLEAR - 0.01 else "OK")}')
 
     with open(a.out, 'w') as f:
         f.write('# 大域走路 (ルート)。make_route.py が生成する。手で編集しない。\n'

@@ -181,7 +181,7 @@ BTが `/active_controller` に名前を publish し、
   `/overtake/offset` (横オフセット)。
 - **コスト 9 項** 横追従・向き・速度 (目標未満側は 0.25 倍)・壁 SDF
   (自車 3 ディスク r 0.095)・他車・コリドー逸脱・舵変化・舵の大きさ・終端。
-  速度計画は摩擦円と路面係数だけ (`ay_limit` は local_planner と同じ 8.20)。
+  速度計画は摩擦円と路面係数だけ (`ay_limit` は local_planner と同じ 7.2 = μg の 86%、安定性優先)。
 - **λ は固定しない** N_eff が K の 15% になるよう毎周期二分探索
   (`neff_target_frac`)。舵だけウォームスタートし、速度は毎周期振り直す。
 - **自己診断 → `/mppi/healthy`** solve p95 > 20 ms、N_eff 異常、入力欠落で

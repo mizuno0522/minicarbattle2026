@@ -52,7 +52,12 @@ local_planner:
     #   場合の保守側は 7.17 (86%)。
     v_max: 3.00                      # = 車体最高速。実質「上限を掛けない」
     v_min: 0.35
-    ay_limit: 8.20                   # μg=8.34 の 98%。★ motor_force_n 実測後に要再掃引
+    # 2026-09-13 夜: 安定性優先で 8.20 (98%) → 7.2 (μg の 86%) に戻した。
+    # 参照線引き直し後の sim A/B (qualify_nocam 3周×3本): 8.20 → 37.85〜37.95 s、
+    # 7.2 → 38.04〜38.19 s (+0.2 s、帰無ペアの散らばり 0.7 s 以内)。壁余裕 min
+    # 0.37 → 0.39、舵ジッタ 0.030 → 0.029、cte p95 0.182〜0.197 → 0.184〜0.190。
+    # 速さは同等のまま余裕が増える側なので 7.2 を採る。mppi_controller と揃える。
+    ay_limit: 7.2                    # μg=8.34 の 86%。★ motor_force_n 実測後に要再掃引
     decel: 2.5
     stop_margin_m: 0.18
     tight_clearance_m: 0.1800       # 横がこれより狭いと減速する
@@ -124,8 +129,9 @@ mppi_controller:
     steer_tau_s: 0.06
     steer_realization: 1.0
     # 速度計画: 摩擦円と路面だけ (M1: 幾何の項は存在しない)。
-    # ay_limit / v_max は local_planner の実測掃引値と揃える。
-    ay_limit: 8.20
+    # ay_limit / v_max は local_planner の実測掃引値と揃える (7.2 = μg の 86%。
+    # 2026-09-13 夜の安定性優先 A/B、local_planner 側のコメント参照)。
+    ay_limit: 7.2
     v_max: 3.0
     v_min: 0.35
     decel: 2.5
