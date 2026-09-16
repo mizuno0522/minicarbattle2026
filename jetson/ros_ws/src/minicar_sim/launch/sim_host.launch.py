@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+シミュレータ側 (実車に無いもの) だけを起動する。
+
+分割構成 (PC = シミュレータ / Jetson = 車両スタック、Ethernet 直結) の PC 側:
+
+  [PC]     ros2 launch minicar_sim sim_host.launch.py
+  [Jetson] ros2 launch minicar_sim vehicle_stack.launch.py
+  [どちらか] ros2 topic pub -1 /run std_msgs/Bool "data: true"
+
+ここに置くのは「実車では物理世界が肩代わりするもの」だけ:
+  vehicle_sim … 物理 100 Hz・センサ合成 (LiDAR レイキャスト・合成カメラ)
+  sim_viz     … RViz 用マーカー
+  rviz2
+
+Jetson の CPU で走るのは vehicle_stack.launch.py の方だけになるので、
+Jetson 上の制御周期・solve 時間は実車に近い負荷で測れる。
+
+★ use_lidar / use_camera / camera_lane / use_shortcut は
+   vehicle_stack.launch.py 側と同じ値を渡すこと (センサの有無と
+   経路の選択が両側で食い違うと、存在しないトピックを待ち続ける)。
+
+1 台で全部動かすときは従来どおり sim.launch.py (本ファイルと
+vehicle_stack.launch.py を両方 include している)。
+"""
+
+import os
+
+from ament_index_python.packages import get_package_share_directory
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, ExecuteProcess
+from launch.conditions import IfCondition
+from launch.substitutions import LaunchConfiguration, PythonExpression
+from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
+
+
+def generate_launch_description():
+    sim_pkg = get_package_share_directory('minicar_sim')
+    sim_params = os.path.join(sim_pkg, 'config', 'sim.yaml')
+    rviz_dir = os.path.join(sim_pkg, 'rviz')
+
+    stuck_at = LaunchConfiguration('inject_stuck_at_s')
+    spawn_opponent = LaunchConfiguration('spawn_opponent')
+    use_rviz = LaunchConfiguration('rviz')
+    use_viz = LaunchConfiguration('viz')
+    use_shortcut = LaunchConfiguration('use_shortcut')
+    use_lidar = LaunchConfiguration('use_lidar')
+    use_camera = LaunchConfiguration('use_camera')
+    arrow_dir = LaunchConfiguration('arrow_dir')
+    camera_lane = LaunchConfiguration('camera_lane')
+    narrow_divider = LaunchConfiguration('narrow_divider')
+    camera_backend = LaunchConfiguration('camera_backend')
+    rviz_config = LaunchConfiguration('rviz_config')
+    start_lateral = LaunchConfiguration('start_lateral_m')
+    start_offset = LaunchConfiguration('start_offset_m')
+    unity_player = LaunchConfiguration('unity_player')
+    # Unity 描画は合成カメラを使うときだけ意味がある
+    use_unity = PythonExpression(["'", use_camera, "' == 'true' and '",
+                                  camera_backend, "' == 'unity'"])
+
+    return LaunchDescription([
+        DeclareLaunchArgument('inject_stuck_at_s', default_value='-1.0',
+                              description='指定秒でスタックを注入して脱出動作を検証'),
+        DeclareLaunchArgument('spawn_opponent', default_value='false',
+                              description='前を走る仮想他車を配置して追い越しを検証'),
+        DeclareLaunchArgument('rviz', default_value='true',
+                              description='RViz2 を起動して可視化する'),
+        DeclareLaunchArgument('rviz_config', default_value='sim.rviz',
+                              description='RViz2 の設定 (minicar_sim/rviz 内のファイル名か絶対パス)。'
+                                          'sim.rviz=開発用 / sim_view.rviz=左カメラ・右コース全景の表示用'),
+        DeclareLaunchArgument('viz', default_value='false',
+                              description='RViz2 は起動せず sim_viz だけ動かす '
+                                          '(別に立てた RViz へマーカーを送る)'),
+        DeclareLaunchArgument('use_lidar', default_value='false',
+                              description='true=北陽UST-20LX相当のLiDARで測距(無制限クラス)'),
+        DeclareLaunchArgument('use_camera', default_value='false',
+                              description='true=合成カメラ配信＋本物のarrow_detector等をsim内で検証'),
+        DeclareLaunchArgument('camera_backend', default_value='opencv',
+                              description='use_camera:=true の画像の描き手: '
+                                          'opencv=vehicle_sim の射影描画 (既定) / '
+                                          'unity=Unity プレイヤー (unity/MinicarSim) が描く。'
+                                          '~/ros2_unity_ws を source しておくこと'),
+        DeclareLaunchArgument('unity_player',
+                              default_value=os.path.expanduser(
+                                  '~/minicarbattle2026/unity/MinicarSim/Build/MinicarSim.x86_64'),
+                              description='Unity プレイヤーの実行ファイル (unity/build_player.sh で作る)。'
+                                          'none で起動しない (エディタの Play や手動起動で繋ぐとき)'),
+        DeclareLaunchArgument('start_lateral_m', default_value='0.0',
+                              description='スタート位置の横ずらし [m, 左正] (複数台を横並びにするとき)'),
+        DeclareLaunchArgument('start_offset_m', default_value='0.0',
+                              description='スタート位置を中心線に沿って前へずらす [m] (負で後ろ。複数台を縦に並べるとき)'),
+        DeclareLaunchArgument('camera_lane', default_value='off',
+                              description='合成カメラ時の lane_detector の扱い: '
+                                          'compare=/lane_info_cam に出して真値と比較 / '
+                                          'drive=/lane_info を明け渡して画像処理で走る / '
+                                          'off=起動しない (既定。走行は測距主体で、'
+                                          'カメラは⑥矢印・⑧駐車・他車検出に使う)'),
+        DeclareLaunchArgument('narrow_divider', default_value='true',
+                              description='false=⑤狭い道の中央仕切りを外す '
+                                          '(予選ラウンドの条件。矢印は進行方向のみ)'),
+        DeclareLaunchArgument('arrow_dir', default_value='random',
+                              description='⑥矢印信号の向き: random(既定=決勝仕様) / left / right / center'),
+        DeclareLaunchArgument('use_shortcut', default_value='true',
+                              description='true=②坂道ショートカット経由 (③ライトかく乱を通らない, 28.3m) / '
+                                          'false=外周経路 (③を通る, 38.1m)'),
+
+        Node(package='minicar_sim', executable='vehicle_sim.py',
+             name='vehicle_sim', output='screen',
+             parameters=[sim_params, {'inject_stuck_at_s': stuck_at,
+                                      'spawn_opponent': spawn_opponent,
+                                      'use_shortcut': use_shortcut,
+                                      'use_lidar': use_lidar,
+                                      'use_camera': use_camera,
+                                      'arrow_dir': arrow_dir,
+                                      'narrow_divider': narrow_divider,
+                                      'camera_backend': camera_backend,
+                                      'start_lateral_m': ParameterValue(start_lateral, value_type=float),
+                                      'start_offset_m': ParameterValue(start_offset, value_type=float),
+                                      # camera_lane:=drive のときは真値 LaneInfo を止める
+                                      'publish_lane': ParameterValue(
+                                          PythonExpression(
+                                              ["'", camera_lane, "' != 'drive'"]),
+                                          value_type=bool)}]),
+
+        # RViz2 用の可視化マーカー (見る人がいないときは動かさない)。
+        # マーカー生成だけで 1 コアの 37% を使っていて、ベンチマークでは
+        # そのぶんシムが実時間から遅れる。viz:=true にすれば RViz を
+        # 別に立ち上げている場合でも出せる。
+        Node(package='minicar_sim', executable='sim_viz.py',
+             name='sim_viz', output='screen',
+             parameters=[sim_params, {'use_shortcut': use_shortcut,
+                                      'narrow_divider': narrow_divider}],
+             condition=IfCondition(PythonExpression(
+                 ["'", use_rviz, "' == 'true' or '", use_viz, "' == 'true'"]))),
+
+        # Unity 描画: ROS ⇔ Unity の TCP 中継と、プレイヤー本体。
+        # 中継は同じ PC の Unity だけを受けるので 127.0.0.1 に縛る。
+        Node(package='ros_tcp_endpoint', executable='default_server_endpoint',
+             name='ros_tcp_endpoint', output='screen',
+             parameters=[{'ROS_IP': '127.0.0.1', 'ROS_TCP_PORT': 10000}],
+             condition=IfCondition(use_unity)),
+        ExecuteProcess(
+            cmd=[unity_player, '-rosip', '127.0.0.1', '-rosport', '10000',
+                 '-logFile', os.path.expanduser('~/.ros/log/minicar_unity_player.log')],
+            name='unity_player', output='screen',
+            condition=IfCondition(PythonExpression(
+                ["(", use_unity, ") and '", unity_player, "' not in ('', 'none')"]))),
+
+        # RViz2 本体 (rviz:=false で無効化)
+        Node(package='rviz2', executable='rviz2', name='rviz2',
+             output='screen',
+             arguments=['-d', PythonExpression(
+                 ["__import__('os').path.join('", rviz_dir, "', '", rviz_config, "')"])],
+             condition=IfCondition(use_rviz)),
+    ])

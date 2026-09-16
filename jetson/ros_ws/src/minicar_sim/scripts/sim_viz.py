@@ -25,6 +25,7 @@ vehicle_sim が流す TF (odom→base_link) に追従して動く。
 """
 
 import math
+import time
 
 import numpy as np
 
@@ -36,7 +37,7 @@ from rclpy.qos import (QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy,
 from std_msgs.msg import ColorRGBA, String, Int32, Bool
 from geometry_msgs.msg import Point, Quaternion
 from sensor_msgs.msg import Range
-from nav_msgs.msg import Odometry
+from nav_msgs.msg import Odometry, OccupancyGrid
 from visualization_msgs.msg import Marker, MarkerArray
 
 from minicar_msgs.msg import OpponentInfo, LaneInfo, DriveCommand
@@ -154,6 +155,13 @@ class SimViz(Node):
 
         self.pub = self.create_publisher(MarkerArray, '/sim/markers', 1)
 
+        # 占有格子をマーカーで描く。RViz2 の Map 表示は AMD/Mesa の GPU で
+        # シェーダ (indexed_8bit_image) のリンクに失敗して何も描かれない
+        # (Jetson の NVIDIA では描ける)。GPU に依存しない CUBE_LIST にする。
+        self._grid_period = 0.1
+        self._grid_last = 0.0
+        self.create_subscription(OccupancyGrid, '/fusion/local_map', self.cb_grid, 1)
+
         self.create_timer(1.0 / float(p('rate_hz').value), self.publish)
         # コース壁は動かないので一度だけ作って使い回す
         self._static = self._build_static_markers()
@@ -210,6 +218,33 @@ class SimViz(Node):
             self._last_trail = None
 
     # -----------------------------------------------------------------
+    def cb_grid(self, msg: OccupancyGrid):
+        now = time.monotonic()
+        if now - self._grid_last < self._grid_period:
+            return
+        self._grid_last = now
+        info = msg.info
+        w, h, res = info.width, info.height, info.resolution
+        ox, oy = info.origin.position.x, info.origin.position.y
+        data = np.asarray(msg.data, np.int16).reshape(h, w)
+        out = MarkerArray()
+        # (値の条件, id, 色): 占有 = 赤紫の濃い面 / 空き = 薄い水色
+        for mask, mid, col in ((data >= 50, 0, rgba(0.95, 0.15, 0.75, 0.85)),
+                               ((data >= 0) & (data < 50), 1, rgba(0.30, 0.85, 0.95, 0.18))):
+            m = self._base('fusion_grid', mid, Marker.CUBE_LIST)
+            m.header.stamp = msg.header.stamp      # 格子を作った時点の車体位置に置く
+            m.header.frame_id = msg.header.frame_id or 'base_link'
+            m.scale.x = m.scale.y = res * 0.96
+            m.scale.z = 0.004
+            m.color = col
+            jj, ii = np.nonzero(mask)
+            m.points = [Point(x=float(ox + (i + 0.5) * res), y=float(oy + (j + 0.5) * res), z=0.01)
+                        for j, i in zip(jj, ii)]
+            if not m.points:
+                m.action = Marker.DELETE
+            out.markers.append(m)
+        self.pub.publish(out)
+
     def _base(self, ns, mid, mtype, frame='base_link'):
         m = Marker()
         m.header.frame_id = frame
@@ -229,14 +264,33 @@ class SimViz(Node):
         # 「いま車がどの路面の上にいるか」を目で確かめられるようにする。
         # 特に④は外側が人工芝(高μ)・内側が滑り板(低μ)で、境界を跨ぐと
         # 左右輪の摩擦が変わってスピンするため、走路との関係が重要。
+        # コースの基本床: パンチカーペット (グレー)。ギミック路面はこの上に
+        # 不透明で重ねるので、①暗幕・④人工芝/滑り板・⑦マットが床と見分けられる。
+        # 範囲は外周の壁 (course.WALLS_M) を少し広げた矩形。
+        carpet = self._base('floor', 0, Marker.CUBE, frame='odom')
+        carpet.pose.position.x = 5.175
+        carpet.pose.position.y = 3.175
+        # 床とギミック路面は z<0 に十分下げて描く。z=0 付近に不透明の面があると、
+        # 同じ高さに半透明で描く占有格子 (/fusion/local_map, base_link の z=0) が
+        # 奥行き精度の都合で隠れて見えなくなる (真上からの遠い視点で顕著)。
+        carpet.pose.position.z = -0.030
+        carpet.scale.x = 10.45
+        carpet.scale.y = 6.55
+        carpet.scale.z = 0.002
+        carpet.color = rgba(0.40, 0.41, 0.42, 1.0)
+        arr.append(carpet)
+
+        # (色, 不透明度, ラベル)。並びは GIMMICK_AREAS の順で上に重なる
+        # (人工芝の上に滑り板が載る)。
         area_style = {
-            'MU_HIGH': ((0.35, 0.75, 0.35), 0.35, '④人工芝(高μ)'),
-            'MU_LOW':  ((0.90, 0.90, 0.95), 0.55, '④滑り板(低μ)'),
-            # ⑦は 40x80cm の青い風呂マット4枚 (p.31 の写真の色)
-            'ROUGH':   ((0.30, 0.75, 0.93), 0.55, '⑦でこぼこ道'),
-            'SLOPE':   ((0.95, 0.65, 0.25), 0.35, '②坂道'),
-            'TUNNEL':  ((0.25, 0.25, 0.30), 0.45, '①トンネル'),
-            'LIGHT':   ((0.95, 0.85, 0.30), 0.25, '③ライトかく乱'),
+            'MU_HIGH': ((0.16, 0.55, 0.20), 1.0, '④人工芝(高μ)'),
+            'MU_LOW':  ((0.93, 0.93, 0.96), 1.0, '④滑り板(低μ)'),
+            # ⑦は 40x80cm の青い風呂マット4枚 (p.32 の写真の色)
+            'ROUGH':   ((0.20, 0.58, 0.95), 1.0, '⑦でこぼこ道'),
+            'SLOPE':   ((0.95, 0.65, 0.25), 0.45, '②坂道'),
+            # ①暗幕 (漆黒シート)。床を黒くして暗幕ゾーンの範囲を示す
+            'TUNNEL':  ((0.03, 0.03, 0.035), 1.0, '①暗幕トンネル'),
+            'LIGHT':   ((0.95, 0.85, 0.30), 0.22, '③ライトかく乱'),
         }
         for k, (name, x0, y0, x1, y1) in enumerate(GIMMICK_AREAS):
             rgb, alpha, label = area_style.get(
@@ -244,7 +298,7 @@ class SimViz(Node):
             m = self._base('gimmick_area', k, Marker.CUBE, frame='odom')
             m.pose.position.x = float((x0 + x1) / 2.0)
             m.pose.position.y = float((y0 + y1) / 2.0)
-            m.pose.position.z = 0.002 + 0.001 * k     # 重なり順を安定させる
+            m.pose.position.z = -0.026 + 0.002 * k    # 重なり順を安定させる (床より上・格子より下)
             m.scale.x = float(x1 - x0)
             m.scale.y = float(y1 - y0)
             m.scale.z = 0.001
@@ -256,7 +310,8 @@ class SimViz(Node):
             t.pose.position.y = float((y0 + y1) / 2.0)
             t.pose.position.z = 0.16
             t.scale.z = 0.13
-            t.color = rgba(*rgb, 0.95)
+            # 黒い暗幕のラベルは床に埋もれるので明るい色で書く
+            t.color = rgba(0.85, 0.85, 0.9, 0.95) if name == 'TUNNEL' else rgba(*rgb, 0.95)
             t.text = label
             arr.append(t)
 

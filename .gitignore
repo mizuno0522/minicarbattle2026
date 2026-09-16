@@ -6,3 +6,13 @@ __pycache__/
 build/
 install/
 log/
+
+# Unity (unity/MinicarSim)。Assets / Packages / ProjectSettings だけを管理する
+unity/MinicarSim/[Ll]ibrary/
+unity/MinicarSim/[Tt]emp/
+unity/MinicarSim/[Ll]ogs/
+unity/MinicarSim/[Oo]bj/
+unity/MinicarSim/[Bb]uild/
+unity/MinicarSim/[Uu]ser[Ss]ettings/
+unity/MinicarSim/*.csproj
+unity/MinicarSim/*.sln

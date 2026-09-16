@@ -41,7 +41,7 @@ from rclpy.node import Node
 from rclpy.qos import (QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy,
                        QoSDurabilityPolicy)
 
-from std_msgs.msg import Float32, Float64, Bool
+from std_msgs.msg import Float32, Float64, Bool, Float64MultiArray
 from sensor_msgs.msg import Range, LaserScan, Image, MagneticField
 from nav_msgs.msg import Odometry
 from geometry_msgs.msg import Quaternion, Point, TransformStamped
@@ -179,6 +179,17 @@ class VehicleSim(Node):
         # arrow_detector / lane_detector 等をsim内で検証できるようにする。
         # まずは床＋矢印LEDボード＋他車を描画する (壁/レーンは順次追加)。
         self.declare_parameter('use_camera', False)
+        # 画像の描き手。opencv = このノードで射影描画 (既定) /
+        # unity = Unity (unity/MinicarSim) が /sim/render_state の姿勢で描いて
+        # /camera/image_raw を出す。このノードは描かず、輝度だけ受け取った画像から取る。
+        self.declare_parameter('camera_backend', 'opencv')
+        # スタート位置をコース中心線から横へずらす [m, 左正]。
+        # 複数台を同じスタートラインに横並びで置くとき用 (unity/race2.sh)。
+        self.declare_parameter('start_lateral_m', 0.0)
+        # スタート位置を中心線に沿って前へずらす [m] (負で後ろ)。複数台を縦に並べるとき用。
+        # 周回判定 (lap_counter) は自分のスタートからの累積ヨーと距離で数えるので、
+        # ずらしても周回タイムは公平なまま。
+        self.declare_parameter('start_offset_m', 0.0)
         self.declare_parameter('cam_width', 320)
         self.declare_parameter('cam_height', 240)
         self.declare_parameter('cam_fov_deg', 120.0)   # 既定は sim.yaml と同値
@@ -305,6 +316,14 @@ class VehicleSim(Node):
                                         self.lidar_fov / 2.0, n_beams)
 
         self.use_camera = bool(p('use_camera').value)
+        self.camera_backend = str(p('camera_backend').value).strip().lower()
+        if self.camera_backend not in ('opencv', 'unity'):
+            self.get_logger().warn(
+                f"camera_backend='{self.camera_backend}' は不明。opencv として扱う")
+            self.camera_backend = 'opencv'
+        self.unity_camera = self.use_camera and self.camera_backend == 'unity'
+        # Unity に姿勢を渡すのはカメラを使わない場合も (複数台レースの表示用)
+        self.unity_render = self.camera_backend == 'unity'
         self.cam_w = int(p('cam_width').value)
         self.cam_h = int(p('cam_height').value)
         self.cam_pitch = math.radians(float(p('cam_pitch_deg').value))
@@ -357,9 +376,16 @@ class VehicleSim(Node):
         self.arrow_gate_xyz = self._arrow_gate_position()
 
         # --- 車両状態 ---
-        self.x, self.y = self.course.center[0]
-        self.yaw = math.atan2(self.course.center[1][1] - self.course.center[0][1],
-                              self.course.center[1][0] - self.course.center[0][0])
+        c, cum = self.course.center, self.course.cum_len
+        s0 = float(self.get_parameter('start_offset_m').value) % self.course.total_length
+        i = min(int(np.searchsorted(cum, s0, side='right')) - 1, len(c) - 2)
+        f = (s0 - cum[i]) / max(1e-9, cum[i + 1] - cum[i])
+        self.x = float(c[i][0] + f * (c[i + 1][0] - c[i][0]))
+        self.y = float(c[i][1] + f * (c[i + 1][1] - c[i][1]))
+        self.yaw = math.atan2(c[i + 1][1] - c[i][1], c[i + 1][0] - c[i][0])
+        lat = float(self.get_parameter('start_lateral_m').value)
+        self.x -= lat * math.sin(self.yaw)
+        self.y += lat * math.cos(self.yaw)
         self.v = 0.0
         self.steer = 0.0
         self.distance = 0.0
@@ -386,7 +412,15 @@ class VehicleSim(Node):
         self.pub_sonar_rear = self.create_publisher(
             Range, '/sensors/sonar_rear', sensor_qos)
         self.pub_scan = self.create_publisher(LaserScan, '/scan', sensor_qos)
-        self.pub_cam = self.create_publisher(Image, '/camera/image_raw', sensor_qos)
+        # Unity 描画時は Unity 側が /camera/image_raw の唯一の発行者になる
+        if not self.unity_camera:
+            self.pub_cam = self.create_publisher(Image, '/camera/image_raw', sensor_qos)
+        # Unity に渡す描画状態 (姿勢と、画像に写る動的なもの)。並びは
+        # RENDER_STATE_FIELDS。Unity は受け取った stamp を画像の stamp にするので、
+        # 画像の鮮度は「その姿勢を配信した時刻」基準になる (描画遅延が年齢に乗る)。
+        self.pub_render = (self.create_publisher(Float64MultiArray,
+                                                 '/sim/render_state', 10)
+                           if self.unity_render else None)
         self.pub_wheel = self.create_publisher(Float32, '/sensors/wheel_distance', 10)
         self.pub_status = self.create_publisher(VehicleStatus, '/vehicle_status', 10)
 
@@ -423,7 +457,12 @@ class VehicleSim(Node):
         self.create_timer(0.05, self.publish_perception)
         if self.use_lidar:
             self.create_timer(1.0 / self.lidar_rate, self.publish_lidar)
-        if self.use_camera:
+        if self.unity_camera:
+            # 描かない。/camera/brightness は Unity の画像の平均輝度から出す
+            # (zone_estimator のトンネル判定を実際の見え方と整合させる)。
+            self.create_subscription(Image, '/camera/image_raw',
+                                     self.cb_unity_image, sensor_qos)
+        elif self.use_camera:
             from cv_bridge import CvBridge
             import cv2 as _cv2
             self.cv2 = _cv2
@@ -456,6 +495,9 @@ class VehicleSim(Node):
         self.arrow_random = self.arrow_dir not in _ARROW_DIR_CODES.values() or \
             want in ('', 'random')
 
+        if self.unity_camera:
+            self.get_logger().info(
+                "カメラ画像は Unity が描画する (/sim/render_state → /camera/image_raw)")
         self.get_logger().info(
             f"VehicleSim started. コース全長 {self.course.total_length:.2f}m, "
             f"矢印={_ARROW_DIR_NAMES[self.arrow_dir]}, "
@@ -817,6 +859,7 @@ class VehicleSim(Node):
         lx = dx * math.cos(-self.yaw) - dy * math.sin(-self.yaw)
         ly = dx * math.sin(-self.yaw) + dy * math.cos(-self.yaw)
 
+        self._opp_world = (ox, oy, math.atan2(ty, tx))
         self._opp_rel = {
             'gap': gap, 'lx': lx, 'ly': ly,
             'ahead': gap > 0.0 and lx > 0.0,
@@ -872,6 +915,8 @@ class VehicleSim(Node):
         t.transform.translation.y = self.y
         t.transform.rotation = Quaternion(w=q[0], x=q[1], y=q[2], z=q[3])
         self.tf.sendTransform(t)
+        if self.pub_render is not None:
+            self._publish_render_state(stamp)
 
         self._pub_f(self.pub_yaw, self.yaw)
         # ジャイロにはバイアスとノイズを載せる。積分だけでは必ずずれるので、
@@ -1487,6 +1532,38 @@ class VehicleSim(Node):
         msg.header.stamp = self.get_clock().now().to_msg()
         msg.header.frame_id = 'camera'
         self.pub_cam.publish(msg)
+
+    # =================================================================
+    # Unity 描画 (camera_backend:=unity)
+    # =================================================================
+    RENDER_STATE_FIELDS = (
+        'stamp_sec', 'stamp_nanosec', 'x', 'y', 'yaw', 'sim_time',
+        'arrow_dir', 'narrow_divider', 'pitch',
+        'opp_valid', 'opp_x', 'opp_y', 'opp_yaw',
+        'v', 'steer', 'a_lat',          # 車体の見た目 (タイヤ回転・前輪の切れ角・ロール)
+        'distance')                     # 走行距離 (レース表示の順位用)
+
+    def _publish_render_state(self, stamp):
+        opp = getattr(self, '_opp_world', None) if self.spawn_opp else None
+        m = Float64MultiArray()
+        m.data = [float(stamp.sec), float(stamp.nanosec),
+                  float(self.x), float(self.y), float(self.yaw),
+                  float(self.sim_time), float(self.arrow_dir),
+                  1.0 if self.course.narrow_divider else 0.0,
+                  float(getattr(self, '_pitch', 0.0)),
+                  1.0 if opp is not None else 0.0,
+                  *(opp if opp is not None else (0.0, 0.0, 0.0)),
+                  float(self.v), float(self.steer),
+                  float(getattr(self, '_a_lat', 0.0)),
+                  float(self.distance)]
+        self.pub_render.publish(m)
+
+    def cb_unity_image(self, msg):
+        if msg.encoding not in ('bgr8', 'rgb8') or not msg.data:
+            return
+        # 平均輝度だけ欲しいので 4 画素おきに間引く (320x216 で 1/16)
+        img = np.frombuffer(msg.data, np.uint8).reshape(msg.height, msg.width, 3)
+        self._cam_brightness = float(img[::4, ::4].mean())
 
     # =================================================================
     def publish_lidar(self):

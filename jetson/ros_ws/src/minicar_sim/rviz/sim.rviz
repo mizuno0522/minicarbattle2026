@@ -13,12 +13,12 @@ Visualization Manager:
   Displays:
     - Class: rviz_default_plugins/Grid
       Name: Grid
-      Enabled: true
+      Enabled: false
       Cell Size: 0.5
       Plane Cell Count: 40
       Color: 160; 160; 160
       Reference Frame: odom
-      Value: true
+      Value: false
     - Class: rviz_default_plugins/TF
       Name: TF
       Enabled: true
