@@ -43,7 +43,15 @@ ros2 launch minicar_sim sim.launch.py use_lidar:=true use_camera:=true camera_ba
 
 別端末で (同じ source の後) `ros2 topic pub --times 6 --rate 2 /run std_msgs/Bool "data: true"`。
 
-- Unity のウィンドウ: 追従視点 + 左下にセンサカメラ画像。**C キー**でセンサ画像を全画面。
+- Unity のウィンドウ (既定 `-layout rviz`): **RViz の `sim_view.rviz` と同じ表示仕様**。
+  左 = 車載カメラ画像 (上部クロップ後) / 右 = 真上からのコース全景 + 速度色の走行軌跡 + 速度の凡例バー。
+  速度色 (青→緑→赤、2.5 m/s で赤)・軌跡の点間隔 0.03 m・最大 700 点・凡例の位置は `sim.yaml` の `sim_viz` から書き出して同じ値を使う。
+  **占有格子** (`/fusion/local_map`) も重ねる: 自車は sim_viz と同じ色 (占有=赤紫 / 空き=薄い水色)、
+  2 台レースの黄は `race_relay.py --msg grid` で `/sim/rival_local_map` に転送し、占有=黄 / 空き=薄い黄。
+  格子は stamp に最も近い時刻の車体姿勢で世界座標に置く。
+  全景ではトンネル天井・ライト架台などを描かず (床と軌跡が見えるように)、会場の床も描かない (RViz と同じ暗い背景)。
+- キー: **L** レイアウト切替 (RViz 表示 ⇔ 追従視点) / **C** センサ画像を全画面 / **V** 追従視点の対象 (青→黄→俯瞰)。
+  追従視点で起動するなら `-layout chase`。
 - 分割 sim (PC/Jetson) でも同じ引数を `sim_host.launch.py` に渡せばよい。
   Jetson 側は `use_camera:=true` を揃えるだけ (Unity のことは知らない)。
 - エディタの Play で繋ぐとき (スクリプトを直しながら見る): `unity_player:=none` で
@@ -66,6 +74,19 @@ ros2 launch minicar_sim sim.launch.py use_lidar:=true use_camera:=true camera_ba
 
 画像ノイズ・レンズ歪み・露出変化・モーションブラーは入れていない。
 
+## 画面の見方 (既定 = RViz と同じ表示)
+
+| 位置 | 内容 | 定義元 |
+|---|---|---|
+| 左 | 車載カメラ画像。2 台レースでは上 = 青 (`/camera/image_raw` として配信)、下 = 黄 (表示専用) | `sim.yaml` のカメラ諸元 |
+| 右 | 真上からのコース全景 (右 = +x、上 = +y、暗い背景) | `course.py` |
+| 右 | 速度色の走行軌跡 (青→緑→赤、2.5 m/s で赤、0.03 m ごと・最大 700 点) と凡例バー (x = −0.75 m) | `sim.yaml` の `sim_viz` |
+| 右 | 占有格子: 青 = 赤紫 / 薄い水色、黄 = 黄 / 薄い黄 | `/fusion/local_map` |
+| 右上 | 2 台の走行距離・速度・先頭と差 | `/sim/render_state` の `distance` |
+
+全景ではトンネル天井・ライト架台・会場の床を描かない (床・軌跡・格子を隠さないため)。
+表示の文字は英数字 (Linux の Unity 標準フォントに日本語グリフが無い)。
+
 ## 2 台レース (青 vs 黄)
 
 ```bash
@@ -80,13 +101,21 @@ ros2 launch minicar_sim sim.launch.py use_lidar:=true use_camera:=true camera_ba
   横並び (`start_lateral_m`) はすぐ同じ走行線に合流して重なるのでやめた。
 - ゴール後は 2 台とも周回判定の位置付近で止まるので、そこでは重なることがある。
 - スタート合図は `race_start.py` が両ドメインへ同時に送る (別々の `ros2 topic pub` だと到着が 2.7 秒ずれた)。
-- **ゴースト対戦**: 相手の車は互いのセンサに写らず、接触もしない。
+- **ゴースト対戦**: 相手の車は LiDAR・ToF・物理には存在せず、接触もしない。
+- 車載カメラ: 左パネルに青 (上・配信する `/camera/image_raw`) と黄 (下・表示専用) を並べる。
+  **カメラには相手の車を写す** (前の車が見える)。★青の画像は青の制御スタックに入るので、
+  「カメラには車が見えるが LiDAR には居ない」食い違いになる。センサ入力を揃えたいときは
+  `UNITY_ARGS="-camghost" ./unity/race2.sh`。
 - Unity: 右上に走行距離・速度・先頭と差。**V キー**で視点 (青 → 黄 → 俯瞰)。
 - ログ: `~/.ros/log/race2_{blue,yellow,relay,unity}.log`
 - 終了: Ctrl-C (または `kill -TERM`)。Unity を TERM で閉じてから ROS を止めるので、録画中でも mp4 が閉じる。
   ★ バックグラウンドで起動した場合、非対話 bash は SIGINT を無視するので `kill -TERM` を使う。
 - 結果 (各 10 周・1 本ずつ・ばらつき未評価): 青 138.06 / 黄 146.99 s (黄が lane_follow 中にスタック→+5s)、
   同期スタート後は 黄 134.64 / 青 138.77 s (両者 手動復帰 0)。
+  5 周 × 4 本 (表示を変えながら録画): 黄 67.26〜67.81 / 青 68.41〜69.16 s、全て手動復帰 0。
+  差のほとんどは 1 周目 (青が約 1 秒遅い)、2 周目以降のペースはほぼ同じ。
+- 相手の占有格子は `race_relay.py --msg grid` で `/fusion/local_map@82` → `/sim/rival_local_map@81` に転送する
+  (race2.sh が起動。ログ `race2_relay_grid.log`)。
 
 ## 録画 (軽い・カクつかない)
 

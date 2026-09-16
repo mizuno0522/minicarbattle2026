@@ -407,7 +407,7 @@
           <tr><td class="n">12</td><td>PC（x86・Ubuntu 22.04）への ROS 導入</td><td class="n">落とし穴3件：apt に jammy-updates 無し／<code>~/.local</code> の pip <b>empy 4.x</b>（rosidl が壊れる）と <b>numpy 2.x</b>（cv2 が壊れる）</td><td><code>install_sim_host.sh</code> と <code>PYTHONNOUSERSITE=1</code> で回避。pip パッケージは他用途があり得るので消していない</td></tr>
           <tr class="hi"><td class="n">13</td><td><b>カメラ画像を Unity で描く</b>（<code>camera_backend:=unity</code>）</td><td class="n">Unity 6000.0.83f1 ＋ ROS-TCP-Connector 0.7.0。<code>vehicle_sim</code> が <code>/sim/render_state</code> を出し、Unity が同じ姿勢・同じピンホール幾何で描いて <code>/camera/image_raw</code>（320×216・<b>29.4〜30 Hz</b>・遅れ 0.07〜0.10 s）。2周 MPPI・救済0</td><td><b>物理は Unity に移さない</b>（M9：車両モデルの誤差は PhysX に替えても消えず、300周の検証済みモデルを捨てることになる）。カメラ幾何は <code>sim.yaml</code> から書き出すので <code>focal_px</code>・<code>bev_sim.yaml</code> はそのまま使える。<b>実機の 222° 魚眼ではない</b></td></tr>
           <tr><td class="n">14</td><td>Unity の①暗幕ゾーンと車両の見た目（詳細は <b>Unity sim タブ</b>）</td><td class="n">暗幕三方＋入口の垂れ幕＋<b>天井</b>で中を暗くすると、<code>zone_estimator</code> が各周で TUNNEL（区間2）を検出。車両は試走会場の動画を参考にした濃紺クーペ＋センサマスト（タイヤ回転・舵角・ロール）</td><td>⚠️ <b>天井を覆ったのは見た目優先の近似</b> ── 規約（p.25-26）は「上部 OPEN」で、実物はここまで暗くない可能性がある。暗さを判定の根拠にしないこと（③b の LiDAR 反射リスクとは別問題）</td></tr>
-          <tr class="hi"><td class="n">15</td><td><b>2台ゴースト対戦</b>（青 MPPI ／ 黄 Pure Pursuit、別 ROS_DOMAIN_ID）</td><td class="n">1本目：青 138.06 s ／ 黄 141.99 s ＋ 救済1（lane_follow 中にスタック → +5 s）。<b>スタート同期後</b>：黄 134.64 ／ 青 138.77 s、両者 救済0。周回ペースは黄が 0.3〜0.4 s/周 速い</td><td>現在地の結論「MPPI の勝ち分は速さではなく安全余裕」と整合（PP は速いが1本で止まった）。<b>1本ずつなので判定には使わない</b>（帰無ペアなし）。互いのセンサに写らず接触もしないので、決勝の3台検証の代わりにはならない</td></tr>
+          <tr class="hi"><td class="n">15</td><td><b>2台ゴースト対戦</b>（青 MPPI ／ 黄 Pure Pursuit、別 ROS_DOMAIN_ID）</td><td class="n">1本目：青 138.06 s ／ 黄 141.99 s ＋ 救済1（lane_follow 中にスタック → +5 s）。<b>スタート同期後</b>：黄 134.64 ／ 青 138.77 s、両者 救済0。周回ペースは黄が 0.3〜0.4 s/周 速い</td><td>現在地の結論「MPPI の勝ち分は速さではなく安全余裕」と整合（PP は速いが1本で止まった）。5周×4本では両者 救済0、差はほぼ1周目だけ（Unity sim タブ）。<b>1本ずつなので判定には使わない</b>（帰無ペアなし）。互いのセンサに写らず接触もしないので、決勝の3台検証の代わりにはならない</td></tr>
           <tr><td class="n">16</td><td>★<b>比較条件がずれていた穴</b>（#15 の途中で発見）</td><td class="n">別ドメインへ <code>ros2 topic pub</code> を別々に打つと、<b>/run の到着が 2.66 s ずれた</b>（発見待ち）</td><td>周回タイムは各車の開始から測るので結果は有効だったが、<b>画面上の位置関係は 2.7 s ずれていた</b>。両ドメインへ同じループで送る <code>race_start.py</code> で 0.5 ms 差に。<b>規律「比較は同一条件の A/B で」の実例</b>：条件は設定値だけでなく<b>開始時刻</b>にもある</td></tr>
           <tr><td class="n">17</td><td>RViz の占有格子が PC で出ない件</td><td class="n">原因は AMD/Mesa で RViz2 の Map 表示のシェーダ（<code>indexed_8bit_image</code>）がリンク失敗。<code>sim_viz</code> が同じ格子をマーカーで描いて解決</td><td>★<b>一度、原因を「床マーカーが格子を隠している」と誤診した</b>。起動時に毎回出ていたエラー行を「無害」と読み流していた ── 規律「計器の出所を辿ってから読む」の同型。<b>エラー行は表示が消えた機能と照合してから無害と判定する</b></td></tr>
           <tr><td class="n">18</td><td>Unity 画面の録画</td><td class="n">画面を GPU 上で 1280 幅に縮めて ffmpeg へ直接流す。走行中 実効 26〜29 fps、カメラ配信 29.4 Hz を維持（フル解像度だと 21 Hz に落ちた）</td><td>x11grab は Wayland/XWayland でカクつく。<b>記録系が被験系の周期を落とす</b>ことを実測で確認して縮小 ── S5 の「録画込みで 29.5 Hz」と同じ構図</td></tr>
@@ -2268,7 +2268,7 @@ for step in range(1200):
           <text class="dnm" x="634" y="70">MinicarSim（ビルド済みプレイヤー）</text>
           <text class="dsm" x="634" y="90">受けた姿勢にセンサカメラを置いて描く</text>
           <text class="dsm" x="634" y="108">320×216 bgr8 ／ 30 Hz ／ 遅れ 0.07〜0.10 s</text>
-          <text class="dsm" x="634" y="126">追従視点・HUD・録画（画面用。配信しない）</text>
+          <text class="dsm" x="634" y="126">RViz と同じ表示・HUD・録画（画面用）</text>
 
           <rect class="dbx2" x="340" y="220" width="320" height="90" rx="2"/>
           <text class="dst" x="352" y="238">«Jetson または PC» 変更なし</text>
@@ -2279,8 +2279,8 @@ for step in range(1200):
           <rect class="dgone" x="720" y="220" width="260" height="90" rx="2"/>
           <text class="dst" x="732" y="238">«別 ROS_DOMAIN_ID» 2台レース時</text>
           <text class="dnm" x="732" y="260">黄の vehicle_sim ＋ スタック</text>
-          <text class="dsm" x="732" y="280">race_relay.py が状態だけ転送</text>
-          <text class="dsm" x="732" y="298">センサにも物理にも相手は居ない</text>
+          <text class="dsm" x="732" y="280">race_relay.py が状態と占有格子を転送</text>
+          <text class="dsm" x="732" y="298">LiDAR・物理に相手は居ない（カメラには写る）</text>
 
           <path class="dlnacc" d="M260,70 H334" marker-end="url(#oab10)"/>
           <text class="dlbacc" x="252" y="22">/sim/render_state</text>
@@ -2289,14 +2289,17 @@ for step in range(1200):
           <path class="dlnacc" d="M620,120 H546" marker-end="url(#oab10)"/>
           <text class="dlbacc" x="552" y="138">画像</text>
           <path class="dlnacc" d="M440,150 V214" marker-end="url(#oab10)"/>
-          <text class="dlbacc" x="448" y="186">/camera/image_raw</text>
+          <text class="dlbacc" x="448" y="178">/camera/image_raw</text>
+          <path class="dln ddash" d="M640,220 V156" marker-end="url(#oa10)"/>
+          <text class="dlb" x="648" y="196">/fusion/local_map</text>
 
           <path class="dln" d="M200,150 V240 H334" marker-end="url(#oa10)"/>
           <text class="dlb" x="208" y="206">/scan・/odom・/imu・/sensors</text>
           <path class="dln" d="M340,290 H80 V156" marker-end="url(#oa10)"/>
           <text class="dlb" x="92" y="284">/actuator_cmd</text>
           <path class="dln ddash" d="M850,220 V156" marker-end="url(#oa10)"/>
-          <text class="dlb" x="858" y="196">/sim/rival_state</text>
+          <text class="dlb" x="858" y="184">/sim/rival_state</text>
+          <text class="dlb" x="858" y="198">/sim/rival_local_map</text>
         </svg>
         <figcaption><b>読み方：</b>青の経路が Unity で足したもので、<b>黒の経路（センサと指令）は 1台構成の sim と同一</b>。Unity は姿勢を「受けて描く」だけで、姿勢を決めたり物理に影響したりしない ── だから Unity を落としても制御の結果（タイム・救済）は変わらない。画像の stamp は <b>その姿勢を <code>vehicle_sim</code> が配信した時刻</b>にしてあり、描画遅延は画像の年齢として正直に下流へ見える。</figcaption>
       </figure>
@@ -2348,15 +2351,37 @@ for step in range(1200):
   </div>
 
   <div class="block">
+    <h3>画面 — RViz（<code>sim_view.rviz</code>）と同じ表示仕様にした</h3>
+    <p class="prose">実機の検証で見慣れている RViz の画面と<b>同じ読み方ができる</b>ことを優先した。表示の数値は Unity 側に書かず、RViz 用の <code>sim.yaml</code>（<code>sim_viz</code>）から書き出して使うので、<b>片方だけ変わることがない</b>。</p>
+    <div class="scroll">
+      <table class="tbl">
+        <thead><tr><th>位置</th><th>表示</th><th>RViz との対応・定義元</th></tr></thead>
+        <tbody>
+          <tr><td>左</td><td>車載カメラ画像（上部クロップ後）。2台レースでは<b>上 = 青</b>（<code>/camera/image_raw</code> として配信）、<b>下 = 黄</b>（表示専用）</td><td>CameraView パネル。カメラ諸元は sim.yaml</td></tr>
+          <tr class="hi"><td>右</td><td>真上からのコース全景（右 = +x、上 = +y、暗い背景）</td><td>TopDownOrtho WholeCourse。天井・ライト架台・会場の床は描かない（床と軌跡を隠すため）</td></tr>
+          <tr><td>右</td><td>速度色の走行軌跡と凡例バー</td><td><code>sim_viz.speed_color</code> と同じ式（青→緑→赤、2.5 m/s で赤）、0.03 m ごと・最大 700 点、凡例は x = −0.75 m</td></tr>
+          <tr class="hi"><td>右</td><td><b>占有格子</b>：青 = 赤紫／薄い水色、黄 = 黄／薄い黄</td><td>FusionGrid（<code>/fusion/local_map</code>）。黄は <code>race_relay.py --msg grid</code> で転送。格子の stamp に最も近い車体姿勢で世界座標に置く</td></tr>
+          <tr><td>右上</td><td>2台の走行距離・速度・先頭と差</td><td><code>/sim/render_state</code> の <code>distance</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="gap hot">
+      <h4>⚠️ 車載カメラには相手の車を写す — ただし青の制御入力は食い違う</h4>
+      <p>ゴースト対戦でも「前の車が見える」ほうが映像として読みやすいので、<b>既定で相手の車をカメラに写す</b>ようにした。黄のカメラは表示専用なので問題ないが、<b>青の画像は青の制御スタックに入る</b>（⑥矢印検出・<code>/camera/brightness</code>）。つまり<b>カメラには車が見えるのに LiDAR・物理には居ない</b>入力になる。いまの sim ではカメラで他車を検出するノードは動いていないので影響は小さいと見ているが、測ってはいない。⇒ 走りを比べる用途では <code>UNITY_ARGS="-camghost"</code> でセンサ入力を揃える。</p>
+    </div>
+  </div>
+
+  <div class="block">
     <h3>2台ゴースト対戦 — 青 MPPI ／ 黄 Pure Pursuit</h3>
     <p class="prose">青と黄はそれぞれ <code>vehicle_sim</code> ＋ 車両スタック一式を<b>別の ROS_DOMAIN_ID</b>（81／82）で動かす。トピック名が絶対パスなので、名前空間ではなくドメインで分けるのが確実だった。<code>race_relay.py</code> が黄の描画状態を青のドメインへ <code>/sim/rival_state</code> として転送し、Unity が2台とも描く。スタートは同じ中心線上に<b>黄が 2.0 m 前</b>の縦並び。周回は各車が自分のスタートから累積ヨーと距離で数えるので、タイム比較は公平。</p>
     <div class="scroll">
       <table class="tbl">
-        <caption>各 10周・1本ずつ。帰無ペアなし ── G3 の判定には使わない</caption>
+        <caption>10周は各1本、5周は4本。帰無ペアなし ── G3 の判定には使わない</caption>
         <thead><tr><th>回</th><th class="n">青 MPPI</th><th class="n">黄 Pure Pursuit</th><th>読み</th></tr></thead>
         <tbody>
           <tr><td>1本目（別々に /run）</td><td class="n"><b>138.06 s</b> ／ 救済0</td><td class="n">141.99 s ＋ <b>救済1</b>（+5 s）</td><td>黄は 7周目に lane_follow 中にスタック → 19.02 s。普通に走った周は黄が速い</td></tr>
           <tr class="hi"><td>同期スタート後</td><td class="n">138.77 s ／ 救済0</td><td class="n"><b>134.64 s</b> ／ 救済0</td><td>周回ペースは黄が 0.3〜0.4 s/周 速い</td></tr>
+          <tr><td>5周 × 4本（表示を変えながら録画）</td><td class="n">68.41〜69.16 s ／ 救済0</td><td class="n"><b>67.26〜67.81 s</b> ／ 救済0</td><td>差のほとんどは<b>1周目</b>（青が約 1 秒遅い）。2周目以降は 13.5〜13.7 s でほぼ同じ ── 10周での差（黄が速い）は<b>スタートの加速</b>に由来する可能性が高い（未検証）</td></tr>
         </tbody>
       </table>
     </div>
@@ -2370,7 +2395,7 @@ for step in range(1200):
     </div>
     <div class="split">
       <div><h4>この対戦で言えること</h4><ul><li>同じコース・同じ物理・同じ時刻で、2つの追従器の<b>周回ペースと止まりやすさ</b>を並べて見られる</li><li>動画で比較を人に見せられる</li></ul></div>
-      <div><h4>言えないこと</h4><ul><li><b>決勝の他車対応</b> ── 相手は互いのセンサに写らず、接触もしない</li><li>幅ゲート・他車カプセルの検証（残作業のまま・M6）</li><li>採否（1本ずつ・帰無ペアなし）</li></ul></div>
+      <div><h4>言えないこと</h4><ul><li><b>決勝の他車対応</b> ── 相手は LiDAR・ToF・物理に居らず、接触もしない（カメラ画像にだけ写る）</li><li>幅ゲート・他車カプセルの検証（残作業のまま・M6）</li><li>採否（1本ずつ・帰無ペアなし）</li></ul></div>
       <div><h4>ゴール後の重なり</h4><ul><li>2台とも周回判定が成立する位置付近で止まるので、ゴール後は重なることがある</li><li>走行中の最小車間は未分離（計測したのはゴール後を含む最小 0.03 m）</li></ul></div>
     </div>
   </div>
@@ -2395,7 +2420,8 @@ source ~/minicarbattle2026/jetson/ros_ws/install/setup.bash
 source ~/ros2_unity_ws/install/setup.bash
 ros2 launch minicar_sim sim.launch.py use_lidar:=true use_camera:=true camera_backend:=unity
 
-<b>2台レース／録画</b>./unity/race2.sh 10                                  # [V] 視点 青→黄→俯瞰、[C] センサ画像を全画面
+<b>2台レース／録画</b>./unity/race2.sh 10                                  # [L] RViz 表示⇔追従視点、[C] センサ画像を全画面、[V] 追従対象
+UNITY_ARGS="-camghost" ./unity/race2.sh 10            # カメラに相手の車を写さない（センサ入力を揃える）
 RECORD=~/Videos/race.mp4 ./unity/race2.sh 10          # 止めるのは Ctrl-C（背景起動なら kill -TERM）
 
 <b>course.py / sim.yaml を変えたら</b>./unity/build_player.sh                              # course.json 書き出し → プレイヤーをビルド</div>
@@ -2404,7 +2430,7 @@ RECORD=~/Videos/race.mp4 ./unity/race2.sh 10          # 止めるのは Ctrl-C�
         <thead><tr><th>もの</th><th>場所</th></tr></thead>
         <tbody>
           <tr><td>Unity プロジェクト</td><td><code>unity/MinicarSim</code>（定義シンボル <code>ROS2</code>・Library/Build は git 管理外）</td></tr>
-          <tr><td>スクリプト</td><td><code>Assets/Minicar/Scripts</code>：CourseBuilder・SimBridge・CarModel・ArrowTexture・ScreenRecorder・RosFrame</td></tr>
+          <tr><td>スクリプト</td><td><code>Assets/Minicar/Scripts</code>：CourseBuilder・SimBridge・<b>RvizLayout</b>・CarModel・ArrowTexture・ScreenRecorder・RosFrame</td></tr>
           <tr><td>ROS 側</td><td><code>vehicle_sim.py</code>（camera_backend・start_offset_m）・<code>export_unity_course.py</code>・<code>race_relay.py</code>・<code>race_start.py</code>、起動は <code>sim_host.launch.py</code></td></tr>
           <tr><td>手順書</td><td><code>docs/unity_sim.md</code></td></tr>
           <tr><td>ログ</td><td><code>~/.ros/log/minicar_unity_player.log</code>・<code>~/.ros/log/race2_*.log</code></td></tr>
@@ -2735,7 +2761,7 @@ RECORD=~/Videos/race.mp4 ./unity/race2.sh 10          # 止めるのは Ctrl-C�
 </section>
 
 <div class="foot wrap">
-  <p>トヨタ技術会 自動運転ミニカーバトル 2026 ／ 無制限部門 〜 ナレッジ・設計記録 〜（v2.4）— 2026-09-16（v2.3 に検証環境の追加＝分割 sim・Unity 描画・2台ゴースト対戦と、△3 レギュレーションとの照合を反映。Unity sim タブを新設）。制御モデルは v1（2026-08-13・A3横6枚）の6枚目を全面改訂したもの。<br>レギュレーション（△1 版・全35ページ）を全ページ棚卸しして反映済み。✎ △3 版（全36ページ）と差分照合済み ── <b>予選の狭い道の仕切りの扱いは要確認</b>（現在地タブ ⑤）。<b>現在地：予選未出走（11/7・8）。v2 は実装済み・sim 検証済み（S0・S1・G1 完了）── 実装が設計を訂正した箇所は ✎、実測で確定した箇所は ✅ で本文に追記。<b>v2.3 の訂正：</b>a<sub>y,limit</sub> を 7.2（μg 86%）に統一し、倍率の算術誤り（1.63 → <b>1.74</b>、√の落ち）を直した。</b><br>
+  <p>トヨタ技術会 自動運転ミニカーバトル 2026 ／ 無制限部門 〜 ナレッジ・設計記録 〜（v2.4）— 2026-09-16（v2.3 に検証環境の追加＝分割 sim・Unity 描画・2台ゴースト対戦と、△3 レギュレーションとの照合を反映。Unity sim タブを新設し、RViz と同じ表示・占有格子・2台の車載カメラを追記）。制御モデルは v1（2026-08-13・A3横6枚）の6枚目を全面改訂したもの。<br>レギュレーション（△1 版・全35ページ）を全ページ棚卸しして反映済み。✎ △3 版（全36ページ）と差分照合済み ── <b>予選の狭い道の仕切りの扱いは要確認</b>（現在地タブ ⑤）。<b>現在地：予選未出走（11/7・8）。v2 は実装済み・sim 検証済み（S0・S1・G1 完了）── 実装が設計を訂正した箇所は ✎、実測で確定した箇所は ✅ で本文に追記。<b>v2.3 の訂正：</b>a<sub>y,limit</sub> を 7.2（μg 86%）に統一し、倍率の算術誤り（1.63 → <b>1.74</b>、√の落ち）を直した。</b><br>
   数値の区別：「実測」＝ repo の測定値（2026-09-13 以降は sim bench／Jetson 実測を含む）、「他競技」＝ 自動車技術会 自動運転AIチャレンジ2026 の実測、「本記録」＝ 式と入力値からの導出値。混ぜて書かない。</p>
 </div>
 

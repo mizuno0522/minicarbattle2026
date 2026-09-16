@@ -204,7 +204,7 @@ ros2 launch minicar_sim vehicle_stack.launch.py             # [Jetson]
 ```bash
 # 合成カメラを Unity で描く / 2 台レース (青 MPPI vs 黄 Pure Pursuit) / 録画。手順は docs/unity_sim.md
 ros2 launch minicar_sim sim.launch.py use_lidar:=true use_camera:=true camera_backend:=unity
-./unity/race2.sh 10
+./unity/race2.sh 10                         # 画面は RViz と同じ表示 (左: 2 台の車載カメラ / 右: 全景・速度色・占有格子)
 RECORD=~/Videos/race.mp4 ./unity/race2.sh 10
 ```
 
@@ -279,5 +279,5 @@ ros2 run rqt_image_view rqt_image_view
 | [docs/calibration.md](docs/calibration.md) | **試走会でやること (必読)** |
 | [docs/setup.md](docs/setup.md) | Jetson / Arduino のセットアップ手順 |
 | [docs/sim_split.md](docs/sim_split.md) | 分割 sim (PC = シミュレータ / Jetson = 車両) の構築と起動 |
-| [docs/unity_sim.md](docs/unity_sim.md) | 合成カメラを Unity で描く (`camera_backend:=unity`) |
+| [docs/unity_sim.md](docs/unity_sim.md) | 合成カメラを Unity で描く (`camera_backend:=unity`)・2 台ゴースト対戦・録画 |
 | [docs/migration.md](docs/migration.md) | 旧42 Tokyo構成からの変更点 |
