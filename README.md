@@ -151,21 +151,32 @@ ros2 launch minicar_bringup race.launch.py use_mppi:=true v_max:=0.6  # ⑧ MPPI
 ## 実車なしでの検証（RViz2）
 
 ```bash
-# シミュレータ + RViz2 を起動（コース・自車・センサー光線・コリドーを可視化）
-ros2 launch minicar_sim sim.launch.py mode:=qualify
+# PC で手動実行するときは先に (~/.local の pip の numpy 2.x / empy 4.x を ROS から隠す)
+export PYTHONNOUSERSITE=1
 ```
 
 ```bash
-# 別ターミナルでスタート
-ros2 topic pub -1 /run std_msgs/Bool "data: true"
+# シミュレータ + RViz2 を起動（コース・自車・センサー光線・占有格子を可視化）
+ros2 launch minicar_sim sim.launch.py mode:=qualify use_lidar:=true
 ```
 
-RViz2 に、コースの壁・ギミック区間ラベル・自車・左右ToFと前方超音波の光線・
-コリドー中心線（紫）・走行軌跡・行動状態が表示されます。視点は自車追従（真上から）。
+```bash
+# 別ターミナルでスタート (sim では数回送る。1 回だと購読前に当たって動かないことがある)
+ros2 topic pub --times 6 --rate 2 /run std_msgs/Bool "data: true"
+```
+
+RViz2 には、グレーのカーペット上に壁（赤/白の板）・ギミック路面（①暗幕=黒、④人工芝=緑・滑り板=白、
+⑦マット=青）・自車・ToF/超音波の光線・**占有格子**（赤紫=占有 / 薄い水色=空き）・
+走行軌跡と速度の凡例バー・行動状態が表示されます。
 
 - **自車**：橙のバンパー＝前 / 暗赤＝後、黄色矢印が進行方向
 - **前輪タイヤ**：舵角ぶん傾いてステアリングが見える
-- **走行軌跡**：通過時の速度で色分け（青=遅い → 緑 → 赤=速い）
+- **走行軌跡**：通過時の速度で色分け（青=遅い → 緑 → 赤=速い）。コース左外に凡例バー
+
+```bash
+# 表示用レイアウト: 左 = 車載カメラだけ / 右 = 速度バーまで入れたコース全景
+ros2 launch minicar_sim sim.launch.py use_lidar:=true use_camera:=true rviz_config:=sim_view.rviz
+```
 
 ```bash
 # 決勝の他車追い越しを検証 (前を走る仮想他車=赤 を1台配置)
@@ -180,6 +191,21 @@ ros2 launch minicar_sim sim.launch.py inject_stuck_at_s:=20.0
 ```bash
 # RViz2 なしで動かす (ヘッドレス環境など)
 ros2 launch minicar_sim sim.launch.py rviz:=false
+```
+
+```bash
+# 分割 sim: PC でシミュレータ、Jetson で車両スタック (Ethernet 直結)。
+# Jetson の制御周期を実車に近い負荷で評価する。手順は docs/sim_split.md
+source jetson/scripts/sim_link_env.sh                       # 両マシンで
+ros2 launch minicar_sim sim_host.launch.py use_lidar:=true  # [PC]
+ros2 launch minicar_sim vehicle_stack.launch.py             # [Jetson]
+```
+
+```bash
+# 合成カメラを Unity で描く / 2 台レース (青 MPPI vs 黄 Pure Pursuit) / 録画。手順は docs/unity_sim.md
+ros2 launch minicar_sim sim.launch.py use_lidar:=true use_camera:=true camera_backend:=unity
+./unity/race2.sh 10
+RECORD=~/Videos/race.mp4 ./unity/race2.sh 10
 ```
 
 ```bash
@@ -252,4 +278,6 @@ ros2 run rqt_image_view rqt_image_view
 | [docs/hardware.md](docs/hardware.md) | 配線図・部品表・シリアルプロトコル |
 | [docs/calibration.md](docs/calibration.md) | **試走会でやること (必読)** |
 | [docs/setup.md](docs/setup.md) | Jetson / Arduino のセットアップ手順 |
+| [docs/sim_split.md](docs/sim_split.md) | 分割 sim (PC = シミュレータ / Jetson = 車両) の構築と起動 |
+| [docs/unity_sim.md](docs/unity_sim.md) | 合成カメラを Unity で描く (`camera_backend:=unity`) |
 | [docs/migration.md](docs/migration.md) | 旧42 Tokyo構成からの変更点 |

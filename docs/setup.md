@@ -224,6 +224,11 @@ Jetson 側で `ros2 topic echo /vehicle_status` を見るほうが早い。
 PC でも Jetson でも、ROS さえあればシミュレータと RViz2 で一通り動く。
 RViz2 は `ros-humble-desktop` に含まれる（[セットアップ手順1](#1-ros-2-と依存パッケージ)で導入済み）。
 
+> **PC で動かす場合**: ROS の導入は `jetson/scripts/install_sim_host.sh`、落とし穴
+> (jammy-updates 不足 / `~/.local` の pip パッケージ / AMD GPU の RViz2) は
+> [sim_split.md](sim_split.md) の 1 章。手で `ros2` を叩く端末では先に
+> `export PYTHONNOUSERSITE=1`。
+
 ```bash
 # シミュレータ + RViz2 が同時に立ち上がる
 ros2 launch minicar_sim sim.launch.py mode:=qualify
@@ -232,26 +237,46 @@ ros2 launch minicar_sim sim.launch.py mode:=qualify
 別ターミナルでスタート:
 
 ```bash
-ros2 topic pub -1 /run std_msgs/Bool "data: true"
+ros2 topic pub --times 6 --rate 2 /run std_msgs/Bool "data: true"
 ```
+
+(sim では数回送る。`-1` だと race_manager / BT の購読前に当たって車が動かないことがある)
 
 ### RViz2 に表示されるもの
 
 | 表示 | 色 | 意味 |
 |---|---|---|
-| コースの壁 | 茶 | SPF材ウォールの内周・外周 |
-| ギミック区間ラベル | 区間色 | TUNNEL / ARROW_GATE など7区間 |
+| 床 | グレー | パンチカーペット (コース範囲) |
+| ギミック路面 | 黒 / 緑 / 白 / 青 | ①暗幕トンネル / ④人工芝 (高μ) / ④滑り板 (低μ) / ⑦でこぼこマット。②坂道・③ライトは半透明 |
+| コースの壁 | 赤 / 白 | SPF 材の板ごとの色 (course.WALL_COLORS) |
+| ギミック区間ラベル | 区間色 | TUNNEL / ARROW_GATE など |
 | 自車 | 青＋橙＋赤 | **橙のバンパー=前 / 暗赤=後**。黄色の矢印が進行方向 |
 | 前輪タイヤ | 黒 | **舵角ぶん傾く**のでステアリングが見える |
 | 他車 | 赤 | `spawn_opponent:=true` のとき |
-| ToF/超音波の光線 | 緑/橙 | 左右ToF・前方超音波の計測値。無効値は薄く表示 |
+| ToF/超音波の光線 | 緑/青/橙/赤 | 左右・斜め前 ToF、前後超音波の計測値。無効値は薄く表示 |
+| **占有格子** | 赤紫 / 薄い水色 | `/fusion/local_map` の占有 / 空き。`sim_viz` がマーカーで描く (下の注) |
 | コリドー中心線 | 紫 | `/lane_info` の目標中心線 |
-| **走行軌跡** | 青→赤 | **通過時の速度**（青=遅い / 緑=中 / 赤=速い） |
+| **走行軌跡** | 青→赤 | **通過時の速度**（青=遅い / 緑=中 / 赤=速い）。コース左外に凡例バー (0〜2.5 m/s) |
 | 状態ラベル | 速度色 | `/behavior/state` ・周回数 ・現在速度 [m/s] |
 
 前後の向き・ステアリングのキレ角・区間ごとの通過速度が、走らせながらひと目で分かる。
-視点は自車追従（真上から）。RViz2 の Views パネルで `WholeCourse` に切り替えると
-コース全体を俯瞰でき、軌跡の色でどこが速く・どこが遅いかが見える。
+既定の視点はコース全景 (真上から)。Views パネルの `FollowCar` で自車追従に切り替えられる。
+
+> **占有格子の注**: RViz2 の Map 表示 (`FusionGrid`) は AMD/Mesa の GPU ではシェーダの
+> リンクに失敗して何も描かれない (起動ログの `indexed_8bit_image ... GLSL link result`)。
+> そのため `sim_viz` が同じ格子を `/sim/markers` (ns `fusion_grid`) にも描く。
+> Jetson (NVIDIA) では両方が重なって表示される。床とギミック路面は格子を隠さないよう z<0 に置いている。
+
+#### レイアウト
+
+| `rviz_config` | 画面 |
+|---|---|
+| `sim.rviz` (既定) | 開発用。Displays / Views パネル、カメラ、BEV |
+| `sim_view.rviz` | 表示用。**左 = 車載カメラだけ / 右 = 速度バーまで入れたコース全景** (`use_camera:=true` と併用) |
+
+```bash
+ros2 launch minicar_sim sim.launch.py use_lidar:=true use_camera:=true rviz_config:=sim_view.rviz
+```
 
 ### 状態遷移の確認
 
