@@ -46,6 +46,15 @@ namespace Minicar
     }
 
     [Serializable]
+    public class VizData
+    {
+        public float speed_color_max_mps;
+        public int trail_max_points;
+        public float trail_min_dist_m;
+        public float legend_x, legend_y0, legend_y1;
+    }
+
+    [Serializable]
     public class CourseData
     {
         public WallData[] walls;
@@ -57,5 +66,6 @@ namespace Minicar
         public LightData light;
         public float tunnel_height_m;
         public CameraData camera;
+        public VizData viz;
     }
 }

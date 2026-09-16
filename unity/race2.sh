@@ -66,12 +66,18 @@ PIDS+=($!)
 python3 "$REPO/jetson/ros_ws/src/minicar_sim/scripts/race_relay.py" \
   --src-domain $YELLOW_DOMAIN --dst-domain $BLUE_DOMAIN > "$LOG/race2_relay.log" 2>&1 &
 PIDS+=($!)
+# 黄の占有格子も転送して、Unity の全景に 2 台ぶん重ねる
+python3 "$REPO/jetson/ros_ws/src/minicar_sim/scripts/race_relay.py" \
+  --src-domain $YELLOW_DOMAIN --dst-domain $BLUE_DOMAIN --msg grid \
+  --src-topic /fusion/local_map --dst-topic /sim/rival_local_map > "$LOG/race2_relay_grid.log" 2>&1 &
+PIDS+=($!)
 
 # RECORD=~/Videos/race.mp4 ./unity/race2.sh で Unity の画面を録画 (ffmpeg が要る)
+# UNITY_ARGS="-camghost" で車載カメラに相手の車を写さない (既定は写す)
 REC_ARGS=()
 [ -n "${RECORD:-}" ] && REC_ARGS=(-record "$RECORD" -recordfps "${RECORD_FPS:-30}" -recordwidth "${RECORD_WIDTH:-1280}")
 "$REPO/unity/MinicarSim/Build/MinicarSim.x86_64" -rosip 127.0.0.1 \
-  -ownlabel "BLUE (MPPI)" -rivallabel "YELLOW (PP)" "${REC_ARGS[@]}" \
+  -ownlabel "BLUE (MPPI)" -rivallabel "YELLOW (PP)" "${REC_ARGS[@]}" ${UNITY_ARGS:-} \
   -logFile "$LOG/race2_unity.log" &
 UNITY_PID=$!
 PIDS+=($UNITY_PID)

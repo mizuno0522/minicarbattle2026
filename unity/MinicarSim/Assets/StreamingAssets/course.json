@@ -414,5 +414,13 @@
   "pitch_deg": 12.0,
   "crop_top_frac": 0.1,
   "rate_hz": 30.0
+ },
+ "viz": {
+  "speed_color_max_mps": 2.5,
+  "trail_max_points": 700,
+  "trail_min_dist_m": 0.03,
+  "legend_x": -0.75,
+  "legend_y0": 1.2,
+  "legend_y1": 4.2
  }
 }

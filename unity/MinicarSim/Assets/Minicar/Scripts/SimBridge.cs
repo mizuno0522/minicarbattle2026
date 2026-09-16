@@ -8,7 +8,9 @@
 // course.json (= sim.yaml) から取り、vehicle_sim の OpenCV 描画と同じ幾何にする
 // (arrow_detector の focal_px と bev_sim.yaml がそのまま使えるように)。
 using System;
+using System.Collections.Generic;
 using RosMessageTypes.BuiltinInterfaces;
+using RosMessageTypes.Nav;
 using RosMessageTypes.Sensor;
 using RosMessageTypes.Std;
 using Unity.Robotics.ROSTCPConnector;
@@ -31,12 +33,42 @@ namespace Minicar
 
         CourseBuilder m_Course;
         ROSConnection m_Ros;
-        Camera m_SensorCam, m_ViewCam;
-        RenderTexture m_Rt;
+        Camera m_SensorCam, m_ViewCam, m_RivalCam;
+        RenderTexture m_Rt, m_RivalRt;          // m_RivalRt は 2 台レースの相手の車載カメラ (表示専用・配信しない)
         CarModel m_OwnCar, m_Opponent, m_Rival;
         double[] m_RivalState;
         string m_OwnLabel, m_RivalLabel;
         int m_Follow;                    // 0 = 自車, 1 = 相手, 2 = 俯瞰
+        RvizLayout m_Rviz;               // RViz と同じ表示 (左カメラ / 右コース全景＋速度色)
+        // 占有格子 (0 = 自車 /fusion/local_map、1 = 相手 /sim/rival_local_map) と、
+        // 格子の stamp に合う姿勢を引くための姿勢履歴 (50 Hz × 64 ≈ 1.3 s)
+        readonly OccupancyGridMsg[] m_GridMsg = new OccupancyGridMsg[2];
+        readonly PoseHistory[] m_Poses = { new PoseHistory(), new PoseHistory() };
+
+        class PoseHistory
+        {
+            readonly double[] t = new double[64], x = new double[64], y = new double[64], yaw = new double[64];
+            int n;
+            public void Add(double[] d)
+            {
+                int k = n++ % t.Length;
+                t[k] = d[(int)F.StampSec] + d[(int)F.StampNsec] * 1e-9;
+                x[k] = d[(int)F.X]; y[k] = d[(int)F.Y]; yaw[k] = d[(int)F.Yaw];
+            }
+            public bool Nearest(double stamp, out double px, out double py, out double pyaw)
+            {
+                int best = -1;
+                double bestDt = double.MaxValue;
+                for (int i = 0; i < System.Math.Min(n, t.Length); i++)
+                {
+                    double dt = System.Math.Abs(t[i] - stamp);
+                    if (dt < bestDt) { bestDt = dt; best = i; }
+                }
+                px = best >= 0 ? x[best] : 0; py = best >= 0 ? y[best] : 0; pyaw = best >= 0 ? yaw[best] : 0;
+                return best >= 0;
+            }
+        }
+        bool m_RvizMode;
         Vector3 m_ChasePos;
         bool m_ChaseInit;
         string m_ShotDir;
@@ -77,6 +109,10 @@ namespace Minicar
             BuildCars();
             BuildSensorCamera(cam);
             BuildViewCamera();
+            // -layout rviz (既定) | chase
+            m_Rviz = new RvizLayout(m_Course.Data);
+            SetRvizMode(Arg("-layout", "rviz") != "chase");
+            m_Rviz.Update();            // 接続前から右パネルの視野を合わせておく
 
             // -shotdir <dir> [-shotinterval 秒]: 画面 (追従視点 + センサ画像) を一定間隔で PNG で保存 (見た目の確認用)
             // -record <file.mp4> [-recordfps 30] [-recordwidth 1280]: 画面をそのまま ffmpeg で録画 (ScreenRecorder)
@@ -87,11 +123,21 @@ namespace Minicar
             m_ShotInterval = float.Parse(Arg("-shotinterval", "2"), System.Globalization.CultureInfo.InvariantCulture);
             m_Ros.RegisterPublisher<ImageMsg>(kImageTopic);
             m_Ros.Subscribe<Float64MultiArrayMsg>(kStateTopic, OnState);
+            // 占有格子 (RViz の FusionGrid と同じもの)。全景に重ねる
+            m_Ros.Subscribe<OccupancyGridMsg>("/fusion/local_map", msg => m_GridMsg[0] = msg);
+            m_Ros.Subscribe<OccupancyGridMsg>("/sim/rival_local_map", msg => m_GridMsg[1] = msg);
             m_Ros.Subscribe<Float64MultiArrayMsg>(kRivalTopic, msg =>
             {
-                if (msg.data != null && msg.data.Length >= (int)F.Count) m_RivalState = msg.data;
+                if (msg.data != null && msg.data.Length >= (int)F.Count) { m_RivalState = msg.data; m_Poses[1].Add(msg.data); }
             });
             m_RateT0 = Time.unscaledTime;
+        }
+
+        void SetRvizMode(bool on)
+        {
+            m_RvizMode = on;
+            m_Rviz.Enabled = on;
+            m_ViewCam.enabled = !on;
         }
 
         static string Arg(string name, string def)
@@ -105,21 +151,34 @@ namespace Minicar
         // ------------------------------------------------------------------
         void BuildSensorCamera(CameraData c)
         {
-            m_Rt = new RenderTexture(c.width, c.height, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB)
-            { name = "SensorRT", antiAliasing = 1 };
-            var go = new GameObject("SensorCamera");
-            m_SensorCam = go.AddComponent<Camera>();
+            // 自分の車体は写さず、相手の車は写す (前を走る車がカメラに入る)。
+            // ★LiDAR・物理には相手が居ない (ゴースト対戦) ので、青の制御に入る画像と
+            //   測距が食い違う。-camghost を付けると相手も写さない (センサ入力を揃える)。
+            bool ghost = Array.IndexOf(Environment.GetCommandLineArgs(), "-camghost") >= 0;
+            m_SensorCam = MakeSensorCamera(c, "SensorCamera", out m_Rt, kOwnCarLayer, ghost ? kRivalLayer : -1);
+            m_RivalCam = MakeSensorCamera(c, "RivalSensorCamera", out m_RivalRt, kRivalLayer, ghost ? kOwnCarLayer : -1);
+        }
+
+        Camera MakeSensorCamera(CameraData c, string name, out RenderTexture rt, int selfLayer, int hiddenLayer)
+        {
+            rt = new RenderTexture(c.width, c.height, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB)
+            { name = name + "RT", antiAliasing = 1 };
+            var go = new GameObject(name);
+            var cam = go.AddComponent<Camera>();
             // vehicle_sim と同じピンホール: 水平画角 fov → 焦点距離 f → 垂直画角
             float f = (c.width * 0.5f) / Mathf.Tan(c.fov_deg * 0.5f * Mathf.Deg2Rad);
-            m_SensorCam.fieldOfView = 2f * Mathf.Atan((c.height * 0.5f) / f) * Mathf.Rad2Deg;
-            m_SensorCam.aspect = (float)c.width / c.height;
-            m_SensorCam.nearClipPlane = 0.02f;
-            m_SensorCam.farClipPlane = 30f;
-            m_SensorCam.clearFlags = CameraClearFlags.SolidColor;
-            m_SensorCam.backgroundColor = new Color32(110, 110, 110, 255);  // 会場の背景 (OpenCV 描画と同じ)
-            m_SensorCam.cullingMask = ~((1 << kOwnCarLayer) | (1 << kRivalLayer));
-            m_SensorCam.targetTexture = m_Rt;
-            m_SensorCam.enabled = false;        // 描くのは配信タイミングだけ (Render を手で呼ぶ)
+            cam.fieldOfView = 2f * Mathf.Atan((c.height * 0.5f) / f) * Mathf.Rad2Deg;
+            cam.aspect = (float)c.width / c.height;
+            cam.nearClipPlane = 0.02f;
+            cam.farClipPlane = 30f;
+            cam.clearFlags = CameraClearFlags.SolidColor;
+            cam.backgroundColor = new Color32(110, 110, 110, 255);  // 会場の背景 (OpenCV 描画と同じ)
+            int hide = (1 << selfLayer) | (1 << RvizLayout.OverviewOnlyLayer);
+            if (hiddenLayer >= 0) hide |= 1 << hiddenLayer;
+            cam.cullingMask = ~hide;
+            cam.targetTexture = rt;
+            cam.enabled = false;        // 描くのは配信タイミングだけ (Render を手で呼ぶ)
+            return cam;
         }
 
         void BuildViewCamera()
@@ -156,6 +215,7 @@ namespace Minicar
             if (msg.data == null || msg.data.Length < (int)F.Count) return;
             m_State = msg.data;
             m_StateDirty = true;
+            m_Poses[0].Add(msg.data);
         }
 
         double S(F f) => m_State[(int)f];
@@ -195,6 +255,19 @@ namespace Minicar
         void UpdateVisuals(float dt)
         {
             m_OwnCar.Apply((float)S(F.V), (float)S(F.Steer), (float)S(F.ALat), dt);
+            m_Rviz.AddSample(0, S(F.X), S(F.Y), S(F.V), S(F.Distance));
+            if (m_RivalState != null)
+                m_Rviz.AddSample(1, m_RivalState[(int)F.X], m_RivalState[(int)F.Y], m_RivalState[(int)F.V], m_RivalState[(int)F.Distance]);
+            for (int gi = 0; gi < m_GridMsg.Length; gi++)
+            {
+                var g = m_GridMsg[gi];
+                if (g == null) continue;
+                m_GridMsg[gi] = null;
+                double t = g.header.stamp.sec + g.header.stamp.nanosec * 1e-9;
+                if (m_Poses[gi].Nearest(t, out double px, out double py, out double pyaw))
+                    m_Rviz.SetGrid(gi, g, px, py, pyaw);
+            }
+            m_Rviz.Update();
             if (m_Opponent.Root.gameObject.activeSelf) m_Opponent.Apply(0.6f, 0f, 0f, dt);
             if (m_RivalState != null)
             {
@@ -238,6 +311,7 @@ namespace Minicar
             {
                 if (Input.GetKeyDown(KeyCode.C)) m_FullSensorView = !m_FullSensorView;
                 if (Input.GetKeyDown(KeyCode.V)) { m_Follow = (m_Follow + 1) % 3; m_ChaseInit = false; }
+                if (Input.GetKeyDown(KeyCode.L)) SetRvizMode(!m_RvizMode);
             }
             catch (InvalidOperationException)
             {
@@ -295,6 +369,15 @@ namespace Minicar
             // この画像はこの姿勢 (= この stamp の状態) から描いたもの
             var stamp = new TimeMsg((int)S(F.StampSec), (uint)S(F.StampNsec));
             m_SensorCam.Render();
+            if (m_RivalState != null)
+            {
+                // 相手の車載カメラ: 同じ取付・同じ画角で、相手の姿勢から描く (表示専用)
+                var c = m_Course.Data.camera;
+                m_RivalCam.transform.SetPositionAndRotation(
+                    RosFrame.ToUnity(m_RivalState[(int)F.X], m_RivalState[(int)F.Y], c.mount_height_m),
+                    RosFrame.YawPitch(m_RivalState[(int)F.Yaw], c.pitch_deg * Mathf.Deg2Rad));
+                m_RivalCam.Render();
+            }
             m_ReadbackBusy = true;
             AsyncGPUReadback.Request(m_Rt, 0, TextureFormat.RGB24, req => OnReadback(req, stamp));
         }
@@ -327,11 +410,17 @@ namespace Minicar
         void OnGUI()
         {
             if (m_Rt == null) return;
-            if (m_FullSensorView)
+            if (m_RvizMode && !m_FullSensorView)
+            {
+                var cams = new List<(Texture, string)> { (m_Rt, m_RivalState != null ? $"{m_OwnLabel}  /camera/image_raw" : "CameraView  /camera/image_raw") };
+                if (m_RivalState != null) cams.Add((m_RivalRt, $"{m_RivalLabel}  camera (view only)"));
+                m_Rviz.OnGUI(cams, Mathf.Clamp(m_Course.Data.camera.crop_top_frac, 0f, 0.6f));
+            }
+            else if (m_FullSensorView)
             {
                 GUI.DrawTexture(new Rect(0, 0, Screen.width, Screen.height), m_Rt, ScaleMode.ScaleToFit, false);
             }
-            else
+            else if (!m_RvizMode)
             {
                 float s = Mathf.Max(1f, Mathf.Floor(Screen.height * 0.45f / m_Rt.height));
                 var r = new Rect(10, Screen.height - m_Rt.height * s - 10, m_Rt.width * s, m_Rt.height * s);
@@ -339,7 +428,7 @@ namespace Minicar
             }
             string state = m_State == null ? "waiting /sim/render_state" : $"sim t={S(F.SimTime):F1}s";
             GUI.Label(new Rect(Screen.width - 520, 10, 510, 22),
-                      $"{state}   /camera/image_raw {m_PubRate:F1} Hz   [C] sensor view  [V] camera");
+                      $"{state}   /camera/image_raw {m_PubRate:F1} Hz   [L] layout  [C] sensor  [V] chase");
             if (m_State != null && m_RivalState != null)
             {
                 // レース表示: 走行距離で順位と差
@@ -357,6 +446,7 @@ namespace Minicar
         void OnDestroy()
         {
             if (m_Rt != null) m_Rt.Release();
+            if (m_RivalRt != null) m_RivalRt.Release();
         }
     }
 }

@@ -52,6 +52,20 @@ namespace Minicar
             BuildArrowSign();
             BuildLightRig();
             BuildVenueLighting();
+            MarkOverhead();
+        }
+
+        // 真上からの全景 (RvizLayout) で床と走行軌跡を隠すものは別レイヤにする
+        static readonly HashSet<string> kOverhead = new HashSet<string>
+        {
+            "CurtainRoof", "CurtainWDrop", "TunnelBarS", "TunnelBarN", "TunnelBarW", "TunnelBarE", "TunnelPost",
+            "LightBarEW", "LightBarNS", "StageLight", "ArrowTopBar", "ArrowHanger",
+        };
+
+        void MarkOverhead()
+        {
+            foreach (Transform t in m_Root)
+                if (kOverhead.Contains(t.name)) t.gameObject.layer = RvizLayout.OverheadLayer;
         }
 
         // ------------------------------------------------------------------
@@ -139,7 +153,8 @@ namespace Minicar
         {
             // 会場の床 (コースの外) とパンチカーペット (コース内)
             FloorRect("VenueFloor", -6f, -6f, 16f, 12f, -0.004f,
-                      Lit(kVenue, Speckle(128, 0.10f, 1), 0.2f, new Vector2(40, 40)));
+                      Lit(kVenue, Speckle(128, 0.10f, 1), 0.2f, new Vector2(40, 40)))
+                .layer = RvizLayout.SensorOnlyLayer;
             FloorRect("Carpet", -0.05f, -0.1f, 10.4f, 6.45f, 0f,
                       Lit(kCarpet, Speckle(256, 0.28f, 2), 0.0f, new Vector2(60, 40)));
         }

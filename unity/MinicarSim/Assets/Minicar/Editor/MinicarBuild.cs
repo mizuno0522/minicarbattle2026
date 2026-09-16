@@ -46,6 +46,8 @@ namespace Minicar.EditorTools
             // ビルドに確実に含めるため、アセットとして持っておく。
             Save(new Material(Shader.Find("Standard")), "Mat_Lit");
             Save(new Material(Shader.Find("Unlit/Texture")), "Mat_Unlit");
+            // 頂点色で塗る (走行軌跡・凡例バー)。Sprites/Default は両面・ライティングなし
+            Save(new Material(Shader.Find("Sprites/Default")), "Mat_VertexColor");
         }
 
         static void Save(Material m, string name)

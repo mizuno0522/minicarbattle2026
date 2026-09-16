@@ -5,6 +5,8 @@
 Unity が繋がっているドメインへ /sim/rival_state として転送する。
 
   python3 race_relay.py --src-domain 82 --dst-domain 81
+  python3 race_relay.py --src-domain 82 --dst-domain 81 --msg grid \
+      --src-topic /fusion/local_map --dst-topic /sim/rival_local_map
 
 各車は vehicle_sim + 車両スタック一式を自分のドメインで動かす (トピック名が
 絶対パスなので、ドメインで分けるのが一番確実)。Unity (1 本の TCP 接続) は
@@ -18,7 +20,10 @@ import argparse
 import rclpy
 from rclpy.context import Context
 from rclpy.executors import SingleThreadedExecutor
+from nav_msgs.msg import OccupancyGrid
 from std_msgs.msg import Float64MultiArray
+
+MSG_TYPES = {'state': Float64MultiArray, 'grid': OccupancyGrid}
 
 
 def main():
@@ -27,15 +32,18 @@ def main():
     ap.add_argument('--dst-domain', type=int, required=True)
     ap.add_argument('--src-topic', default='/sim/render_state')
     ap.add_argument('--dst-topic', default='/sim/rival_state')
+    ap.add_argument('--msg', choices=sorted(MSG_TYPES), default='state',
+                    help='state=描画状態 / grid=占有格子 (/fusion/local_map)')
     a = ap.parse_args()
+    msg_type = MSG_TYPES[a.msg]
 
     src_ctx, dst_ctx = Context(), Context()
     rclpy.init(context=src_ctx, domain_id=a.src_domain)
     rclpy.init(context=dst_ctx, domain_id=a.dst_domain)
     src = rclpy.create_node('race_relay_src', context=src_ctx)
     dst = rclpy.create_node('race_relay_dst', context=dst_ctx)
-    pub = dst.create_publisher(Float64MultiArray, a.dst_topic, 10)
-    src.create_subscription(Float64MultiArray, a.src_topic, pub.publish, 10)
+    pub = dst.create_publisher(msg_type, a.dst_topic, 10)
+    src.create_subscription(msg_type, a.src_topic, pub.publish, 10)
     src.get_logger().info(
         f'{a.src_topic}@{a.src_domain} → {a.dst_topic}@{a.dst_domain}')
 

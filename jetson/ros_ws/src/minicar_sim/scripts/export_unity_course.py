@@ -30,15 +30,16 @@ DEFAULT_OUT = os.path.join(REPO, 'unity', 'MinicarSim', 'Assets',
                            'StreamingAssets', 'course.json')
 
 
-def _sim_yaml():
+def _sim_yaml(node='vehicle_sim'):
     # install 側ではなく src 側の sim.yaml を読む (編集した値をそのまま使う)
     path = os.path.join(HERE, '..', 'config', 'sim.yaml')
     with open(path, 'r') as f:
-        return yaml.safe_load(f)['vehicle_sim']['ros__parameters']
+        return yaml.safe_load(f)[node]['ros__parameters']
 
 
 def build():
     p = _sim_yaml()
+    v = _sim_yaml('sim_viz')
     walls = [dict(x0=w[0], y0=w[1], x1=w[2], y1=w[3], color=c,
                   divider=(i == NARROW_DIVIDER_INDEX))
              for i, (w, c) in enumerate(zip(WALLS_M, WALL_COLORS))]
@@ -72,6 +73,11 @@ def build():
                     pitch_deg=float(p['cam_pitch_deg']),
                     crop_top_frac=float(p['cam_crop_top_frac']),
                     rate_hz=float(p['cam_rate_hz'])),
+        # RViz (sim_viz) と同じ表示仕様: 走行軌跡の速度色と凡例バー
+        viz=dict(speed_color_max_mps=float(v.get('speed_color_max_mps', 2.5)),
+                 trail_max_points=int(v.get('trail_max_points', 700)),
+                 trail_min_dist_m=float(v.get('trail_min_dist_m', 0.03)),
+                 legend_x=-0.75, legend_y0=1.20, legend_y1=4.20),
     )
 
 
