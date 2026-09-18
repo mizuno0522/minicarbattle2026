@@ -16,7 +16,7 @@ run_case () {
   pids=$(pgrep -f 'lib/[m]inicar'; pgrep -f 'bin/ros2 launch [m]inicar')
   [ -n "$pids" ] && kill -9 $pids
   sleep 3
-  ros2 launch minicar_sim sim.launch.py narrow_divider:=false arrow_dir:=center \
+  ros2 launch minicar_sim sim.launch.py narrow_divider:=true arrow_dir:=center \
       use_lidar:=true use_camera:=true fusion:=true qualify_laps:=99 rviz:=false \
       > /tmp/abl_$name.log 2>&1 &
   sleep 13
@@ -25,7 +25,7 @@ run_case () {
     sleep 1
   done
   python3 $WS/src/minicar_sim/scripts/bench_eval.py --laps 3 --timeout 200 \
-      --no-divider --out /tmp/abl_$name.json > /dev/null 2>&1
+      --out /tmp/abl_$name.json > /dev/null 2>&1
   python3 - "$name" <<'PY'
 import json, sys
 n = sys.argv[1]

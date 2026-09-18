@@ -201,8 +201,9 @@ WALLS_M = [
     (1.750, 4.261, 2.573, 4.736), (4.513, 4.743, 2.593, 4.743),
     (6.442, 4.743, 4.522, 4.743), (8.404, 4.743, 6.484, 4.743),
     # --- 内壁: ⑤狭い道 の仕切り (⑥矢印信号のゲート) ---
-    # ★予選ラウンドではこの仕切りが無い (矢印は進行方向のみ)。
-    #   default_course(narrow_divider=False) で外せる。
+    # レギュレーション △3 p.30-31: 「試走会/予選/決勝ラウンドすべてで設置予定」。
+    # 予選でも仕切りはある (予選で違うのは矢印信号だけ)。
+    #   default_course(narrow_divider=False) で外せる (仕切りなしの比較検証用)。
     (5.034, 5.557, 3.114, 5.557),
 ]
 
@@ -398,10 +399,9 @@ def default_course(use_shortcut=True, narrow_divider=True):
     use_shortcut=False        左端まで回り込む外周経路。
                               ③ライトかく乱ゾーンを通る。
 
-    narrow_divider=False      ⑤狭い道の中央仕切りを外す。
-                              **予選ラウンドの条件** (矢印は進行方向のみで、
-                              中央の仕切りが無い)。試走会と決勝では仕切りが
-                              あるので既定は True。
+    narrow_divider=False      ⑤狭い道の中央仕切りを外す (比較検証用)。
+                              仕切りは試走会/予選/決勝のすべてで設置される
+                              (レギュレーション △3 p.30-31) ので既定は True。
 
     壁は両ルートで共通なので、比較走行はルート指定を変えるだけでできる。
     """
@@ -414,7 +414,7 @@ def default_course(use_shortcut=True, narrow_divider=True):
 
     walls, colors = WALLS_M, WALL_COLORS
     if not narrow_divider:
-        # 予選: ⑤狭い道の中央仕切りが無い (色配列も添字を揃えて外す)
+        # 比較検証用: ⑤狭い道の中央仕切りを外す (色配列も添字を揃えて外す)
         walls = [w for i, w in enumerate(WALLS_M) if i != NARROW_DIVIDER_INDEX]
         colors = [c for i, c in enumerate(WALL_COLORS)
                   if i != NARROW_DIVIDER_INDEX]

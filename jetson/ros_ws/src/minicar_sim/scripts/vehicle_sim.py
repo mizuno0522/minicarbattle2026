@@ -154,7 +154,7 @@ class VehicleSim(Node):
         self.declare_parameter('publish_opponent_info', True)
         # 走行ルート: true=②坂道ショートカット経由(③ライトかく乱を通らない)
         self.declare_parameter('use_shortcut', True)
-        # 予選ラウンドは⑤狭い道の中央仕切りが無い (矢印は進行方向のみ)
+        # ⑤狭い道の中央仕切り。試走会/予選/決勝すべてで設置 (△3 p.30-31)。false は比較検証用
         self.declare_parameter('narrow_divider', True)
 
         # --- LiDAR (北陽 UST-20LX 相当) ---

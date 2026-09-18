@@ -22,7 +22,7 @@ import os
 import yaml
 
 from course import (WALLS_M, WALL_COLORS, NARROW_DIVIDER_INDEX, GIMMICK_AREAS,
-                    PARKING_SLOTS, ARROW_SIGN, LIGHT_POS, LIGHT_RIG)
+                    PARKING_SLOTS, ARROW_SIGN, LIGHT_POS, LIGHT_RIG, default_course)
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 REPO = os.path.normpath(os.path.join(HERE, '..', '..', '..', '..', '..'))
@@ -78,7 +78,16 @@ def build():
                  trail_max_points=int(v.get('trail_max_points', 700)),
                  trail_min_dist_m=float(v.get('trail_min_dist_m', 0.03)),
                  legend_x=-0.75, legend_y0=1.20, legend_y1=4.20),
+        # コース中心線 (閉ループ, [x0, y0, x1, y1, ...])。Unity のミニマップと
+        # 周回・ラップタイム・セクタ表示に使う。-route long で外周経路を選ぶ
+        centerline_shortcut=_centerline(True),
+        centerline_long=_centerline(False),
     )
+
+
+def _centerline(use_shortcut):
+    c = default_course(use_shortcut=use_shortcut).center
+    return [round(float(v), 3) for xy in c for v in xy]
 
 
 def main():

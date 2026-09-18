@@ -67,5 +67,7 @@ namespace Minicar
         public float tunnel_height_m;
         public CameraData camera;
         public VizData viz;
+        // コース中心線 (閉ループ, [x0, y0, x1, y1, ...])。ミニマップと周回・セクタ表示用
+        public float[] centerline_shortcut, centerline_long;
     }
 }

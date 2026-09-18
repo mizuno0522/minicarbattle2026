@@ -10,7 +10,7 @@ run_case () {
   pids=$(pgrep -f 'lib/[m]inicar'; pgrep -f 'bin/ros2 launch [m]inicar')
   [ -n "$pids" ] && kill -9 $pids
   sleep 3
-  ros2 launch minicar_sim sim.launch.py narrow_divider:=false arrow_dir:=center \
+  ros2 launch minicar_sim sim.launch.py narrow_divider:=true arrow_dir:=center \
       fusion:=true qualify_laps:=99 rviz:=false "$@" > /tmp/cc_$tag.log 2>&1 &
   sleep 13
   for i in 1 2; do

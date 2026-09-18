@@ -7,7 +7,8 @@
 レイを飛ばし、実コースの壁 (minicar_sim/scripts/course.py の WALLS_M、
 レギュレーション p.24 の 39 線分) までの距離を測る。
 
-出すもの (ルート shortcut / outer × 予選 (⑤仕切りなし) / 決勝 (仕切りあり)):
+出すもの (ルート shortcut / outer × 予選・決勝 (⑤仕切りあり。△3 p.30-31 で予選も設置) /
+        nodivider (仕切りなし。比較用)):
   - 各点の 左余裕 dl / 右余裕 dr / 通路幅 w = dl + dr / 参照線の中心ずれ (dl−dr)/2
   - 「w ≥ しきい値」の区間が全周の何 % か (台帳の 0.705 m と、他車幅ぶんを
     足した値の両方)
@@ -86,7 +87,7 @@ def profile(route, mode):
     pts = load_route(route)
     s, L, t, n = geometry(pts)
     walls = [w for i, w in enumerate(course.WALLS_M)
-             if mode == 'final' or i != course.NARROW_DIVIDER_INDEX]
+             if mode != 'nodivider' or i != course.NARROW_DIVIDER_INDEX]
     walls = np.asarray(walls, dtype=np.float64)
     dl = np.array([ray_dist(walls, p, +nn) for p, nn in zip(pts, n)])
     dr = np.array([ray_dist(walls, p, -nn) for p, nn in zip(pts, n)])
@@ -134,7 +135,7 @@ def summarize(pr):
     seg = np.diff(np.concatenate([s, [L]]))
     frac = lambda thr: float(seg[w >= thr].sum() / L * 100.0)  # noqa: E731
     print(f"\n=== ルート {pr['route']} / {pr['mode']} "
-          f"({'⑤仕切りあり' if pr['mode'] == 'final' else '⑤仕切りなし'}) "
+          f"({'⑤仕切りなし' if pr['mode'] == 'nodivider' else '⑤仕切りあり'}) "
           f"── 参照線 {len(w)} 点・1周 {L:.2f} m ===")
     print(f"  通路幅 w: min {w.min():.3f} / p10 {np.percentile(w, 10):.3f} / "
           f"中央値 {np.median(w):.3f} / max {w.max():.3f} m")
@@ -184,12 +185,13 @@ def write_csv(pr, path):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--route', choices=['shortcut', 'outer', 'all'], default='all')
-    ap.add_argument('--mode', choices=['qualify', 'final', 'all'], default='all')
+    ap.add_argument('--mode', choices=['qualify', 'final', 'nodivider', 'all'], default='all')
     ap.add_argument('--csv', default='',
                     help='CSV の出力先 (省略時 scratchpad/corridor_width_<route>_<mode>.csv)')
     a = ap.parse_args()
     routes = ['shortcut', 'outer'] if a.route == 'all' else [a.route]
-    modes = ['qualify', 'final'] if a.mode == 'all' else [a.mode]
+    # qualify と final は壁が同じ (どちらも仕切りあり) なので、all は片方と仕切りなしの比較を出す
+    modes = ['qualify', 'nodivider'] if a.mode == 'all' else [a.mode]
     for r in routes:
         for m in modes:
             pr = profile(r, m)

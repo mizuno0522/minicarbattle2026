@@ -21,9 +21,9 @@ import rclpy
 from rclpy.context import Context
 from rclpy.executors import SingleThreadedExecutor
 from nav_msgs.msg import OccupancyGrid
-from std_msgs.msg import Float64MultiArray
+from std_msgs.msg import Float64MultiArray, Int32
 
-MSG_TYPES = {'state': Float64MultiArray, 'grid': OccupancyGrid}
+MSG_TYPES = {'state': Float64MultiArray, 'grid': OccupancyGrid, 'int32': Int32}
 
 
 def main():

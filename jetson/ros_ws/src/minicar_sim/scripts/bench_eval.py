@@ -280,7 +280,7 @@ def main():
     ap.add_argument('--timeout', type=float, default=180.0)
     ap.add_argument('--warmup', type=float, default=4.0)
     ap.add_argument('--no-divider', action='store_true',
-                    help='⑤狭い道の中央仕切りが無い条件 (予選)')
+                    help='⑤狭い道の中央仕切りを外した条件 (比較検証用。予選でも仕切りはある)')
     ap.add_argument('--no-shortcut', action='store_true',
                     help='②坂道ショートカットを使わない外周経路 (全長が違う)')
     ap.add_argument('--out', default='/tmp/bench_run.json')

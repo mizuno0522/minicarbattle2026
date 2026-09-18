@@ -53,9 +53,9 @@ def apply_overrides(overrides):
 
 BASE_ARGS = dict(fusion='true', qualify_laps='99', rviz='false')
 SCEN = {
-    'qualify_nocam': dict(use_lidar='true', use_camera='false', narrow_divider='false', arrow_dir='center'),
-    'qualify_full':  dict(use_lidar='true', use_camera='true', narrow_divider='false', arrow_dir='center'),
-    'qualify_stuck': dict(use_lidar='true', use_camera='true', narrow_divider='false', arrow_dir='center',
+    'qualify_nocam': dict(use_lidar='true', use_camera='false', narrow_divider='true', arrow_dir='center'),
+    'qualify_full':  dict(use_lidar='true', use_camera='true', narrow_divider='true', arrow_dir='center'),
+    'qualify_stuck': dict(use_lidar='true', use_camera='true', narrow_divider='true', arrow_dir='center',
                           inject_stuck_at_s='18.0'),
 }
 

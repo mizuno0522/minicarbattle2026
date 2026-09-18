@@ -70,7 +70,7 @@ class Track:
 
     def __init__(self, route_name='shortcut', half_width=0.30,
                  rotate_rad=0.0, mirror=False, shift_xy=(0.0, 0.0),
-                 narrow_divider=False):
+                 narrow_divider=True):     # 仕切りは予選でも設置 (△3 p.30-31)
         with open(ROUTE_FILE) as f:
             data = yaml.safe_load(f)
         pts = np.asarray(data[route_name]['waypoints'], dtype=np.float64)

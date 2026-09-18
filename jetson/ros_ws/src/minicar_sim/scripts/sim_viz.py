@@ -97,7 +97,7 @@ class SimViz(Node):
         self.declare_parameter('vehicle_length_m', 0.47)
         self.declare_parameter('vehicle_width_m', 0.22)
         self.declare_parameter('use_shortcut', True)
-        # 予選ラウンドは⑤狭い道の中央仕切りが無い (矢印は進行方向のみ)
+        # ⑤狭い道の中央仕切り。試走会/予選/決勝すべてで設置 (△3 p.30-31)。false は比較検証用
         self.declare_parameter('narrow_divider', True)
         self.declare_parameter('wheelbase_m', 0.210)      # M-05
         self.declare_parameter('max_steer_rad', 0.42)     # 舵角いっぱい

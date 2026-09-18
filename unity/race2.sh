@@ -1,7 +1,7 @@
 #!/bin/bash
 # Unity で 2 台レース (青 vs 黄)。PC 1 台で動かす。
 #
-#   ./unity/race2.sh [周回数(既定 10)]
+#   ./unity/race2.sh [周回数(既定 3 = 予選と同じ 3 周の合計タイム勝負)]
 #
 # 青と黄はそれぞれ vehicle_sim + 車両スタック一式を別の ROS_DOMAIN_ID で動かす
 # (トピック名が絶対パスなので、ドメインで分けると 2 台がぶつからない)。
@@ -15,7 +15,7 @@
 #    純粋に「同じコースを同時に走ったらどちらが速いか」を見るもの。
 # Ctrl-C で全部止まる。ログは ~/.ros/log/race2_*.log
 # (set -u は ROS の setup.bash が未定義変数を参照するので使わない)
-LAPS="${1:-10}"
+LAPS="${1:-3}"
 BLUE_DOMAIN=81
 YELLOW_DOMAIN=82
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
@@ -27,7 +27,9 @@ source /opt/ros/humble/setup.bash
 source "$REPO/jetson/ros_ws/install/setup.bash"
 source "$HOME/ros2_unity_ws/install/setup.bash"
 
-COMMON="rviz:=false use_lidar:=true narrow_divider:=false arrow_dir:=center qualify_laps:=$LAPS unity_player:=none"
+# 予選の条件: ⑤狭い道の中央仕切りあり (レギュレーション p.30-31「試走会/予選/決勝すべてで設置」)、
+# ⑥矢印は進行方向のみ
+COMMON="rviz:=false use_lidar:=true narrow_divider:=true arrow_dir:=center qualify_laps:=$LAPS unity_player:=none"
 PIDS=()
 cleanup() {
   trap - INT TERM
@@ -71,13 +73,19 @@ python3 "$REPO/jetson/ros_ws/src/minicar_sim/scripts/race_relay.py" \
   --src-domain $YELLOW_DOMAIN --dst-domain $BLUE_DOMAIN --msg grid \
   --src-topic /fusion/local_map --dst-topic /sim/rival_local_map > "$LOG/race2_relay_grid.log" 2>&1 &
 PIDS+=($!)
+# 黄の周回数も転送する (Unity の Lap 表示とゴール判定を lap_counter と同じにする)
+python3 "$REPO/jetson/ros_ws/src/minicar_sim/scripts/race_relay.py" \
+  --src-domain $YELLOW_DOMAIN --dst-domain $BLUE_DOMAIN --msg int32 \
+  --src-topic /lap_count --dst-topic /sim/rival_lap_count > "$LOG/race2_relay_lap.log" 2>&1 &
+PIDS+=($!)
 
 # RECORD=~/Videos/race.mp4 ./unity/race2.sh で Unity の画面を録画 (ffmpeg が要る)
+# 録画はスタートのカウントダウンから始まる。起動直後から録るなら RECORD_FROM=start
 # UNITY_ARGS="-camghost" で車載カメラに相手の車を写さない (既定は写す)
 REC_ARGS=()
-[ -n "${RECORD:-}" ] && REC_ARGS=(-record "$RECORD" -recordfps "${RECORD_FPS:-30}" -recordwidth "${RECORD_WIDTH:-1280}")
+[ -n "${RECORD:-}" ] && REC_ARGS=(-record "$RECORD" -recordfps "${RECORD_FPS:-30}" -recordwidth "${RECORD_WIDTH:-1280}" -recordfrom "${RECORD_FROM:-countdown}")
 "$REPO/unity/MinicarSim/Build/MinicarSim.x86_64" -rosip 127.0.0.1 \
-  -ownlabel "BLUE (MPPI)" -rivallabel "YELLOW (PP)" "${REC_ARGS[@]}" ${UNITY_ARGS:-} \
+  -ownlabel "BLUE (MPPI)" -rivallabel "YELLOW (PP)" -laps "$LAPS" "${REC_ARGS[@]}" ${UNITY_ARGS:-} \
   -logFile "$LOG/race2_unity.log" &
 UNITY_PID=$!
 PIDS+=($UNITY_PID)
@@ -91,11 +99,11 @@ done
 ROS_DOMAIN_ID=$BLUE_DOMAIN timeout 30 ros2 topic echo --once /camera/image_raw --no-arr >/dev/null 2>&1
 sleep 2
 
-echo "スタート!"
+echo "スタート! (カウントダウン 5 秒)"
 # 2 台へ同時に /run (ドメインごとの ros2 topic pub だと到着が 2.7 秒ずれた)
 python3 "$REPO/jetson/ros_ws/src/minicar_sim/scripts/race_start.py" $BLUE_DOMAIN $YELLOW_DOMAIN
 
-echo "走行中 ($LAPS 周)。Unity の [V] で視点切替 (青 → 黄 → 俯瞰)。Ctrl-C で終了"
+echo "走行中 ($LAPS 周)。Unity の [L] で表示切替 (AI チャレンジ風 → RViz 風 → 追従)。Ctrl-C で終了"
 until grep -q "予選終了" "$LOG/race2_blue.log" && grep -q "予選終了" "$LOG/race2_yellow.log"; do sleep 1; done
 
 echo ""
