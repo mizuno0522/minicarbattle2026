@@ -173,6 +173,34 @@ def phase_g():
     run('G', 'G_endurance_lane0.66', 'qualify_nocam', 30, 0, {}, lane='0.66', timeout=30 * 20 + 60)
 
 
+def phase_h():
+    """狭所の回頭打ち切り (元の向きで止める) と、壁の高さ 30〜119 mm 反映後の回帰。"""
+    log('=== Phase H: 狭所の回頭打ち切り + 壁の高さ反映の回帰 ===')
+    ov.SCEN.update({'final_gate': dict(DIV, use_camera='true', arrow_dir='random')})
+    for i in range(4):
+        run('H', 'H_stuck5_map', 'qualify_nocam', 3, i, {}, stuck_xy=STUCK_XY)
+    for i in range(4):
+        run('H', 'H_stuck5_lane0.66', 'qualify_nocam', 3, i, {}, lane='0.66', stuck_xy=STUCK_XY)
+    for i in range(2):
+        run('H', 'H_entry_lane0.66', 'qualify_nocam', 3, i, {}, lane='0.66', stuck_xy=STUCK_ENTRY)
+    for scen, n in (('qualify_full', 2), ('qualify_tof', 2), ('qualify_stuck', 2), ('final_gate', 2)):
+        for i in range(n):
+            run('H', 'H_wallgap', scen, 3, i, {})
+
+
+def phase_i(tag='I'):
+    """脱出の再起動で向きと方向を保持する修正の確認。"""
+    log(f'=== Phase {tag}: 脱出の再起動保持の確認 ===')
+    for i in range(4):
+        run(tag, f'{tag}_stuck5_map', 'qualify_nocam', 3, i, {}, stuck_xy=STUCK_XY)
+    for i in range(4):
+        run(tag, f'{tag}_stuck5_lane0.66', 'qualify_nocam', 3, i, {}, lane='0.66', stuck_xy=STUCK_XY)
+    for i in range(2):
+        run(tag, f'{tag}_entry_lane0.66', 'qualify_nocam', 3, i, {}, lane='0.66', stuck_xy=STUCK_ENTRY)
+    for i in range(3):
+        run(tag, f'{tag}_stuck18s', 'qualify_stuck', 3, i, {})
+
+
 CONFIGS = [
     ('C0_null',        {}),
     ('C1_fnarrow060',  {'f_narrow': 0.60}),
@@ -217,6 +245,10 @@ def main():
             phase_f()
         elif ph == 'G':
             phase_g()
+        elif ph == 'H':
+            phase_h()
+        elif ph in ('I', 'J', 'K'):
+            phase_i(ph)
         elif ph == 'X':
             o = {}
             for kv in sys.argv[3:]:

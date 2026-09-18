@@ -325,8 +325,9 @@ class SimViz(Node):
         red_rgba = rgba(0.85, 0.13, 0.13)
         white_rgba = rgba(0.95, 0.95, 0.95)
         for i, (x0, y0, x1, y1) in enumerate(self.course.wall_segments()):
-            m.points.append(Point(x=float(x0), y=float(y0), z=0.045))
-            m.points.append(Point(x=float(x1), y=float(y1), z=0.045))
+            # 板は床から 30 mm 浮き、上端 約 120 mm (規約 p.34)。線は帯の中央の高さに置く
+            m.points.append(Point(x=float(x0), y=float(y0), z=0.075))
+            m.points.append(Point(x=float(x1), y=float(y1), z=0.075))
             is_red = (wall_colors is not None and i < len(wall_colors)
                       and wall_colors[i] == 'red')
             c = red_rgba if is_red else white_rgba

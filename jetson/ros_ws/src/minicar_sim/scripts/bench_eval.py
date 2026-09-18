@@ -83,6 +83,8 @@ class BenchEval(Node):
         self.body_min = 9.9
         self.body_clears = []
         self.body_touch_n = 0
+        self.body_contacts = 0       # 車体外周が壁に達した回数 (contacts は後軸 1 点 < 0.06 m で甘い)
+        self._body_in_contact = False
         self.stuck_since = None
         self.rescues = 0
         self.stuck_episodes = 0
@@ -193,6 +195,11 @@ class BenchEval(Node):
             self.body_clears.append(body)
             if body < 0.0:
                 self.body_touch_n += 1
+        if body < 0.0 and not self._body_in_contact:
+            self.body_contacts += 1
+            self._body_in_contact = True
+        elif body > 0.03:
+            self._body_in_contact = False
         nx, ny = -math.sin(yaw), math.cos(yaw)
         sl = surface_at(x + nx * 0.11, y + ny * 0.11)
         sr = surface_at(x - nx * 0.11, y - ny * 0.11)
@@ -272,6 +279,7 @@ class BenchEval(Node):
             min_clearance_m=round(self.min_clear, 3),
             clear_p10_m=round(float(np.nanpercentile(cl, 10)), 3),
             low_clear_s=round(self.low_clear_s, 2),
+            body_contacts=self.body_contacts,
             body_clear_min_m=round(self.body_min, 3),
             body_clear_p10_m=round(float(np.percentile(self.body_clears, 10)), 3) if self.body_clears else None,
             body_touch_frac=round(self.body_touch_n / max(1, len(self.body_clears)), 4),
