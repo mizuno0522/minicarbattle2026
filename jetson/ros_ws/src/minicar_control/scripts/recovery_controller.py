@@ -80,6 +80,12 @@ class RecoveryController(ControllerBase):
         # 「どちらの壁にも張り付いていない」とみなす左右 ToF の最小クリアランス。
         self.declare_parameter('tunnel_side_clear_m', 0.10)
         # --- 後退の切り上げ (幾何 + ヨー変化) ---
+        # 狭所 (⑤狭い道) での脱出: 左右 ToF の和 (= 通路幅) が narrow_width_m 未満なら
+        # 舵と回頭量を絞る。幅 0.65 m のレーンで 35 度回頭すると前端が約 0.17 m
+        # 横へ振れ、反対側の仕切りに寄る (sim: 車体外周 0.045 m)。0 で無効。
+        self.declare_parameter('narrow_width_m', 0.0)
+        self.declare_parameter('narrow_steer_amplitude', 0.35)
+        self.declare_parameter('narrow_yaw_change_rad', 0.20)
         self.declare_parameter('steer_preset_s', 0.15)      # 舵を切り切る待ち
         self.declare_parameter('target_yaw_change_rad', 0.61)   # 約35度
         self.declare_parameter('wheelbase_m', 0.210)   # M-05
@@ -110,6 +116,11 @@ class RecoveryController(ControllerBase):
         self.side_clear = float(p('tunnel_side_clear_m').value)
         self.preset_time = float(p('steer_preset_s').value)
         self.target_dyaw = float(p('target_yaw_change_rad').value)
+        self._steer_amp_cfg = float(p('steer_amplitude').value)
+        self._target_dyaw_cfg = self.target_dyaw
+        self.narrow_width = float(p('narrow_width_m').value)
+        self.narrow_steer_amp = float(p('narrow_steer_amplitude').value)
+        self.narrow_dyaw = float(p('narrow_yaw_change_rad').value)
         wb = float(p('wheelbase_m').value)
         steer_max = float(p('max_steer_rad').value)
         width = float(p('vehicle_width_m').value)
@@ -222,6 +233,14 @@ class RecoveryController(ControllerBase):
         self.entry_yaw = self.yaw
         self.attempt = 0
         self.escape_dir = self._choose_direction()
+        narrow = (self.narrow_width > 0.0
+                  and math.isfinite(self.tof_l) and math.isfinite(self.tof_r)
+                  and self.tof_l + self.tof_r < self.narrow_width)
+        self.steer_amp = self.narrow_steer_amp if narrow else self._steer_amp_cfg
+        self.target_dyaw = self.narrow_dyaw if narrow else self._target_dyaw_cfg
+        if narrow:
+            self.get_logger().warn(
+                f"狭所 (幅 {self.tof_l + self.tof_r:.2f} m): 舵 {self.steer_amp} / 回頭 {self.target_dyaw} rad に絞る")
         self._publish_done(False)
         self.get_logger().warn(
             f"スタック脱出開始 (逃げる方向={'左' if self.escape_dir > 0 else '右'})"

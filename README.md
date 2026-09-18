@@ -275,6 +275,7 @@ ros2 run rqt_image_view rqt_image_view
 |---|---|
 | [docs/regulation.md](docs/regulation.md) | レギュレーション要点と設計への反映 |
 | [docs/minicar2026_design_record.html](docs/minicar2026_design_record.html) | **設計記録（台帳 v2）** — 要求・アーキテクチャ・MPPI 制御モデル・検証の規律・試走会メニュー |
+| [docs/night2_2026-09-18_report.md](docs/night2_2026-09-18_report.md) | 予選「⑤狭い道の仕切りあり」の再評価 (244 本・997 周): 基準・耐久 300 周・⑤レーン幅の感度・掃引・狭所での脱出動作 |
 | [docs/architecture.md](docs/architecture.md) | ノード構成・トピック一覧・データフロー |
 | [docs/behavior_tree.md](docs/behavior_tree.md) | BehaviorTree の構造と拡張方法 |
 | [docs/hardware.md](docs/hardware.md) | 配線図・部品表・シリアルプロトコル |

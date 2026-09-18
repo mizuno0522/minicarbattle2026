@@ -288,6 +288,13 @@ class VehicleSim(Node):
         self._rough_frac = 0.0
         self.stuck_at = float(p('inject_stuck_at_s').value)
         self.stuck_dur = float(p('stuck_duration_s').value)
+        # 位置指定のスタック注入 (検証用): MINICAR_STUCK_AT_XY="x,y,t_min"。
+        # sim 時刻 t_min 以降に (x,y) の 0.20 m 以内へ初めて入った時に注入する
+        # (⑤狭い道の中など、時刻では狙えない場所用)。
+        self._stuck_xy = None
+        _sxy = os.environ.get('MINICAR_STUCK_AT_XY', '')
+        if _sxy:
+            self._stuck_xy = tuple(float(v) for v in _sxy.split(','))
         self.debug_motion = bool(p('debug_motion').value)
         self._dbg_t = 0.0
         self._dbg_wall0 = None
@@ -780,6 +787,11 @@ class VehicleSim(Node):
         self._dbg_steps += 1
 
         # --- スタックを注入して脱出動作を検証する ---
+        if self._stuck_xy is not None and self.sim_time >= self._stuck_xy[2] \
+                and math.hypot(self.x - self._stuck_xy[0], self.y - self._stuck_xy[1]) < 0.20:
+            self.stuck_at = self.sim_time
+            self.get_logger().warn(f'スタック注入 @({self.x:.2f},{self.y:.2f}) t={self.sim_time:.1f}')
+            self._stuck_xy = None
         stuck = (self.stuck_at > 0.0
                  and self.stuck_at <= self.sim_time < self.stuck_at + self.stuck_dur)
 

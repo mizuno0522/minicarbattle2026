@@ -80,6 +80,9 @@ class BenchEval(Node):
         self.contacts = 0
         self.in_contact = False
         self.min_clear = 9.9
+        self.body_min = 9.9
+        self.body_clears = []
+        self.body_touch_n = 0
         self.stuck_since = None
         self.rescues = 0
         self.stuck_episodes = 0
@@ -180,6 +183,16 @@ class BenchEval(Node):
         q = m.pose.pose.orientation
         yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y),
                          1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+        # 車体の輪郭で見た壁余裕 (上の clr は後軸の 1 点だけ)。後軸から -0.05 / +0.13 /
+        # +0.30 m に半径 0.095 m の 3 ディスクを置き、外周から壁までの距離を取る。
+        cx, cy = math.cos(yaw), math.sin(yaw)
+        body = min(self.course.clearance(x + cx * d, y + cy * d)
+                   for d in (-0.05, 0.13, 0.30)) - 0.095
+        self.body_min = min(self.body_min, body)
+        if self.finished_t is None:
+            self.body_clears.append(body)
+            if body < 0.0:
+                self.body_touch_n += 1
         nx, ny = -math.sin(yaw), math.cos(yaw)
         sl = surface_at(x + nx * 0.11, y + ny * 0.11)
         sr = surface_at(x - nx * 0.11, y - ny * 0.11)
@@ -259,6 +272,9 @@ class BenchEval(Node):
             min_clearance_m=round(self.min_clear, 3),
             clear_p10_m=round(float(np.nanpercentile(cl, 10)), 3),
             low_clear_s=round(self.low_clear_s, 2),
+            body_clear_min_m=round(self.body_min, 3),
+            body_clear_p10_m=round(float(np.percentile(self.body_clears, 10)), 3) if self.body_clears else None,
+            body_touch_frac=round(self.body_touch_n / max(1, len(self.body_clears)), 4),
             steer_jitter=round(float(np.sqrt(np.mean(np.diff(st) ** 2))), 4),
             yawrate_jitter=round(float(np.sqrt(np.mean(np.diff(yr) ** 2))), 4),
             ref_err_p95=round(float(np.nanpercentile(e, 95)), 4),

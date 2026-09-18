@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""予選 ⑤仕切りあり の再評価 (2026-09-18 夜 → 19 朝)。overnight.py の部品を使い回す。
+
+  python3 tools/sweep/night2.py A   基準の再保存 (全 6 シナリオ × 3、⑤仕切りあり)
+  python3 tools/sweep/night2.py N   ⑤レーン幅の感度 (0.70 / 0.65 / 0.60 m) と PP との A/B
+  python3 tools/sweep/night2.py S   ⑤の中でスタック注入 (位置指定)
+  python3 tools/sweep/night2.py B   耐久 30 周 × (地図どおり 5 本 + レーン 0.65 m 5 本)
+  python3 tools/sweep/night2.py C   パラメータ掃引 (地図どおり / レーン 0.65 m / ⑤内スタック)
+  python3 tools/sweep/night2.py X <label> key=val ...   追加の 1 構成 (C と同じ組)
+
+レーン幅と注入位置は環境変数 (MINICAR_NARROW_LANE_M / MINICAR_STUCK_AT_XY) で
+vehicle_sim と bench_eval の両方へ渡る。地図 (route.yaml) は変えない。
+結果は scratchpad/sweep/night2_results.jsonl。済みの (phase,label,scen,i) は飛ばすので再実行で再開できる。
+"""
+import os
+import shutil
+import subprocess
+import sys
+import json
+
+WS = '/home/jetson/ros_ws'
+sys.path.insert(0, f'{WS}/tools/sweep')
+import overnight as ov      # noqa: E402
+
+ov.OUT = f'{ov.SW}/night2_results.jsonl'
+ov.YAML_BAK = f'{ov.SW}/planning.yaml.night2.bak'
+DIV = dict(use_lidar='true', narrow_divider='true', arrow_dir='center')
+ov.SCEN.update({
+    'qualify_tof':   dict(DIV, use_lidar='false', use_camera='true'),
+    'nocam_pp':      dict(DIV, use_camera='false', use_mppi='false'),
+})
+STUCK_XY = '4.20,5.95,15.0'      # ⑤外側レーンの中ほど、2 周目
+log = ov.log
+
+
+def run(phase, label, scen, laps, i, overrides, lane=None, stuck_xy=None, timeout=None):
+    for k, v in (('MINICAR_NARROW_LANE_M', lane), ('MINICAR_STUCK_AT_XY', stuck_xy)):
+        if v:
+            os.environ[k] = str(v)
+        else:
+            os.environ.pop(k, None)
+    return ov.run(phase, label, scen, laps, i, overrides, timeout=timeout)
+
+
+def phase_a():
+    os.environ.pop('MINICAR_NARROW_LANE_M', None)
+    os.environ.pop('MINICAR_STUCK_AT_XY', None)
+    ov.phase_a()
+
+
+def phase_n():
+    log('=== Phase N: ⑤レーン幅の感度 ===')
+    for lane in ('0.70', '0.65', '0.60'):
+        for scen, n in (('qualify_nocam', 4), ('qualify_tof', 3), ('qualify_full', 3)):
+            for i in range(n):
+                run('N', f'lane{lane}', scen, 3, i, {}, lane=lane)
+    log('--- Pure Pursuit (use_mppi:=false) との A/B')
+    for lane in (None, '0.65'):
+        for i in range(3):
+            run('N', f'pp_lane{lane or "map"}', 'nocam_pp', 3, i, {}, lane=lane)
+
+
+def phase_s():
+    log('=== Phase S: ⑤の中でスタック注入 ===')
+    for lane in (None, '0.65'):
+        for i in range(5):
+            run('S', f'stuck5_lane{lane or "map"}', 'qualify_nocam', 3, i, {}, lane=lane, stuck_xy=STUCK_XY)
+
+
+def phase_b():
+    log('=== Phase B: 耐久 30 周 ===')
+    for lane in (None, '0.65'):
+        for i in range(5):
+            run('B', f'endurance_lane{lane or "map"}', 'qualify_nocam', 30, i, {}, lane=lane,
+                timeout=30 * 20 + 60)
+
+
+def config_set(label, o):
+    shutil.copy(ov.YAML_BAK, ov.YAML)
+    if o:
+        ov.apply_overrides(o)
+    log(f'--- {label}: {o}')
+    try:
+        for i in range(3):
+            run('C', label, 'qualify_nocam', 3, i, o)
+        for i in range(3):
+            run('C', label + '@lane0.65', 'qualify_nocam', 3, i, o, lane='0.65')
+        for i in range(2):
+            run('C', label + '@stuck5', 'qualify_nocam', 3, i, o, lane='0.65', stuck_xy=STUCK_XY)
+    finally:
+        shutil.copy(ov.YAML_BAK, ov.YAML)
+
+
+CTRL = f'{WS}/src/minicar_control/config/control.yaml'
+CTRL_BAK = f'{ov.SW}/control.yaml.night2.bak'
+STUCK_ENTRY = '4.85,5.95,15.0'   # ⑤レーンの入口すぐ (仕切りの先端の横)
+
+
+def phase_d(reps=3):
+    """狭所での脱出動作 (recovery_controller.narrow_width_m) の A/B。off/on を交互に回す。"""
+    log('=== Phase D: 狭所の脱出動作 A/B ===')
+    if not os.path.exists(CTRL_BAK):
+        shutil.copy(CTRL, CTRL_BAK)
+    base = open(CTRL_BAK, encoding='utf-8').read()
+    key = 'recovery_controller:\n  ros__parameters:\n'
+    assert base.count(key) == 1
+    try:
+        for i in range(reps):
+            for arm in ('off', 'on'):
+                txt = base if arm == 'off' else base.replace(key, key + '    narrow_width_m: 1.0\n')
+                open(CTRL, 'w', encoding='utf-8').write(txt)
+                lab = f'D_narrow_{arm}'
+                for j in range(2):
+                    run('D', lab + '@stuck5_lane0.65', 'qualify_nocam', 3, 2 * i + j, {}, lane='0.65', stuck_xy=STUCK_XY)
+                run('D', lab + '@entry_lane0.65', 'qualify_nocam', 3, i, {}, lane='0.65', stuck_xy=STUCK_ENTRY)
+                run('D', lab + '@stuck5_map', 'qualify_nocam', 3, i, {}, stuck_xy=STUCK_XY)
+                run('D', lab + '@stuck18s', 'qualify_stuck', 3, i, {})
+    finally:
+        open(CTRL, 'w', encoding='utf-8').write(base)
+
+
+def phase_e(reps=3):
+    """Phase D の追試: LiDAR なし (実 ToF)・⑤出口側・レーン幅 0.60/0.70 での off/on。"""
+    log('=== Phase E: 狭所の脱出動作 追試 ===')
+    base = open(CTRL_BAK, encoding='utf-8').read()
+    key = 'recovery_controller:\n  ros__parameters:\n'
+    try:
+        for i in range(reps):
+            for arm in ('off', 'on'):
+                txt = base if arm == 'off' else base.replace(key, key + '    narrow_width_m: 1.0\n')
+                open(CTRL, 'w', encoding='utf-8').write(txt)
+                lab = f'E_narrow_{arm}'
+                run('E', lab + '@tof_stuck5_lane0.65', 'qualify_tof', 3, i, {}, lane='0.65', stuck_xy=STUCK_XY)
+                run('E', lab + '@exit_lane0.65', 'qualify_nocam', 3, i, {}, lane='0.65', stuck_xy='3.40,5.93,15.0')
+                run('E', lab + '@stuck5_lane0.60', 'qualify_nocam', 3, i, {}, lane='0.60', stuck_xy=STUCK_XY)
+                run('E', lab + '@stuck5_lane0.70', 'qualify_nocam', 3, i, {}, lane='0.70', stuck_xy=STUCK_XY)
+    finally:
+        open(CTRL, 'w', encoding='utf-8').write(base)
+
+
+def phase_f():
+    """狭所切替を有効にした状態で、全 6 シナリオの回帰 (各 2 本)。"""
+    log('=== Phase F: 狭所切替 on での全シナリオ回帰 ===')
+    ov.SCEN.update({
+        'qualify_outer': dict(DIV, use_camera='true', use_shortcut='false'),
+        'final_gate':    dict(DIV, use_camera='true', arrow_dir='random'),
+    })
+    base = open(CTRL_BAK, encoding='utf-8').read()
+    key = 'recovery_controller:\n  ros__parameters:\n'
+    try:
+        open(CTRL, 'w', encoding='utf-8').write(base.replace(key, key + '    narrow_width_m: 1.0\n'))
+        for scen in ('qualify_full', 'qualify_tof', 'qualify_nocam', 'qualify_outer', 'qualify_stuck', 'final_gate'):
+            for i in range(2):
+                run('F', 'F_narrow_on', scen, 2 if scen == 'qualify_outer' else 3, i, {})
+    finally:
+        open(CTRL, 'w', encoding='utf-8').write(base)
+
+
+CONFIGS = [
+    ('C0_null',        {}),
+    ('C1_fnarrow060',  {'f_narrow': 0.60}),
+    ('C2_fnarrow090',  {'f_narrow': 0.90}),
+    ('C3_wwall_x15',   {'w_wall': 92.4}),
+    ('C4_wwall_half',  {'w_wall': 30.8}),
+    ('C5_wcte_x15',    {'w_cte': 39.5}),
+    ('C6_wcte_half',   {'w_cte': 13.2}),
+    ('C7_ay68',        {'ay_limit': 6.8, 'local_planner.ay_limit': 6.8}),
+    ('C8_ay76',        {'ay_limit': 7.6, 'local_planner.ay_limit': 7.6}),
+    ('C9_whead14',     {'w_head': 14.0}),
+    ('C10_K64',        {'n_samples': 64}),
+    ('C11_sigma008',   {'sigma_steer': 0.08}),
+    ('C0_null_again',  {}),
+]
+
+
+def main():
+    ph = sys.argv[1]
+    ov.DONE = ov.done_keys()
+    if not os.path.exists(ov.YAML_BAK):
+        shutil.copy(ov.YAML, ov.YAML_BAK)
+    log(f'night2 {ph} 開始 (済み {len(ov.DONE)} 件)。load {ov.loadavg()} desktop {ov.desktop_load()}%')
+    ov.ros_daemon_restart()
+    try:
+        if ph == 'A':
+            phase_a()
+        elif ph == 'N':
+            phase_n()
+        elif ph == 'S':
+            phase_s()
+        elif ph == 'B':
+            phase_b()
+        elif ph == 'C':
+            for label, o in CONFIGS:
+                config_set(label, o)
+        elif ph == 'D':
+            phase_d(int(sys.argv[2]) if len(sys.argv) > 2 else 3)
+        elif ph == 'E':
+            phase_e()
+        elif ph == 'F':
+            phase_f()
+        elif ph == 'X':
+            o = {}
+            for kv in sys.argv[3:]:
+                k, v = kv.split('=')
+                o[k] = float(v) if '.' in v else int(v)
+            config_set(sys.argv[2], o)
+    finally:
+        if ph in ('C', 'X'):
+            shutil.copy(ov.YAML_BAK, ov.YAML)
+        ov.benchmark.kill_stack()
+    log(f'NIGHT2_{ph}_DONE')
+
+
+if __name__ == '__main__':
+    main()

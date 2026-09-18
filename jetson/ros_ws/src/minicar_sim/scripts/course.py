@@ -36,6 +36,7 @@ PDF のベクター図形として抽出して再構成したもの。目視ト�
 座標系: 原点は図面左下 (▲基準)、x 右、y 上、単位 m。
 """
 
+import os
 import math
 
 import numpy as np
@@ -413,6 +414,16 @@ def default_course(use_shortcut=True, narrow_divider=True):
     center = np.vstack([center, center[:1]])   # 閉ループ
 
     walls, colors = WALLS_M, WALL_COLORS
+    # 感度確認用: 環境変数 MINICAR_NARROW_LANE_M で ⑤狭い道の外側レーン幅を指定する
+    # (仕切りを外壁 y=6.340 側へ寄せる)。図面読み取りのレーン幅 0.783 m は規約の
+    # 70 cm / 設計記録の 0.65 m より広い。地図 (route.yaml) は変えない = 実物が
+    # 地図より狭かった場合の再現。
+    lane = os.environ.get('MINICAR_NARROW_LANE_M', '')
+    if lane and narrow_divider:
+        x0, y0, x1, y1 = WALLS_M[NARROW_DIVIDER_INDEX]
+        yd = (y0 + 0.783) - float(lane)
+        walls = list(WALLS_M)
+        walls[NARROW_DIVIDER_INDEX] = (x0, yd, x1, yd)
     if not narrow_divider:
         # 比較検証用: ⑤狭い道の中央仕切りを外す (色配列も添字を揃えて外す)
         walls = [w for i, w in enumerate(WALLS_M) if i != NARROW_DIVIDER_INDEX]

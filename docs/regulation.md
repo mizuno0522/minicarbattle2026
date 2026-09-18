@@ -177,9 +177,10 @@
 
 | # | 内容 | 出典 | 影響 |
 |---|---|---|---|
-| 1 | ~~狭い道の中央仕切りは予選でも設置予定~~ → **2026-09-18 対応済み**: 予選の条件をすべて仕切りあり (`narrow_divider:=true`) に変更 (`unity/race2.sh`、`scenarios.yaml` の qualify_*、`tools/sweep/overnight.py`、`tools/ablation.sh`、`tools/camera_cost.sh`、`tools/mppi_isolated.py` の既定、`tools/corridor_width_profile.py`)。course.py / vehicle_sim / sim_viz の誤ったコメントも修正。`narrow_divider:=false` は比較検証用に残す | p.30-31 | **これ以前のベンチ結果 (ひと晩の錬成 150 本・耐久 300 周など) は仕切りなしの条件**。新条件と比べるときは基準値を取り直すこと |
+| 1 | ~~狭い道の中央仕切りは予選でも設置予定~~ → **2026-09-18 対応済み**: 予選の条件をすべて仕切りあり (`narrow_divider:=true`) に変更 (`unity/race2.sh`、`scenarios.yaml` の qualify_*、`tools/sweep/overnight.py`、`tools/ablation.sh`、`tools/camera_cost.sh`、`tools/mppi_isolated.py` の既定、`tools/corridor_width_profile.py`)。course.py / vehicle_sim / sim_viz の誤ったコメントも修正。`narrow_divider:=false` は比較検証用に残す | p.30-31 | **これ以前のベンチ結果 (ひと晩の錬成 150 本・耐久 300 周など) は仕切りなしの条件**。→ **2026-09-19 取り直し済み** (基準 6 シナリオ・耐久 300 周・掃引 13 構成、`docs/night2_2026-09-18_report.md`) |
 | 2 | 壁は床から 30〜120mm。sim (vehicle_sim / Unity) は 0〜89mm | p.34 | ToF・LiDAR の取付高さによって、見える/見えないが変わる |
 | 3 | ②坂道の寸法 100cm (p.24 では 110×60)。course.py の SLOPE 領域は約 167×86cm | p.24, p.27 | 路面判定・勾配の区間長 |
 | 4 | ④低μ路 (PTFE) は p.29 で 100×100cm 相当。course.py の MU_LOW は約 96×159cm | p.29 | △3 の変更ではない以前からの差 |
 | 5 | 試走会場の開場期間が p.6 (9/2〜12/4) と p.11 (9/2〜12/8) で食い違い | p.6, p.11 | 事務局に確認 |
+| 6 | ⑤狭い道のレーン幅。course.py (図面読み取り) は外側 0.783 m / 内側 0.814 m、p.24 は上下 70 / 70cm、設計記録は 0.65 m | p.24, p.30 | **未確定。** sim でレーンを 0.60〜0.70 m に狭めても走行は成立 (救済0・接触0) するが、車体外周の余裕は 0.20 → 0.13 m (@0.65) に減る。⑤内スタックからの脱出は現行動作だと 21 本中 8 本で車体が仕切りに触れる → `recovery_controller.narrow_width_m` で解消。詳細 `docs/night2_2026-09-18_report.md`。10/10 に内法幅を実測 |
 
