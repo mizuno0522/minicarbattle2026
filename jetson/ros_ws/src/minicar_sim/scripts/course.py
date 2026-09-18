@@ -367,6 +367,49 @@ PARKING_SLOTS = [
 ]
 
 
+# =====================================================================
+# 寸法の較正 (2026-09-19)。上の座標は p.24 の図形を PDF から抜いて全幅 1030cm に
+# 一様スケールしたものだが、p.24 は寸法と比例しない模式図で、縦方向が合っていなかった:
+#   レーン幅 (壁〜壁)  図形 1.36 / 1.32 / 1.53 / 1.60 m  ←→ 記載寸法はすべて 140cm (計 560cm)
+#   ⑤狭い道           図形 0.81 / 0.78 m               ←→ 記載寸法 70 / 70cm
+# 判定に使う寸法は記載値から取る (図形は位相と x の配置だけを信じる)。
+# y を区分線形で写す: 駐車枠の下端 0 / 下辺 0.50 / 仕切り 1.90, 3.30, 4.70 /
+# ⑤仕切り 5.40 / 上辺 6.10。上辺は図形では 8cm 傾いているので 6.10 に揃える。
+# x は寸法記載が飛び飛びで図形と突き合わせ切れないので触っていない (③の U ターン部は
+# 図形 1.58 m ←→ 記載 190cm の差が残る。予選のショートカット経路は通らない)。
+# =====================================================================
+_Y_ANCHORS = ((0.000, 0.00), (0.533, 0.50), (1.893, 1.90), (3.215, 3.30),
+              (4.743, 4.70), (5.557, 5.40), (6.290, 6.10))
+
+
+def fix_y(y):
+    """図形から読んだ y [m] を、記載寸法に合わせた y へ写す。"""
+    return round(float(np.interp(y, [a for a, _ in _Y_ANCHORS],
+                                 [b for _, b in _Y_ANCHORS])), 3)
+
+
+WALLS_DRAWN_M = list(WALLS_M)          # 較正前 (図形そのまま)。比較用に残す
+WALLS_M = [(x0, fix_y(y0), x1, fix_y(y1)) for x0, y0, x1, y1 in WALLS_M]
+_WAYPOINTS_SHORTCUT = [(x, fix_y(y)) for x, y in _WAYPOINTS_SHORTCUT]
+_WAYPOINTS_LONG = [(x, fix_y(y)) for x, y in _WAYPOINTS_LONG]
+_FEATURES_SHORTCUT = {k: (x, fix_y(y)) for k, (x, y) in _FEATURES_SHORTCUT.items()}
+_FEATURES_LONG = {k: (x, fix_y(y)) for k, (x, y) in _FEATURES_LONG.items()}
+PARKING_SLOTS = [(n, c, x0, fix_y(y0), x1, fix_y(y1))
+                 for n, c, x0, y0, x1, y1 in PARKING_SLOTS]
+LIGHT_POS = (LIGHT_POS[0], fix_y(LIGHT_POS[1]), LIGHT_POS[2])
+ARROW_SIGN = dict(ARROW_SIGN, post_y=tuple(fix_y(v) for v in ARROW_SIGN['post_y']))
+# ギミック領域のうち寸法の記載があるものは記載値で置く:
+#   ④滑り板 (100)x(50+50)cm: 上辺から 90cm 下が北端、右の芝 (85)cm を残す (p.24 / p.29)
+#   ②坂道 110 x 60cm (p.24 △1、p.27): L2/L3 仕切りの切れ目の中央に置く
+_SPEC_AREAS = {
+    'MU_LOW': (8.45, 4.20, 9.45, 5.20),
+    'SLOPE':  (6.425, 3.00, 7.525, 3.60),
+}
+GIMMICK_AREAS = tuple(
+    (n, *_SPEC_AREAS[n]) if n in _SPEC_AREAS else (n, x0, fix_y(y0), x1, fix_y(y1))
+    for n, x0, y0, x1, y1 in GIMMICK_AREAS)
+
+
 def _resample(poly, step=0.06):
     """ポリラインを等間隔にリサンプルして滑らかにする。"""
     poly = np.asarray(poly, dtype=np.float64)
@@ -415,13 +458,13 @@ def default_course(use_shortcut=True, narrow_divider=True):
 
     walls, colors = WALLS_M, WALL_COLORS
     # 感度確認用: 環境変数 MINICAR_NARROW_LANE_M で ⑤狭い道の外側レーン幅を指定する
-    # (仕切りを外壁 y=6.340 側へ寄せる)。図面読み取りのレーン幅 0.783 m は規約の
-    # 70 cm / 設計記録の 0.65 m より広い。地図 (route.yaml) は変えない = 実物が
+    # (仕切りを外壁 y=6.10 側へ寄せる)。既定は記載寸法の 0.70 m (壁芯)。内法は板厚と
+    # 支柱の張り出しで 0.66〜0.68 m になり得る。地図 (route.yaml) は変えない = 実物が
     # 地図より狭かった場合の再現。
     lane = os.environ.get('MINICAR_NARROW_LANE_M', '')
     if lane and narrow_divider:
         x0, y0, x1, y1 = WALLS_M[NARROW_DIVIDER_INDEX]
-        yd = (y0 + 0.783) - float(lane)
+        yd = 6.10 - float(lane)             # 外壁 (上辺) からレーン幅だけ内側
         walls = list(WALLS_M)
         walls[NARROW_DIVIDER_INDEX] = (x0, yd, x1, yd)
     if not narrow_divider:

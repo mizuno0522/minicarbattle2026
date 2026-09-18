@@ -182,7 +182,9 @@ namespace Minicar
 
                 float mx = (w.x0 + w.x1) * 0.5f, my = (w.y0 + w.y1) * 0.5f;
                 bool inTunnel = tunnel != null && Inside(tunnel, mx, my, 0f);
-                var go = Box($"Wall{i:00}_{w.color}", mid + Vector3.up * (d.wall_height_m * 0.5f),
+                // 板は床から wall_base_m (30 mm) 浮いている (規約 p.34)。上端 = base + height。
+                float wallTop = d.wall_base_m + d.wall_height_m;
+                var go = Box($"Wall{i:00}_{w.color}", mid + Vector3.up * (d.wall_base_m + d.wall_height_m * 0.5f),
                              new Vector3(d.wall_thickness_m, d.wall_height_m, len), rot,
                              inTunnel ? (w.color == "red" ? redDark : whiteDark) : (w.color == "red" ? red : white));
                 if (w.divider) Divider = go;
@@ -190,8 +192,8 @@ namespace Minicar
                 // 内周の暗幕 (区域の内側に完全に入っている壁 = 八角の内コーナー)
                 bool innerWall = tunnel != null && Inside(tunnel, w.x0, w.y0, -0.05f) && Inside(tunnel, w.x1, w.y1, -0.05f);
                 if (innerWall)
-                    Box($"TunnelInnerSheet{i:00}", mid + Vector3.up * (d.wall_height_m + (d.tunnel_height_m - d.wall_height_m) * 0.5f),
-                        new Vector3(0.004f, d.tunnel_height_m - d.wall_height_m, len), rot, velvet);
+                    Box($"TunnelInnerSheet{i:00}", mid + Vector3.up * (wallTop + (d.tunnel_height_m - wallTop) * 0.5f),
+                        new Vector3(0.004f, d.tunnel_height_m - wallTop, len), rot, velvet);
             }
 
             if (tunnel != null) BuildTunnel(tunnel, velvet);

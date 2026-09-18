@@ -30,7 +30,7 @@ ov.SCEN.update({
     'qualify_tof':   dict(DIV, use_lidar='false', use_camera='true'),
     'nocam_pp':      dict(DIV, use_camera='false', use_mppi='false'),
 })
-STUCK_XY = '4.20,5.95,15.0'      # ⑤外側レーンの中ほど、2 周目
+STUCK_XY = '4.20,5.75,15.0'      # ⑤外側レーンの中ほど、2 周目 (9/19 の寸法較正後の座標)
 log = ov.log
 
 
@@ -94,7 +94,7 @@ def config_set(label, o):
 
 CTRL = f'{WS}/src/minicar_control/config/control.yaml'
 CTRL_BAK = f'{ov.SW}/control.yaml.night2.bak'
-STUCK_ENTRY = '4.85,5.95,15.0'   # ⑤レーンの入口すぐ (仕切りの先端の横)
+STUCK_ENTRY = '4.85,5.75,15.0'   # ⑤レーンの入口すぐ (仕切りの先端の横)
 
 
 def phase_d(reps=3):
@@ -132,7 +132,7 @@ def phase_e(reps=3):
                 open(CTRL, 'w', encoding='utf-8').write(txt)
                 lab = f'E_narrow_{arm}'
                 run('E', lab + '@tof_stuck5_lane0.65', 'qualify_tof', 3, i, {}, lane='0.65', stuck_xy=STUCK_XY)
-                run('E', lab + '@exit_lane0.65', 'qualify_nocam', 3, i, {}, lane='0.65', stuck_xy='3.40,5.93,15.0')
+                run('E', lab + '@exit_lane0.65', 'qualify_nocam', 3, i, {}, lane='0.65', stuck_xy='3.40,5.74,15.0')
                 run('E', lab + '@stuck5_lane0.60', 'qualify_nocam', 3, i, {}, lane='0.60', stuck_xy=STUCK_XY)
                 run('E', lab + '@stuck5_lane0.70', 'qualify_nocam', 3, i, {}, lane='0.70', stuck_xy=STUCK_XY)
     finally:
@@ -155,6 +155,22 @@ def phase_f():
                 run('F', 'F_narrow_on', scen, 2 if scen == 'qualify_outer' else 3, i, {})
     finally:
         open(CTRL, 'w', encoding='utf-8').write(base)
+
+
+def phase_g():
+    """寸法較正 (レーン 140cm・⑤ 70/70cm) 後の確認。基準の再保存は Phase A を先に回す。"""
+    log('=== Phase G: 寸法較正後の確認 ===')
+    for i in range(3):
+        run('G', 'G_lane0.66', 'qualify_nocam', 3, i, {}, lane='0.66')
+    for i in range(2):
+        run('G', 'G_lane0.66', 'qualify_tof', 3, i, {}, lane='0.66')
+    for i in range(3):
+        run('G', 'G_stuck5_map', 'qualify_nocam', 3, i, {}, stuck_xy=STUCK_XY)
+    for i in range(3):
+        run('G', 'G_stuck5_lane0.66', 'qualify_nocam', 3, i, {}, lane='0.66', stuck_xy=STUCK_XY)
+    for i in range(2):
+        run('G', 'G_endurance_map', 'qualify_nocam', 30, i, {}, timeout=30 * 20 + 60)
+    run('G', 'G_endurance_lane0.66', 'qualify_nocam', 30, 0, {}, lane='0.66', timeout=30 * 20 + 60)
 
 
 CONFIGS = [
@@ -199,6 +215,8 @@ def main():
             phase_e()
         elif ph == 'F':
             phase_f()
+        elif ph == 'G':
+            phase_g()
         elif ph == 'X':
             o = {}
             for kv in sys.argv[3:]:
