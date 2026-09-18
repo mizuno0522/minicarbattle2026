@@ -3,8 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ミニカーバトル設計記録</title>
-<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Zen+Kaku+Gothic+New:wght@400;500;700;900&family=Barlow+Semi+Condensed:wght@500;600;700&display=swap" rel="stylesheet"><style>
+<title>ミニカーバトル設計記録</title><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Zen+Kaku+Gothic+New:wght@400;500;700;900&family=Barlow+Semi+Condensed:wght@500;600;700&display=swap" rel="stylesheet"><style>
   :root{
     --paper:#E6EAEC; --card:#F6F8F9; --ink:#14202A; --soft:#51636F;
     --line:#C2CBD1; --line-strong:#8D9BA5;
@@ -193,7 +192,6 @@
 </style>
 </head>
 <body>
-
 <header class="hero">
   <div class="wrap">
     <p class="kicker">トヨタ技術会</p>
@@ -204,7 +202,7 @@
       <div class="fact"><div class="v">1.74<em>倍</em></div><div class="k">摩擦上限 ÷ 幾何上限（R=0.42 m）＝ Pure Pursuit が捨てていた余地</div></div>
       <div class="fact"><div class="v">0.39 → 0.09</div><div class="k">低速縮退しきい値 [m/s]。弧長刻みで 4.3 倍押し下げ</div></div>
       <div class="fact"><div class="v">300<em>周</em></div><div class="k">耐久 30周×10本で <b>救済0・脱出0・接触0</b>（sim・<b>⑤仕切りあり</b>で 9/19 に取り直し。うち 150周は⑤レーン 0.65 m）</div></div>
-      <div class="fact"><div class="v">2.6 &lt; 3.0<em>s</em></div><div class="k">自力脱出の予算 ＜ 救済の発火条件。規約で裏が取れた</div></div>
+      <div class="fact"><div class="v">2.45 &lt; 3.0<em>s</em></div><div class="k">自力脱出の予算 ＜ 救済の発火条件。規約で裏が取れた（✎ 実装は 1.65 s）</div></div>
     </div>
   </div>
 </header>
@@ -287,8 +285,8 @@
       </table>
     </div>
     <div class="gap ok">
-      <h4>★Q4（最悪実行時間）の裏が取れた — 設計値 2.6 s は規約の 3.0 s と整合する</h4>
-      <p>脱出の時間予算は <b>検出 0.8 s ＋ 脱出 1.80 s ＝ 2.6 s</b> で設計してある。規約の救済発火は<b>「3秒以上スタック」</b>なので、2.6 s &lt; 3.0 s は<b>規約から導かれる合格線</b>だった（v1 では根拠を「救済 3.0 s」と書いていたが、一次資料で確認したのは今回が初めて）。</p>
+      <h4>★Q4（最悪実行時間）の裏が取れた — 設計値 2.45 s は規約の 3.0 s と整合する</h4>
+      <p>脱出の時間予算は <b>検出 0.8 s ＋ 脱出 1.65 s ＝ 2.45 s</b> で設計してある（✎ <b>2026-09-18 訂正</b>：本記録は脱出1サイクルを 1.80 s と書いていたが、実装（<code>recovery_controller.py</code>）は <b>1.65 s</b>。<code>docs/migration.md</code> と照合して直した ── <b>設計値を実装から確認せずに引き写していた</b>）。規約の救済発火は<b>「3秒以上スタック」</b>なので、2.45 s &lt; 3.0 s は<b>規約から導かれる合格線</b>だった（v1 では根拠を「救済 3.0 s」と書いていたが、一次資料で確認したのは今回が初めて）。</p>
       <p>同時に、規約は発火条件を <b>「前後進の繰り返し」</b>と書いている。⇒ <b>脱出動作が往復するだけで3秒経つと、それ自体が救済になる。</b>脱出は「1往復で抜ける」設計でなければならず、リトライ前提の設計は規約上そのまま失点になる。</p>
     </div>
 
@@ -462,7 +460,7 @@
 
   <div class="block">
     <h2 class="sec">★実装が設計を訂正した箇所 — 索引</h2>
-    <p class="lede">v2 の設計値のうち <b>8件</b>が実装・実測で覆った。<b>うち2件は「機構が原理的に発動しない」型で、走行ゼロのコスト分解と陽性対照だけで検出できた</b> ── 3段の漏斗の狙いどおり。本文には ✎ 印で当該箇所に直接書いてある。</p>
+    <p class="lede">v2 の設計値のうち <b>12件</b>が実装・実測で覆った（#9〜#12 は 2026-09-18 に repo ドキュメントと照合して追加）。<b>うち2件は「機構が原理的に発動しない」型で、走行ゼロのコスト分解と陽性対照だけで検出できた</b> ── 3段の漏斗の狙いどおり。本文には ✎ 印で当該箇所に直接書いてある。</p>
     <div class="scroll">
       <table class="tbl">
         <thead><tr><th>#</th><th>項目</th><th>設計値 → 実装値</th><th>なぜ覆ったか</th><th>在処</th></tr></thead>
@@ -475,6 +473,10 @@
           <tr><td class="n">6</td><td>wall_sdf_node</td><td class="n">独立ノード → <b>controller 内で距離変換</b></td><td>2688 セルの EDT はマイクロ秒。float 格子を 15 Hz でシリアライズする往復のほうが高い</td><td>アーキテクチャ ノード表</td></tr>
           <tr><td class="n">7</td><td>O(1) 最近傍格子</td><td class="n">新設 → <b>不要</b></td><td><code>route_guide</code> が車体座標の前方断片 17 点を既に出しており総当たりで足りる</td><td>SS2・F2</td></tr>
           <tr class="hi"><td class="n">8</td><td><b>w_head</b>（向き誤差の重み）</td><td class="n">25 → <b>10</b></td><td>ヘアピンで向き誤差項が横誤差項と競合し、切り込みが遅れて壁に寄っていた。sim 3周 42.8 → <b>38.3 s</b>・接触 3 → 0・舵ジッタ −10%（9/13 夜の掃引。σ・LPF・N<sub>eff</sub>・平滑窓・出力 EMA・地平延長は全て不採用 ── 下の ✅ 追記）</td><td>M4 重み表・現在地 ✅</td></tr>
+          <tr class="hi"><td class="n">9</td><td><b>脱出1サイクル</b></td><td class="n">1.80 s → <b>1.65 s</b><br>（Q4 は 2.6 → <b>2.45 s</b>）</td><td>実装（<code>recovery_controller.py</code>）は後退・回頭・確認で 1.65 s。<b>設計値を実装から確認せずに引き写していた</b> ── 規約の 3.0 s に対する余裕は 0.40 → 0.55 s に増える</td><td>概要 Q4・M7 図6</td></tr>
+          <tr class="hi"><td class="n">10</td><td><b>スレッド優先度の帯表</b></td><td class="n">BT 10 → <b>20 Hz</b>、<code>route_guide</code> 15 → <b>20 Hz</b>、<code>arduino_bridge</code> 60 → <b>100 Hz</b>、<code>odometry_node</code> 60 → <b>50 Hz</b></td><td><b>周期で順序を決める表を、周期を確認せずに書いていた。</b>BT が帯 C の最下位から最上位相当へ動く（ただし依存関係を理由に1つ下に置き直した）</td><td>アーキテクチャ 帯表 ✎</td></tr>
+          <tr><td class="n">11</td><td>LiDAR 喪失時の縮退</td><td class="n"><b>走行不能</b> → <b>自己位置が劣化</b></td><td>現物未着のまま <code>use_lidar:=false</code> で sim <code>qualify_tof</code> 38.6 s・救済0・接触0。<b>「唯一の単一障害点」を測る前に書いていた</b></td><td>アーキテクチャ センサ表 ✎</td></tr>
+          <tr><td class="n">12</td><td>a<sub>x,pure</sub> 5.00 m/s²（拘束3）</td><td class="n">式だけ → <b>実測の裏が付いた</b></td><td>M-05 は前輪駆動で、4 m/s² の加速中は旋回半径が 0.58 → 0.73 m、5 m/s² で 1.12 m に膨らむ。<b>a<sub>y,limit</sub> を 86 % に留めた判断の物理的な根拠</b></td><td>M1 ✅</td></tr>
         </tbody>
       </table>
     </div>
@@ -490,6 +492,10 @@
     <div class="gap hot">
       <h4>⚠️ sim の数値はすべて相対比較専用 — 較正3項目（10/10）が唯一のブロッカー</h4>
       <p>μ は材質見積り、タイヤ径・総減速比・舵の実現率は未実測。<b>MPPI ではロールアウトが車両モデルそのもの</b>なので、ここがずれると全部ずれる。sim で出た 38.8 s も 0.160 m も<b>「同じ sim の上での相対」</b>であって実車の予測ではない（M9）。</p>
+    </div>
+    <div class="gap">
+      <h4>⚠️ repo ドキュメント間の食い違いが1件、未解消（2026-09-18）</h4>
+      <p>BT の単体試験の本数が <code>docs/setup.md</code> では <b>21/21 件成功</b>、<code>docs/behavior_tree.md</code> では <b>26 シナリオを検証</b>と書かれている。どちらが現物かは <code>test_tree.py</code> を走らせれば1分で分かる ── <b>本記録は「26 シナリオ」を根拠に BT の網羅性を語っていない</b>ので判断には影響しないが、<b>出所の食い違う数字を放置しない</b>という規律から未解消として挙げておく。試走会までに片付ける。</p>
     </div>
     <div class="gap hot">
       <h4>⚠️ G1 合格線2（他ノード ≥ 29.5 Hz）はまだ黄色</h4>
@@ -565,6 +571,8 @@
     <div class="gap">
       <h4>④ 較正3項目（M0 理由①・Phase 2）</h4>
       <p>舵の実現率とサーボ時定数／μ／タイヤ径・総減速比。<b>MPPI の可否がこれ1つに掛かっている。</b></p>
+      <p>✎ <b>2026-09-18 追記 — 距離の換算定数が3つとも未実測だった。</b><code>距離 = パルス数 ÷ pulses_per_motor_rev ÷ gear_ratio_total × π × tire_diameter_m</code> の3つは、<code>tire_diameter_m 0.060</code>（★暫定・M シャーシの呼び値）、<code>gear_ratio_total 8.27</code>（★<b>TT-02 の値のまま。M-05 のギヤを数え直していない</b>）、<code>pulses_per_motor_rev 2.0</code>（★モータの極対数で決まるので要実測）。</p>
+      <p>⇒ これは<b>「m」の付く実測値すべてに乗る</b> ── 壁余裕・cte・脱出の後退量 0.229 m は<b>オドメトリのスケールを信じた値</b>である。<b>周回タイムだけはスケールに依らない</b>（同じ周を回るので）ため、いま比較に使っているタイム基準は無事だが、<b>距離の絶対値を根拠にした判断は S2 の 5.00 m 直進較正まで保留</b>。<code>docs/hardware.md</code>。</p>
     </div>
   </div>
 
@@ -621,7 +629,7 @@
           <tr class="hi"><td>Q1</td><td>応答性</td><td class="n">solve p95 &lt; 20 ms<br>周期 ≥ 29.5 Hz</td><td>Jetson 実機で <code>bench_mppi</code> 相当を (K,N) 掃引</td></tr>
           <tr><td>Q2</td><td>安全余裕</td><td class="n">壁余裕 ≥ 0.123 m</td><td>自車半幅 0.095 ＋ ヨー張り出し p90 0.028（M6）</td></tr>
           <tr><td>Q3</td><td>確定性</td><td class="n">同一 seed で bit-exact</td><td>ソルバを ROS 非依存の純関数に閉じ込め、seed を引数化</td></tr>
-          <tr><td>Q4</td><td>最悪実行時間</td><td class="n">検出 0.8 ＋ 脱出 1.80 ＝ 2.6 s &lt; 3.0 s</td><td>脱出はルールベースなので設計時に確定する</td></tr>
+          <tr><td>Q4</td><td>最悪実行時間</td><td class="n">検出 0.8 ＋ 脱出 1.65 ＝ 2.45 s &lt; 3.0 s ✎</td><td>脱出はルールベースなので設計時に確定する</td></tr>
           <tr><td>Q5</td><td>追従精度</td><td class="n">参照線偏差 p95 ≤ 0.195 m</td><td>⚠️ <b>内訳が追えない</b>：コリドー半幅 0.300 − 壁下限 0.123 ＝ <b>0.177</b> で式が合わない。0.195 は v1 から引き継いだ値（現在地タブ）。実測は MPPI 0.160／PP 0.225 なので<b>どちらの線でも合否は変わらない</b></td></tr>
           <tr><td>Q6</td><td>可用性</td><td class="n">制御は LiDAR 系だけで成立<br>カメラ欠落でタイム悪化なし</td><td>✎ <b>2026-09-13 更新。</b>C5 の変更でカメラは<b>制御パスに入らない</b>ので自明に成立する。実測（同一コード・現行設定）：nocam <b>38.4 s</b> ／ 全センサ <b>40.6 s</b> ── カメラ搭載で 2.2 s 遅いのは描画・録画の負荷。<b>旧記載の 70.35／71.15 s は速度追い込み前の古い基準</b> <span class="st st-ok">達成</span></td></tr>
         </tbody>
@@ -777,7 +785,7 @@
       <table class="tbl">
         <thead><tr><th>センサ</th><th class="n">諸元</th><th>担当する量</th><th>予選</th><th>決勝</th><th>失ったときの縮退</th></tr></thead>
         <tbody>
-          <tr class="hi"><td>LiDAR UST-20LX</td><td class="n">270° / 0.25° / 40 Hz</td><td>自己位置・境界・他車</td><td>○</td><td>○</td><td><b>走行不能</b>（唯一の単一障害点）</td></tr>
+          <tr class="hi"><td>LiDAR UST-20LX<br><small>⚠️ <b>現物未着</b>（2026-08-16 時点）</small></td><td class="n">270° / 0.25° / 40 Hz</td><td>自己位置・境界・他車</td><td>○</td><td>○</td><td>✎ <b>走行不能ではなかった</b> ── <code>use_lidar:=false</code>（ToF×4 ＋ 超音波×2 ＋ カメラ）で sim <code>qualify_tof</code> <b>38.6 s・救済0・接触0</b>。ただし自己位置は劣化する</td></tr>
           <tr><td>IMU MPU-9250</td><td class="n">I2C・ヨーレート</td><td>姿勢の予測・スタック判定</td><td>○</td><td>○</td><td>自己位置の予測が粗くなる</td></tr>
           <tr><td>車輪速（RPM）</td><td class="n">ホール</td><td>縦速度</td><td>○</td><td>○</td><td>スタック判定を IMU 単独に縮退</td></tr>
           <tr><td>ToF VL53L1X × 4</td><td class="n">〜4 m<br>前方45°×2・左右×2</td><td>至近距離の壁（LiDAR 死角）。<b>前方と真横のみ</b></td><td>○</td><td>○</td><td>SDF の最小値で代替</td></tr>
@@ -785,6 +793,12 @@
           <tr><td>カメラ IMX219 魚眼</td><td class="n">30 Hz</td><td>矢印信号・駐車枠</td><td><b>非搭載（C5）</b></td><td>○</td><td>⑥ +0.5 周と ⑧ +2 周を失う</td></tr>
         </tbody>
       </table>
+    </div>
+    <div class="gap hot">
+      <h4>⚠️ 新規（2026-09-18）— LiDAR の現物がまだ無い。「唯一の単一障害点」という前版の記述は誇張だった</h4>
+      <p>UST-20LX は機種確定・<code>lidar.yaml</code>／<code>lidar.launch.py</code>・取付パラメータ・<code>range_min</code> の下限捨ても実装済みだが、<b>現物は未着</b>（2026-08-16 時点。<code>docs/hardware.md</code>）。<code>lidar.launch.py</code> はドライバが無ければ<b>警告して LiDAR 抜きで続行する</b>。</p>
+      <p>⇒ 前版は失ったときの縮退を「走行不能」と書いていたが、<b>sim では LiDAR 無し構成で 38.6 s・救済0・接触0 で回っている</b>（<code>qualify_tof</code>）。正しくは<b>「自己位置の質が落ちる」</b>であって、止まるわけではない。<b>単一障害点という言葉を、測る前に使っていた。</b></p>
+      <p>★ただし<b>この差は sim の上での話</b>である。sim の自己位置は真値に雑音を載せたもので、実車のスキャンマッチングが LiDAR 無しでどこまで持つかは測っていない。⇒ <b>現物が届くまでは <code>use_lidar:=false</code> を既定の検証構成として扱い、届いたら <code>lidar_mount_*</code> の実測（S2）から入る。</b>③b（トンネルの黒シート反射）の評価も現物が要る。</p>
     </div>
     <div class="gap hot">
       <h4>⚠️ ToF を 6 → 4 に減らした結果、後方を見るのは超音波 ×2 だけになった</h4>
@@ -836,7 +850,7 @@
       <dl class="rule"><dt>上位計算機</dt><dd>Jetson Orin Nano<small>ROS 2 Humble・MAXN_SUPER。知覚・判断・実行・BT を同居。<b>MPPI の計算量はここが天井</b>（Q1）</small></dd></dl>
       <dl class="rule"><dt>下位制御</dt><dd>Arduino Nano V3（ATmega328P）<small>SRAM 2 KB。サーボ／ESC の PWM 生成と失効監視だけを持つ。<b>判断を一切持たせない</b></small></dd></dl>
       <dl class="rule"><dt>通信</dt><dd>6 byte 固定フレーム<small>XOR 検査／300 ms 失効で停止／ESC 後退は中立 120 ms を挟む。<b>固定長にしたのは SRAM 2 KB でリングバッファを確保するため</b></small></dd></dl>
-      <dl class="rule"><dt>機構</dt><dd>タミヤ M-05 FWD<small>WB 0.210 m・δ<sub>max</sub> 0.42 rad・R<sub>min</sub> 0.470 m・k<sub>max</sub> 2.13 1/m・実車幅 0.190 m・3Dプリンタ製ベースプレート</small></dd></dl>
+      <dl class="rule"><dt>機構</dt><dd>タミヤ M-05 <b>前輪駆動</b><small>WB 0.210 m・δ<sub>max</sub> 0.42 rad・R<sub>min</sub> 0.470 m・k<sub>max</sub> 2.13 1/m・実車幅 0.190 m・3Dプリンタ製ベースプレート。<br>★<b>FF なので加速中は旋回半径が膨らむ</b>（実測 4 m/s² で 0.58 → 0.73 m ── 制御モデルタブ M1）</small></dd></dl>
     </div>
     <div class="gap">
       <h4>トレードオフ：なぜ舵の決定を Jetson 側に置いたか</h4>
@@ -860,22 +874,41 @@
         <caption>Linux SCHED_FIFO は 1〜99。99 はカーネルスレッド用なので使わない。帯の中は周期の短い順に番号を上げる</caption>
         <thead><tr><th>帯</th><th>失うと何を失うか</th><th>ノード</th><th class="n">周期</th><th class="n">policy / prio</th></tr></thead>
         <tbody>
-          <tr class="hi"><td rowspan="2"><b>A 安全</b></td><td rowspan="2">指令が出ない／失効で止まらない ＝ <b>規約上の失格・暴走</b></td><td>serial_bridge（Arduino 送信＋300 ms 失効監視）</td><td class="n">60 Hz</td><td class="n">FIFO 84</td></tr>
-          <tr class="hi"><td><code>cmd_arbiter</code>（単一安全漏斗）</td><td class="n">50 Hz</td><td class="n">FIFO 82</td></tr>
-          <tr><td rowspan="5"><b>B 制御</b></td><td rowspan="5">周期を守れないと<b>制御品質が落ちる</b>（cte↑・壁余裕↓）</td><td>IMU（MPU-9250）</td><td class="n">100 Hz</td><td class="n">FIFO 78</td></tr>
-          <tr><td>車輪速（RPM）</td><td class="n">60 Hz</td><td class="n">FIFO 76</td></tr>
-          <tr><td>LiDAR ドライバ（UST-20LX）</td><td class="n">40 Hz</td><td class="n">FIFO 74</td></tr>
-          <tr class="hi"><td><code>mppi_controller</code> ／ <code>path_follow_controller</code> ／ 脱出<br>★<b>3つとも同じ値</b>（BT が排他に切り替えるので）</td><td class="n">30 Hz</td><td class="n">FIFO 72</td></tr>
+          <tr class="hi"><td rowspan="2"><b>A 安全</b></td><td rowspan="2">指令が出ない／失効で止まらない ＝ <b>規約上の失格・暴走</b></td><td><code>arduino_bridge</code>（Arduino 送信＋300 ms 失効監視）</td><td class="n">100 Hz ✎</td><td class="n">FIFO 84</td></tr>
+          <tr class="hi"><td><code>cmd_arbiter</code>（単一安全漏斗・速度PI・トラクション）</td><td class="n">50 Hz</td><td class="n">FIFO 82</td></tr>
+          <tr><td rowspan="5"><b>B 制御</b></td><td rowspan="5">周期を守れないと<b>制御品質が落ちる</b>（cte↑・壁余裕↓）</td><td><code>mpu9250_node</code> ／ <code>imu_filter_node</code></td><td class="n">100 Hz</td><td class="n">FIFO 78</td></tr>
+          <tr><td><code>odometry_node</code>（車輪速＋IMU 融合）</td><td class="n">50 Hz ✎</td><td class="n">FIFO 76</td></tr>
+          <tr><td><code>urg_node</code>（LiDAR ドライバ・UST-20LX）</td><td class="n">40 Hz</td><td class="n">FIFO 74</td></tr>
+          <tr class="hi"><td><code>mppi_controller</code> ／ <code>path_follow_controller</code>（＝<code>lane_follow</code>・<code>wall_follow</code>）／ <code>recovery</code>（脱出）／ <code>parking</code> ／ <code>overtake</code><br>★<b>すべて同じ値</b>（BT が排他に1つだけ有効化するので）</td><td class="n">30 Hz</td><td class="n">FIFO 72</td></tr>
           <tr><td><small>— 帯 B の合計 CPU 利用率を 0.70 以下に保つこと（下記）</small></td><td class="n">—</td><td class="n">—</td></tr>
-          <tr><td rowspan="4"><b>C 知覚・計画</b></td><td rowspan="4">遅れると<b>劣化する</b>が破綻しない（直前値で走れる）</td><td><code>minicar_fusion</code>（占有格子 → SDF）</td><td class="n">15 Hz</td><td class="n">FIFO 48</td></tr>
-          <tr><td><code>route_guide</code> ／ <code>local_planner</code></td><td class="n">15 Hz</td><td class="n">FIFO 46</td></tr>
-          <tr><td><code>overtake_gate</code>（決勝のみ）／ zone・surface estimator</td><td class="n">15 / 10 Hz</td><td class="n">FIFO 44 / 42</td></tr>
-          <tr><td>BT（py_trees）</td><td class="n">10 Hz</td><td class="n">FIFO 40</td></tr>
+          <tr><td rowspan="5"><b>C 知覚・計画</b></td><td rowspan="5">遅れると<b>劣化する</b>が破綻しない（直前値で走れる）</td><td><code>route_guide</code> ／ <code>zone_estimator</code> ／ <code>surface_estimator</code></td><td class="n">20 Hz ✎</td><td class="n">FIFO 48</td></tr>
+          <tr class="hi"><td><code>behavior_tree_node</code>（py_trees）<br>★<b>同じ 20 Hz だが帯 C の中では下に置く</b>（下記）</td><td class="n">20 Hz ✎</td><td class="n">FIFO 47</td></tr>
+          <tr><td><code>sensor_fusion</code>（占有格子 → SDF）／ <code>local_planner</code></td><td class="n">15 Hz</td><td class="n">FIFO 46</td></tr>
+          <tr><td><code>overtake_gate</code>（決勝のみ）</td><td class="n">15 Hz</td><td class="n">FIFO 44</td></tr>
+          <tr><td><code>race_manager</code> ／ <code>lap_counter</code></td><td class="n">10 Hz</td><td class="n">FIFO 42</td></tr>
           <tr><td rowspan="3"><b>D ベストエフォート</b></td><td rowspan="3">落ちても<b>得点に影響しない</b>（予選では制御に入らない）</td><td><code>camera_node</code> ＋ JPEG エンコード</td><td class="n">30 Hz</td><td class="n">OTHER nice +10</td></tr>
-          <tr><td>arrow ／ parking ／ lane detector（決勝のみ）</td><td class="n">—</td><td class="n">OTHER nice +10</td></tr>
+          <tr><td><code>lane_detector</code> 20 Hz ／ <code>arrow_detector</code>・<code>parking_detector</code>・<code>opponent_detector</code>（決勝のみ）</td><td class="n">20 / 15 Hz ✎</td><td class="n">OTHER nice +10</td></tr>
           <tr><td><code>ros2 bag record</code></td><td class="n">—</td><td class="n">BATCH nice +15</td></tr>
         </tbody>
       </table>
+    </div>
+    <div class="gap hot">
+      <h4>✎ 2026-09-18 訂正 — 帯表の周期を<b>実装の実レート</b>に合わせた（<code>docs/architecture.md</code>）</h4>
+      <p>前版の帯表は<b>設計時の想定周期</b>で書いてあり、実装と4か所ずれていた。<b>周期で順序を決める表を、周期を確認せずに書いていた</b> ── 本記録の規律「測った量が使われる量と違う」の、いちばん恥ずかしい形である。</p>
+      <div class="scroll">
+        <table class="tbl">
+          <thead><tr><th>ノード</th><th class="n">前版</th><th class="n">実装</th><th>順序への影響</th></tr></thead>
+          <tbody>
+            <tr><td>serial_bridge → <code>arduino_bridge</code></td><td class="n">60 Hz</td><td class="n"><b>100 Hz</b></td><td>帯 A の内部順序は変わらず（&gt; cmd_arbiter 50 Hz）</td></tr>
+            <tr><td>車輪速（RPM）→ <code>odometry_node</code></td><td class="n">60 Hz</td><td class="n"><b>50 Hz</b></td><td>LiDAR 40 Hz より上のまま。<b>順序は変わらない</b></td></tr>
+            <tr class="hi"><td><code>route_guide</code></td><td class="n">15 Hz</td><td class="n"><b>20 Hz</b></td><td><b>変わる</b> ── <code>local_planner</code>（15 Hz）と同格に置いていたが、RM では上に来る</td></tr>
+            <tr class="hi"><td><code>behavior_tree_node</code></td><td class="n">10 Hz</td><td class="n"><b>20 Hz</b></td><td><b>いちばん大きく変わる</b> ── 帯 C の最下位に置いていたが、RM では最上位相当</td></tr>
+            <tr><td>zone ／ surface estimator</td><td class="n">15 / 10 Hz</td><td class="n"><b>20 Hz</b></td><td>帯 C の上位へ</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>★<b>ただし BT だけは RM に素直に従わず、同じ 20 Hz の中で1つ下（FIFO 47）に置いた。</b>理由は帯の中の RM が前提にする<b>「タスクは独立」</b>が BT には当たらないからである。BT は <code>route_guide</code>・<code>zone_estimator</code>・<code>surface_estimator</code> の出力を<b>読んで</b>枝を選ぶ。BT を先に走らせると<b>1周期古い認識で枝を決める</b>ことになり、トンネル入口や矢印ゲートの境界で切り替えが 50 ms 遅れる。⇒ <b>同率のときはデータフローの下流を後ろに置く</b>（RM の「独立」の仮定が崩れる場所では、周期ではなく依存で決める）。これは帯をまたぐときの判断（criticality）と同じ形の例外である。</p>
+      <p>⚠️ <b>この表はまだ机上である。</b>実装は未着手なので、<b>実レートに合わせたことで良くなったかどうかは測っていない</b>。①〜⑤ を1つずつ入れる手順（下記）で、この順序変更も1段として扱う。</p>
     </div>
     <div class="gap key">
       <h4>★<code>mppi</code>・<code>path_follow</code>・脱出を<b>同じ優先度</b>にするのが設計の要点</h4>
@@ -905,7 +938,7 @@
     <div class="gap">
       <h4>RM の利用率上限 — 帯 B は 0.70 を超えない</h4>
       <p>Rate Monotonic が締切を保証するのは <b>U ≤ n(2<sup>1/n</sup> − 1)</b> のとき（n = タスク数）。n = 4 で <b>0.757</b>、n = 6 で <b>0.735</b>、n → ∞ で <b>0.693</b>。⇒ <b>帯 B を載せたコアの利用率は 0.70 を目安に抑える。</b></p>
-      <p>MPPI は solve 5.1 ms / 周期 33.3 ms ＝ <b>利用率 0.15</b>。LiDAR・IMU・車輪速を足しても 0.70 には遠いので、<b>コアを分割さえすれば帯 B は理論上も余裕がある</b> ── 逆に言えば、いま 20〜27 ms に伸びているのは<b>負荷ではなく競合</b>が原因だという傍証になる。</p>
+      <p>MPPI は solve 5.1 ms / 周期 33.3 ms ＝ <b>利用率 0.15</b>。LiDAR・IMU・<code>odometry_node</code> を足しても 0.70 には遠いので、<b>コアを分割さえすれば帯 B は理論上も余裕がある</b> ── 逆に言えば、いま 20〜27 ms に伸びているのは<b>負荷ではなく競合</b>が原因だという傍証になる。</p>
     </div>
 
     <h3>陽性対照 — 「入れたつもり」を検出する</h3>
@@ -1185,7 +1218,7 @@ taskset -cp $pid                      # アフィニティも実際の値で
           <rect class="dbx" x="920" y="250" width="150" height="78" rx="2"/>
           <text class="dst" x="933" y="268">: 復帰層</text>
           <text class="dnm" x="933" y="288">ルールベース脱出</text>
-          <text class="dsm" x="933" y="308">最悪 2.6 s &lt; 3.0 s</text>
+          <text class="dsm" x="933" y="308">最悪 2.45 s &lt; 3.0 s</text>
 
           <rect class="dbx" x="1130" y="88" width="100" height="66" rx="2"/>
           <text class="dst" x="1143" y="106">: 車両IF</text>
@@ -1471,8 +1504,8 @@ taskset -cp $pid                      # アフィニティも実際の値で
 
           <rect class="dbx" x="820" y="100" width="390" height="88" rx="10"/>
           <text class="dnm" x="836" y="124">脱出（ルールベース）</text>
-          <text class="dsm" x="836" y="144">後退 0.229 m → 回頭 → 前進。最悪 1.80 s</text>
-          <text class="dsm" x="836" y="164">検出 0.8 ＋ 1.80 ＝ 2.6 s &lt; 救済 3.0 s</text>
+          <text class="dsm" x="836" y="144">後退 0.229 m → 回頭 → 前進。1周期 1.65 s</text>
+          <text class="dsm" x="836" y="164">検出 0.8 ＋ 1.65 ＝ 2.45 s &lt; 救済 3.0 s</text>
           <text class="dsm" x="836" y="182">★v ≈ 0 は弧長刻みでも縮退域（&lt; 0.09 m/s）</text>
 
           <rect class="dbx" x="820" y="228" width="390" height="88" rx="10"/>
@@ -1678,13 +1711,31 @@ taskset -cp $pid                      # アフィニティも実際の値で
         <tbody>
           <tr><td>1</td><td>機構上限 v_max</td><td class="n">—</td><td>○</td><td>○</td></tr>
           <tr><td>2</td><td>横摩擦 √(a<sub>y,limit</sub>·R)</td><td class="n">1.74 m/s</td><td>○</td><td>○</td></tr>
-          <tr><td>3</td><td>摩擦円連成 a<sub>x</sub> = a<sub>x,pure</sub>·√(1−util<sub>y</sub>²)</td><td class="n">a<sub>x,pure</sub> 5.00 m/s²</td><td>○</td><td>○</td></tr>
+          <tr class="hi"><td>3</td><td>摩擦円連成 a<sub>x</sub> = a<sub>x,pure</sub>·√(1−util<sub>y</sub>²)<br><small>✎ 実測で裏が取れた（下記）</small></td><td class="n">a<sub>x,pure</sub> 5.00 m/s²</td><td>○</td><td>○</td></tr>
           <tr><td>4</td><td>ギミック別上限（滑り板 μ 0.25／坂 0.70／でこぼこ 0.55）</td><td class="n">路面ごと</td><td>○</td><td>○</td></tr>
           <tr class="hi"><td>5</td><td><b>幾何（Pure Pursuit の追従誤差）</b></td><td class="n">1.00 m/s</td><td><b>抜けていた</b></td><td><b>消滅</b></td></tr>
         </tbody>
       </table>
     </div>
     <p class="prose">⇒ v2 の速度計画は <b>摩擦円と路面だけ</b>で決まる。追従器の性質が速度計画に漏れ出さない、という意味でも構成として素直になる。<b>ただし期待利得は「上限が 1.74 倍になる」ことであって「タイムが 1.74 倍速くなる」ことではない。</b>実効的には加速度上限（a<sub>x,pure</sub> 5.00 m/s²）と摩擦円連成で頭打ちになるので、<b>取り分は単体ハーネスと bench で測る</b>（Phase 1 の判定線）。</p>
+
+    <div class="gap key">
+      <h4>✅ 新規（2026-09-18）— 拘束3（摩擦円連成）に実測の裏が付いた。M-05 は<b>前輪駆動</b>なので加速中は曲がらない</h4>
+      <p>ホイールベースが 257 → 210 mm に縮んで最小回転半径は 0.58 → <b>0.470 m</b> になった。ただし<b>「同じ半径を曲がれる速度」は変わらない</b> ── 摩擦限界 v² = μgR にホイールベースは出てこないからである。FF で効くのは<b>悪い方</b>で、<b>加速中は前輪の駆動力がタイヤの摩擦円を食い、横力が残らない</b>。</p>
+      <div class="scroll">
+        <table class="tbl">
+          <caption>実測（v = 2.2 m/s・舵いっぱい）。出典：<code>docs/hardware.md</code></caption>
+          <thead><tr><th class="n">縦加速度 a<sub>x</sub></th><th class="n">旋回半径</th><th>読み</th></tr></thead>
+          <tbody>
+            <tr><td class="n">0（定常）</td><td class="n">0.58 m</td><td>基準</td></tr>
+            <tr class="hi"><td class="n">4 m/s²</td><td class="n"><b>0.73 m</b></td><td>+26 %</td></tr>
+            <tr class="hi"><td class="n">5 m/s²</td><td class="n"><b>1.12 m</b></td><td>+93 %。設計値 a<sub>x,pure</sub> 5.00 m/s² はちょうどここ</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>★<b>これは a<sub>y,limit</sub> を 7.2（μg 86 %）に留めた判断を支持する実測である。</b>掃引の到達点は 8.20（98 %）だったが（現在地タブ）、<b>連成を無視して摩擦円の縁まで攻めると、旋回中に少しでも加速した瞬間に半径が膨らんで壁側へ出る</b>。86 % に置いた 14 % の余白は、この膨らみの引当になっている ── <b>後付けの理由ではなく、数字が先に合っていた例</b>として残す。</p>
+      <p>⚠️ <b>ただし MPPI のロールアウトは運動学モデル</b>（M9・M10 ①）なので、<b>ロールアウト自身はこの膨らみを知らない</b>。いまは速度計画側（<code>local_planner</code> の <code>ay_limit</code>）が「旋回中に加速しない」形で担っている。⇒ ロールアウトに入れるかどうかは<b>較正3項目（S2・10/10）の後に決める</b>。いま入れると未実測の μ とタイヤ径の誤差を増幅するだけになる。</p>
+    </div>
   </div>
 
   <div class="block">
@@ -1983,7 +2034,7 @@ d_lat = v_lat · τ·(1 − exp(−t/τ))                  <b># 横だけ時定�
     <h3>脱出をルールベースに残す理由 — v1 の3つに、v2 で1つ増えた</h3>
     <ol class="plain">
       <li><b>スタックは運動モデルの前提が壊れた状態</b>である。ロールアウトが嘘になるので、予測に基づく最適化そのものが成立しない</li>
-      <li><b>最悪実行時間が設計時に確定する必要がある。</b>0.15 ＋ 0.55 ＋ 0.70 ＋ 0.40 ＝ 1.80 s ＋ 検出 0.8 s ＝ <b>2.6 s &lt; 救済 3.0 s</b>（Q4）。MPPI は確率的なので最悪が確定しない</li>
+      <li><b>最悪実行時間が設計時に確定する必要がある。</b>後退 0.55 ＋ 回頭 0.70 ＋ 確認 0.40 ＝ <b>1.65 s</b> ＋ 検出 0.8 s ＝ <b>2.45 s &lt; 救済 3.0 s</b>（Q4）。MPPI は確率的なので最悪が確定しない<br><small>✎ 2026-09-18 訂正：前版は先頭に中立 0.15 s を数えて 1.80 s としていたが、実装（<code>recovery_controller.py</code>）は<b>停止を挟まず即座に後退へ移る</b>ので 1.65 s。旧実装（<code>legacy_42tokyo</code> の <code>path_node</code>）が 0.5 s 完全停止してから後退していたのを、規約の「3秒」に合わせて削った経緯がある（<code>docs/migration.md</code>）。<b>削ったことを記録側に反映していなかった。</b></small></li>
       <li><b>後退量は幾何から一意に決まる。</b>s<sub>min</sub> = r<sub>min</sub>·asin(W / r<sub>min</sub>) ＝ <b>0.229 m</b>。最適化の自由度が無い</li>
       <li>★<b>弧長刻みでも v &lt; 0.09 m/s では縮退する</b>（M3）。脱出の初期は v ≈ 0 なので、その瞬間だけは MPPI が原理的に舵を出せない。<b>MPPI を採ったからこそ、脱出をルールベースに残す必要が増した</b></li>
     </ol>
@@ -2813,7 +2864,7 @@ RECORD=~/Videos/race.mp4 ./unity/race2.sh 10          # 止めるのは Ctrl-C�
 </section>
 
 <div class="foot wrap">
-  <p>トヨタ技術会 自動運転ミニカーバトル 2026 ／ 無制限部門 〜 ナレッジ・設計記録 〜（v2.6）— 2026-09-19（v2.5 に⑤仕切りありでの全面測り直し＝基準・耐久 300周・掃引・⑤レーン幅の感度と、狭所での脱出動作の修正、bench の車体輪郭指標を追加。v2.5 = v2.4 に Unity の AI チャレンジ風表示・カウントダウンと結果表・予選条件の修正＝⑤仕切りありを追加。v2.4 = v2.3 に検証環境の追加＝分割 sim・Unity 描画・2台ゴースト対戦と、△3 レギュレーションとの照合を反映。Unity sim タブを新設し、RViz と同じ表示・占有格子・2台の車載カメラを追記）。制御モデルは v1（2026-08-13・A3横6枚）の6枚目を全面改訂したもの。<br>レギュレーション（△1 版・全35ページ）を全ページ棚卸しして反映済み。✎ △3 版（全36ページ）と差分照合済み ── <b>予選の狭い道の仕切りは「あり」で確定</b>（△3 p.30-31。2026-09-18 に検証条件を修正 ── Unity sim タブ）。<b>現在地：予選未出走（11/7・8）。v2 は実装済み・sim 検証済み（S0・S1・G1 完了）── 実装が設計を訂正した箇所は ✎、実測で確定した箇所は ✅ で本文に追記。<b>v2.3 の訂正：</b>a<sub>y,limit</sub> を 7.2（μg 86%）に統一し、倍率の算術誤り（1.63 → <b>1.74</b>、√の落ち）を直した。</b><br>
+  <p>トヨタ技術会 自動運転ミニカーバトル 2026 ／ 無制限部門 〜 ナレッジ・設計記録 〜（v2.7）— 2026-09-19（v2.6 に⑤仕切りありでの全面測り直し＝基準・耐久 300周・掃引・⑤レーン幅の感度と、狭所での脱出動作の修正、bench の車体輪郭指標を追加。v2.6 = v2.5 に repo ドキュメント7本との照合結果を反映：脱出1サイクル 1.80 → <b>1.65 s</b>、スレッド優先度の帯表を実装レートに、M-05 前輪駆動の加速時旋回半径の実測、LiDAR 現物未着、距離換算定数3つの未実測。v2.5 = v2.4 に Unity の AI チャレンジ風表示・カウントダウンと結果表・予選条件の修正＝⑤仕切りありを追加。v2.4 = v2.3 に検証環境の追加＝分割 sim・Unity 描画・2台ゴースト対戦と、△3 レギュレーションとの照合を反映。Unity sim タブを新設し、RViz と同じ表示・占有格子・2台の車載カメラを追記）。制御モデルは v1（2026-08-13・A3横6枚）の6枚目を全面改訂したもの。<br>レギュレーション（△1 版・全35ページ）を全ページ棚卸しして反映済み。✎ △3 版（全36ページ）と差分照合済み ── <b>予選の狭い道の仕切りは「あり」で確定</b>（△3 p.30-31。2026-09-18 に検証条件を修正 ── Unity sim タブ）。<b>現在地：予選未出走（11/7・8）。v2 は実装済み・sim 検証済み（S0・S1・G1 完了）── 実装が設計を訂正した箇所は ✎、実測で確定した箇所は ✅ で本文に追記。<b>v2.3 の訂正：</b>a<sub>y,limit</sub> を 7.2（μg 86%）に統一し、倍率の算術誤り（1.63 → <b>1.74</b>、√の落ち）を直した。</b><br>
   数値の区別：「実測」＝ repo の測定値（2026-09-13 以降は sim bench／Jetson 実測を含む）、「他競技」＝ 自動車技術会 自動運転AIチャレンジ2026 の実測、「本記録」＝ 式と入力値からの導出値。混ぜて書かない。</p>
 </div>
 
