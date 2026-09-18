@@ -177,7 +177,7 @@
 
 | # | 内容 | 出典 | 影響 |
 |---|---|---|---|
-| 1 | **狭い道の中央仕切りは予選でも設置予定**。予選シナリオは `narrow_divider:=false` (仕切りなし) で検証している | p.30-31 | **予選の検証条件が誤っている可能性**。course.py の「予選ではこの仕切りが無い」の根拠が PDF に見当たらない |
+| 1 | ~~狭い道の中央仕切りは予選でも設置予定~~ → **2026-09-18 対応済み**: 予選の条件をすべて仕切りあり (`narrow_divider:=true`) に変更 (`unity/race2.sh`、`scenarios.yaml` の qualify_*、`tools/sweep/overnight.py`、`tools/ablation.sh`、`tools/camera_cost.sh`、`tools/mppi_isolated.py` の既定、`tools/corridor_width_profile.py`)。course.py / vehicle_sim / sim_viz の誤ったコメントも修正。`narrow_divider:=false` は比較検証用に残す | p.30-31 | **これ以前のベンチ結果 (ひと晩の錬成 150 本・耐久 300 周など) は仕切りなしの条件**。新条件と比べるときは基準値を取り直すこと |
 | 2 | 壁は床から 30〜120mm。sim (vehicle_sim / Unity) は 0〜89mm | p.34 | ToF・LiDAR の取付高さによって、見える/見えないが変わる |
 | 3 | ②坂道の寸法 100cm (p.24 では 110×60)。course.py の SLOPE 領域は約 167×86cm | p.24, p.27 | 路面判定・勾配の区間長 |
 | 4 | ④低μ路 (PTFE) は p.29 で 100×100cm 相当。course.py の MU_LOW は約 96×159cm | p.29 | △3 の変更ではない以前からの差 |

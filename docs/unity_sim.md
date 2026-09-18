@@ -38,20 +38,23 @@ source /opt/ros/humble/setup.bash
 source ~/minicarbattle2026/jetson/ros_ws/install/setup.bash
 source ~/ros2_unity_ws/install/setup.bash
 ros2 launch minicar_sim sim.launch.py use_lidar:=true use_camera:=true camera_backend:=unity \
-     narrow_divider:=false arrow_dir:=center qualify_laps:=10
+     narrow_divider:=true arrow_dir:=center qualify_laps:=3
 ```
 
 別端末で (同じ source の後) `ros2 topic pub --times 6 --rate 2 /run std_msgs/Bool "data: true"`。
 
-- Unity のウィンドウ (既定 `-layout rviz`): **RViz の `sim_view.rviz` と同じ表示仕様**。
+- Unity のウィンドウ (既定 `-layout aic`): **自動運転 AI チャレンジのシミュレータと同じ表示仕様**
+  (下の「画面の見方」)。`-layout rviz` で従来の RViz と同じ表示、`-layout chase` で追従視点。
+- `-layout rviz`: **RViz の `sim_view.rviz` と同じ表示仕様**。
   左 = 車載カメラ画像 (上部クロップ後) / 右 = 真上からのコース全景 + 速度色の走行軌跡 + 速度の凡例バー。
   速度色 (青→緑→赤、2.5 m/s で赤)・軌跡の点間隔 0.03 m・最大 700 点・凡例の位置は `sim.yaml` の `sim_viz` から書き出して同じ値を使う。
   **占有格子** (`/fusion/local_map`) も重ねる: 自車は sim_viz と同じ色 (占有=赤紫 / 空き=薄い水色)、
   2 台レースの黄は `race_relay.py --msg grid` で `/sim/rival_local_map` に転送し、占有=黄 / 空き=薄い黄。
   格子は stamp に最も近い時刻の車体姿勢で世界座標に置く。
   全景ではトンネル天井・ライト架台などを描かず (床と軌跡が見えるように)、会場の床も描かない (RViz と同じ暗い背景)。
-- キー: **L** レイアウト切替 (RViz 表示 ⇔ 追従視点) / **C** センサ画像を全画面 / **V** 追従視点の対象 (青→黄→俯瞰)。
-  追従視点で起動するなら `-layout chase`。
+- キー: **L** レイアウト切替 (AI チャレンジ風 → RViz 表示 → 追従視点) / **C** センサ画像を全画面 /
+  **V** AI チャレンジ風では画面構成 (上下 2 段 → 追従のみ → カメラのみ)、追従視点では対象 (青→黄→俯瞰) /
+  **Esc** 結果画面で終了。
 - 分割 sim (PC/Jetson) でも同じ引数を `sim_host.launch.py` に渡せばよい。
   Jetson 側は `use_camera:=true` を揃えるだけ (Unity のことは知らない)。
 - エディタの Play で繋ぐとき (スクリプトを直しながら見る): `unity_player:=none` で
@@ -74,7 +77,35 @@ ros2 launch minicar_sim sim.launch.py use_lidar:=true use_camera:=true camera_ba
 
 画像ノイズ・レンズ歪み・露出変化・モーションブラーは入れていない。
 
-## 画面の見方 (既定 = RViz と同じ表示)
+## 画面の見方 (既定 = 自動運転 AI チャレンジ風 `-layout aic`)
+
+参考にしたのは AI チャレンジのシミュレータの 2 台レース画面 (左右分割・P1/P2 パネル・円形ミニマップ・
+カウントダウン・WINNER の結果表)。実装は `AicLayout.cs`。
+
+| 位置 | 内容 | 定義元 |
+|---|---|---|
+| 画面 | 2 台レースは左 = P1 (青) / 右 = P2 (黄)。1 台なら全幅。各車とも **上 = 追従視点** (車が見える)、**下 = カメラ映像** (センサカメラと同じ取付・ピッチ・画角を画面解像度で描く。自車は写さない) | `sim.yaml` のカメラ諸元 |
+| 左上 / 右上 | P1 / P2 パネル: `Auto`・`Drive` バッジ、順位 (1st/2nd)、km/h、`Lap 1/3 / 11.25s  Sec 6` | 下記 |
+| 上中央 | 円形ミニマップ (`TOP` = 北が上の固定)。走行レーンの帯・壁 (白/赤、⑤仕切りも)・白い中心線・スタートライン・車 (色つきの丸 + 進行方向の矢じり) | `course.json` の `walls` と `centerline_*` |
+| 右上隅 | FPS | |
+| スタート | `Waiting for start flag...` → 5,4,3,2,1 → `GO` | `/sim/countdown` (`race_start.py` が `/run` の前に 1 秒おきに送り、`/run` と同時に 0)。スタートは 5 秒遅くなる。`race_start.py --no-countdown` で省ける |
+| ゴール | 全車が `-laps` 周 (既定 3 = 予選) を終えたら WINNER の結果表: 順位・車名・FIN・合計タイム、各周のラップタイムとベスト | 下記 |
+
+- **周回・ゴール判定**は lap_counter の `/lap_count` に合わせる (黄のぶんは `race_relay.py --msg int32` で
+  `/lap_count@82` → `/sim/rival_lap_count@81`)。来ていなければ中心線上の進捗から Unity 側で数える。
+- **ラップタイム・合計タイム**は sim 時間。vehicle_sim はレース開始 (`/odom/reset`) で sim 時間を 0 に戻すので、
+  そこを起点にする。race_manager の公式値との差は約 0.13 s (計時の起点の差)。
+  ★手動復帰の +5 s/回は Unity に来ないので結果表には入らない。公式の成績は `race2.sh` の出力 / `race_manager` のログ。
+- **セクタ**は 1 周を進捗で 8 等分 (Sec 1〜8)。**順位**は同じ位置から数えた道のり (P2 はスタートの前後差を足す)。
+- 中心線は `export_unity_course.py` が `course.py` から `course.json` に書き出す (`centerline_shortcut` / `centerline_long`。
+  外周経路なら `-route long`)。
+- **表示の滑らかさ**: 状態は 50 Hz・到着は不揃いなので、そのまま置くと 100 fps 超の画面でカクつく。
+  表示用の車体姿勢は、状態の stamp を時間軸にして最新の状態から速度とヨーレートで「今」まで補外する
+  (`SimBridge.PoseSmoother`、最大 60 ms)。配信するセンサカメラは補外しない (画像の stamp = その姿勢の stamp)。
+- 起動引数: `-laps N` (0 で結果画面なし) / `-aicview both|chase|camera` / `-route shortcut|long`。
+- AI チャレンジにある `Boost` バッジと速度横の赤字の秒数は、対応する機能が無いので出していない。
+
+## 画面の見方 (`-layout rviz` = RViz と同じ表示)
 
 | 位置 | 内容 | 定義元 |
 |---|---|---|
@@ -90,8 +121,11 @@ ros2 launch minicar_sim sim.launch.py use_lidar:=true use_camera:=true camera_ba
 ## 2 台レース (青 vs 黄)
 
 ```bash
-./unity/race2.sh 10      # 周回数。Ctrl-C で全部止まる
+./unity/race2.sh         # 既定 3 周 = 予選と同じ (3 周の合計タイム)。./unity/race2.sh 10 で周回数を変える
 ```
+
+- **予選の条件**: 3 周の合計タイム、⑤狭い道の中央仕切り**あり** (`narrow_divider:=true`。△3 p.30-31
+  「試走会/予選/決勝ラウンドすべてで設置予定」)、⑥矢印は進行方向のみ。
 
 - 青 = MPPI (ROS_DOMAIN_ID 81、Unity のカメラ画像を使う)、黄 = Pure Pursuit (ドメイン 82、カメラなし)。
   それぞれ vehicle_sim + 車両スタック一式を別ドメインで動かし、`race_relay.py` が黄の姿勢を
@@ -106,11 +140,13 @@ ros2 launch minicar_sim sim.launch.py use_lidar:=true use_camera:=true camera_ba
   **カメラには相手の車を写す** (前の車が見える)。★青の画像は青の制御スタックに入るので、
   「カメラには車が見えるが LiDAR には居ない」食い違いになる。センサ入力を揃えたいときは
   `UNITY_ARGS="-camghost" ./unity/race2.sh`。
-- Unity: 右上に走行距離・速度・先頭と差。**V キー**で視点 (青 → 黄 → 俯瞰)。
+- Unity: 既定は AI チャレンジ風の表示 (カウントダウン → 走行 → WINNER の結果表)。**L キー**で RViz 表示・追従視点へ。
 - ログ: `~/.ros/log/race2_{blue,yellow,relay,unity}.log`
 - 終了: Ctrl-C (または `kill -TERM`)。Unity を TERM で閉じてから ROS を止めるので、録画中でも mp4 が閉じる。
   ★ バックグラウンドで起動した場合、非対話 bash は SIGINT を無視するので `kill -TERM` を使う。
-- 結果 (各 10 周・1 本ずつ・ばらつき未評価): 青 138.06 / 黄 146.99 s (黄が lane_follow 中にスタック→+5s)、
+- 結果 (2026-09-18・3 周・⑤仕切りあり・1 本・ばらつき未評価): 黄 41.92 / 青 42.77 s、両者 手動復帰 0。
+  ラップは 黄 13.80 / 14.16 / 13.82、青 14.66 / 14.00 / 14.03 s (差のほとんどは 1 周目)。
+- 以前の結果 (**⑤仕切りなし**の条件。各 10 周・1 本ずつ・ばらつき未評価): 青 138.06 / 黄 146.99 s (黄が lane_follow 中にスタック→+5s)、
   同期スタート後は 黄 134.64 / 青 138.77 s (両者 手動復帰 0)。
   5 周 × 4 本 (表示を変えながら録画): 黄 67.26〜67.81 / 青 68.41〜69.16 s、全て手動復帰 0。
   差のほとんどは 1 周目 (青が約 1 秒遅い)、2 周目以降のペースはほぼ同じ。
@@ -124,10 +160,13 @@ Unity が描いた画面をそのまま ffmpeg (libx264 ultrafast) へ流して�
 
 ```bash
 sudo apt install -y ffmpeg                          # 初回のみ
-RECORD=~/Videos/race.mp4 ./unity/race2.sh 10        # 2 台レースを録画
+RECORD=~/Videos/race.mp4 ./unity/race2.sh           # 2 台レースを録画 (カウントダウンから)
+RECORD=~/Videos/race.mp4 RECORD_FROM=start ./unity/race2.sh   # 起動直後から録る
 # 単体: MinicarSim.x86_64 ... -record ~/Videos/run.mp4 -recordfps 30 -recordwidth 1280
 ```
 
+- `race2.sh` の録画は**スタートのカウントダウンから**始まる (`-recordfrom countdown`。起動待ちの 30 秒ほどを録らない)。
+  単体の既定は起動直後から (`-recordfrom start`)。
 - 画面 (追従視点 + HUD + センサ画像) を実時間どおりに記録する。描画が遅れた区間は直前のフレームを複製。
 - 断片化 mp4 なので、途中で止めてもそこまでは再生できる。
 - 1 周だけ切り出すとき: 周回の時刻は `~/.ros/log/race2_blue.log` の `LAP n 完了` (壁時計)。

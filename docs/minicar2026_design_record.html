@@ -533,7 +533,8 @@
         <li><b>壁の高さ（p.34）：</b>板は<b>床から 30 mm 浮き、上端 120 mm</b>。sim は 0〜89 mm。ToF・LiDAR の取付高さによって見え方が変わる</li>
         <li><b>②坂道の寸法：</b>p.27 で 100 cm（△1 で 200 → 100）、p.24 で 110 × 60。<code>course.py</code> の SLOPE 領域は約 167 × 86 cm で、アーキテクチャタブの表（210 × 110）は△1 前の値だった</li>
       </ul>
-      <p>⇒ <b>事務局に確認するまで、予選の検証は仕切りあり／なしの両方で取る。</b>これは本記録の規律「幾何の判定に使う寸法は一次資料から取る」の適用漏れ ── 手元のシナリオ設定を規約の代わりにしていた。一覧は <code>docs/regulation.md</code> 9章。</p>
+      <p>✅ <b>2026-09-18 対応：</b>図面と p.30-31 に従い、予選の検証条件を<b>すべて仕切りあり</b>（<code>narrow_divider:=true</code>）に変更した（<code>race2.sh</code>・<code>scenarios.yaml</code>・<code>overnight.py</code>・<code>ablation.sh</code>・<code>camera_cost.sh</code>・<code>mppi_isolated.py</code>）。仕切りありの2台レース（3周）は両車とも手動復帰 0 で完走。<b>上の「影響を受ける数字」は仕切りなしのままなので、取り直しが残っている。</b>壁の高さと②坂道の寸法は未対応。</p>
+      <p>（経緯）当初の方針は「事務局に確認するまで仕切りあり／なしの両方で取る」だった。これは本記録の規律「幾何の判定に使う寸法は一次資料から取る」の適用漏れ ── 手元のシナリオ設定を規約の代わりにしていた。一覧は <code>docs/regulation.md</code> 9章。</p>
     </div>
     <div class="gap">
       <h4>④ 較正3項目（M0 理由①・Phase 2）</h4>
@@ -2351,7 +2352,32 @@ for step in range(1200):
   </div>
 
   <div class="block">
-    <h3>画面 — RViz（<code>sim_view.rviz</code>）と同じ表示仕様にした</h3>
+    <h3>画面（既定）— 自動運転 AI チャレンジのシミュレータと同じ表示仕様にした（2026-09-18）</h3>
+    <p class="prose">2台レースを<b>人に見せる・録画する</b>ときは、レース中継として読める画面のほうが伝わる。AI チャレンジの2台レース画面を手本に、既定のレイアウトを <code>-layout aic</code>（<code>AicLayout.cs</code>）にした。RViz と同じ表示は <b>L キー</b>／<code>-layout rviz</code> で残してある（検証のときはこちら）。</p>
+    <div class="scroll">
+      <table class="tbl">
+        <thead><tr><th>位置</th><th>表示</th><th>定義元・考え方</th></tr></thead>
+        <tbody>
+          <tr><td>画面</td><td>左 = P1（青）／右 = P2（黄）。各車とも<b>上 = 追従視点</b>、<b>下 = カメラ映像</b>（V キーで 2段／追従のみ／カメラのみ）</td><td>カメラ映像だけだと「何が走っているか」が分からないので追従視点を上に置いた。下段はセンサカメラと同じ取付・ピッチ・画角を画面解像度で描く</td></tr>
+          <tr class="hi"><td>左上／右上</td><td>P1／P2 パネル：Auto・Drive、順位、km/h、<code>Lap 1/3 / 11.25s  Sec 6</code></td><td>周回とゴールは lap_counter の <code>/lap_count</code> に合わせる（黄は <code>race_relay.py --msg int32</code> で転送）。セクタは1周を進捗で8等分</td></tr>
+          <tr><td>上中央</td><td>円形ミニマップ：走行レーンの帯・壁（⑤仕切りも）・中心線・スタートライン・車と進行方向</td><td>中心線は <code>export_unity_course.py</code> が <code>course.py</code> から <code>course.json</code> へ書き出す（数値を Unity 側に書かない原則のまま）</td></tr>
+          <tr class="hi"><td>スタート</td><td><code>Waiting for start flag...</code> → 5,4,3,2,1 → <code>GO</code></td><td><code>race_start.py</code> が <code>/run</code> の前に <code>/sim/countdown</code> を1秒おきに送る（スタートは5秒遅くなる）</td></tr>
+          <tr><td>ゴール</td><td>WINNER の結果表：順位・車名・FIN・<b>3周の合計タイム</b>、各周のラップとベスト</td><td>予選＝3周の合計タイム勝負に合わせた（<code>-laps</code> 既定 3）。時間は sim 時間で、<code>/odom/reset</code> の巻き戻りを起点にする。公式値との差は約 0.13 s。<b>手動復帰の +5 s は入らない</b>（公式は race_manager）</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="gap">
+      <h4>表示のカクつき — 状態 50 Hz を 100 fps 超の画面にそのまま置かない</h4>
+      <p>姿勢をそのまま車体に当てると、到着の不揃いがそのまま画面の揺れになる（車載に近い視点ほど目立つ）。表示用の車体姿勢は、<b>状態の stamp を時間軸にして</b>最新の状態から速度とヨーレートで「今」まで補外する（最大 60 ms）。<b>配信するセンサカメラは補外しない</b>（画像の stamp ＝ その姿勢の stamp という契約を守る）。</p>
+    </div>
+    <div class="gap hot">
+      <h4>⚠️ 予選でも⑤狭い道の中央仕切りはある — 検証条件を直した（2026-09-18）</h4>
+      <p>レギュレーション △3 p.30-31 は「狭い道：試走会/予選/決勝ラウンド<b>すべてで設置予定</b>」。これまで予選シナリオは <code>narrow_divider:=false</code>（仕切りなし）で検証していた（course.py の「予選では仕切りが無い」に PDF 上の根拠は無かった）。<code>race2.sh</code>・<code>scenarios.yaml</code> の qualify_*・<code>overnight.py</code>・<code>ablation.sh</code>・<code>camera_cost.sh</code>・<code>mppi_isolated.py</code> の既定をすべて<b>仕切りあり</b>に変更。仕切りありの2台レース（3周・1本）は 黄 41.92／青 42.77 s、手動復帰 0。<b>これ以前のベンチ結果（ひと晩の錬成 150 本・耐久 300 周など）は仕切りなしの条件</b>なので、新条件と比べるときは基準値を取り直す。</p>
+    </div>
+  </div>
+
+  <div class="block">
+    <h3>画面（<code>-layout rviz</code>）— RViz（<code>sim_view.rviz</code>）と同じ表示仕様</h3>
     <p class="prose">実機の検証で見慣れている RViz の画面と<b>同じ読み方ができる</b>ことを優先した。表示の数値は Unity 側に書かず、RViz 用の <code>sim.yaml</code>（<code>sim_viz</code>）から書き出して使うので、<b>片方だけ変わることがない</b>。</p>
     <div class="scroll">
       <table class="tbl">
@@ -2761,7 +2787,7 @@ RECORD=~/Videos/race.mp4 ./unity/race2.sh 10          # 止めるのは Ctrl-C�
 </section>
 
 <div class="foot wrap">
-  <p>トヨタ技術会 自動運転ミニカーバトル 2026 ／ 無制限部門 〜 ナレッジ・設計記録 〜（v2.4）— 2026-09-16（v2.3 に検証環境の追加＝分割 sim・Unity 描画・2台ゴースト対戦と、△3 レギュレーションとの照合を反映。Unity sim タブを新設し、RViz と同じ表示・占有格子・2台の車載カメラを追記）。制御モデルは v1（2026-08-13・A3横6枚）の6枚目を全面改訂したもの。<br>レギュレーション（△1 版・全35ページ）を全ページ棚卸しして反映済み。✎ △3 版（全36ページ）と差分照合済み ── <b>予選の狭い道の仕切りの扱いは要確認</b>（現在地タブ ⑤）。<b>現在地：予選未出走（11/7・8）。v2 は実装済み・sim 検証済み（S0・S1・G1 完了）── 実装が設計を訂正した箇所は ✎、実測で確定した箇所は ✅ で本文に追記。<b>v2.3 の訂正：</b>a<sub>y,limit</sub> を 7.2（μg 86%）に統一し、倍率の算術誤り（1.63 → <b>1.74</b>、√の落ち）を直した。</b><br>
+  <p>トヨタ技術会 自動運転ミニカーバトル 2026 ／ 無制限部門 〜 ナレッジ・設計記録 〜（v2.5）— 2026-09-18（v2.4 に Unity の AI チャレンジ風表示・カウントダウンと結果表・予選条件の修正＝⑤仕切りありを追加。v2.4 = v2.3 に検証環境の追加＝分割 sim・Unity 描画・2台ゴースト対戦と、△3 レギュレーションとの照合を反映。Unity sim タブを新設し、RViz と同じ表示・占有格子・2台の車載カメラを追記）。制御モデルは v1（2026-08-13・A3横6枚）の6枚目を全面改訂したもの。<br>レギュレーション（△1 版・全35ページ）を全ページ棚卸しして反映済み。✎ △3 版（全36ページ）と差分照合済み ── <b>予選の狭い道の仕切りは「あり」で確定</b>（△3 p.30-31。2026-09-18 に検証条件を修正 ── Unity sim タブ）。<b>現在地：予選未出走（11/7・8）。v2 は実装済み・sim 検証済み（S0・S1・G1 完了）── 実装が設計を訂正した箇所は ✎、実測で確定した箇所は ✅ で本文に追記。<b>v2.3 の訂正：</b>a<sub>y,limit</sub> を 7.2（μg 86%）に統一し、倍率の算術誤り（1.63 → <b>1.74</b>、√の落ち）を直した。</b><br>
   数値の区別：「実測」＝ repo の測定値（2026-09-13 以降は sim bench／Jetson 実測を含む）、「他競技」＝ 自動車技術会 自動運転AIチャレンジ2026 の実測、「本記録」＝ 式と入力値からの導出値。混ぜて書かない。</p>
 </div>
 

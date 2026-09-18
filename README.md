@@ -204,8 +204,10 @@ ros2 launch minicar_sim vehicle_stack.launch.py             # [Jetson]
 ```bash
 # 合成カメラを Unity で描く / 2 台レース (青 MPPI vs 黄 Pure Pursuit) / 録画。手順は docs/unity_sim.md
 ros2 launch minicar_sim sim.launch.py use_lidar:=true use_camera:=true camera_backend:=unity
-./unity/race2.sh 10                         # 画面は RViz と同じ表示 (左: 2 台の車載カメラ / 右: 全景・速度色・占有格子)
-RECORD=~/Videos/race.mp4 ./unity/race2.sh 10
+./unity/race2.sh                            # 予選と同じ 3 周・⑤仕切りあり。画面は自動運転 AI チャレンジ風
+                                            # (左右 = P1/P2、上 = 追従視点 / 下 = カメラ映像、ミニマップ、カウントダウン、WINNER の結果表)
+                                            # [L] で RViz と同じ表示 (2 台の車載カメラ / 全景・速度色・占有格子) へ切替
+RECORD=~/Videos/race.mp4 ./unity/race2.sh   # 録画 (カウントダウンから)
 ```
 
 ```bash

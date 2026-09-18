@@ -125,7 +125,7 @@ sudo nvpmodel -m 0 && sudo jetson_clocks
 
 ```bash
 # [PC] シミュレータ (先に立ててよい。/actuator_cmd が来るまで車は止まっている)
-ros2 launch minicar_sim sim_host.launch.py use_lidar:=true narrow_divider:=false arrow_dir:=center
+ros2 launch minicar_sim sim_host.launch.py use_lidar:=true narrow_divider:=true arrow_dir:=center
 ```
 
 ```bash
@@ -158,9 +158,9 @@ Jetson は `mode` `use_mppi` `qualify_laps` `fusion`。
 
 | シナリオ | PC | Jetson |
 |---|---|---|
-| qualify_nocam | `use_lidar:=true narrow_divider:=false arrow_dir:=center` | `qualify_laps:=99` |
+| qualify_nocam | `use_lidar:=true narrow_divider:=true arrow_dir:=center` | `qualify_laps:=99` |
 | qualify_full | 上 + `use_camera:=true` | 上 + `use_camera:=true` |
-| qualify_tof | `use_camera:=true narrow_divider:=false arrow_dir:=center` | `use_camera:=true` |
+| qualify_tof | `use_camera:=true narrow_divider:=true arrow_dir:=center` | `use_camera:=true` |
 
 ## 5. 何が測れて、何が測れないか
 
