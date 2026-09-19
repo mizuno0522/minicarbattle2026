@@ -40,6 +40,15 @@ from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
 
+# BLAS / OpenMP のスレッド並列を 1 に落とす (未設定の時だけ。起動する全ノードに継承される)。
+# openblas-pthread は小さな行列でもコア数ぶんのスレッドでスピン待ちする。単体試験 (2026-09-19):
+# 同居する numpy プロセス 5 本がマルチスレッドだと MPPI の solve p95 は 5 → 56 ms、1 スレッドなら 6 ms。
+# いまのスタックは大きな行列を回していないので実走行での差は小さい (p95 13.7 → 12.9 ms) が、
+# 後から重い numpy ノードを足した時に制御周期を巻き添えにしないための保険。
+for _v in ('OPENBLAS_NUM_THREADS', 'OMP_NUM_THREADS', 'MKL_NUM_THREADS', 'NUMEXPR_NUM_THREADS'):
+    os.environ.setdefault(_v, '1')
+
+
 def generate_launch_description():
     sim_pkg = get_package_share_directory('minicar_sim')
     perc_pkg = get_package_share_directory('minicar_perception')

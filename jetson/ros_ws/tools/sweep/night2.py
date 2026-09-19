@@ -201,6 +201,26 @@ def phase_i(tag='I'):
         run(tag, f'{tag}_stuck18s', 'qualify_stuck', 3, i, {})
 
 
+def phase_t(reps=3):
+    """BLAS スレッド数の A/B (車両スタックの numpy ノード全体)。6 = 従来 (コア数)、1 = 固定。"""
+    log('=== Phase T: BLAS スレッド固定の A/B ===')
+    try:
+        for i in range(reps):
+            # 従来 = 環境変数なし (openblas はコア数ぶんのスレッド。vehicle_sim だけは自分で 1 に落とす)。
+            # '6' と明示すると vehicle_sim の setdefault まで上書きして sim が遅れる (実際に踏んだ)。
+            for th in ('default', '1'):
+                for v in ('OPENBLAS_NUM_THREADS', 'OMP_NUM_THREADS'):
+                    if th == 'default':
+                        os.environ.pop(v, None)
+                    else:
+                        os.environ[v] = th
+                run('T', f'T2_blas_{th}', 'qualify_full', 3, i, {})
+                run('T', f'T2_blas_{th}', 'qualify_nocam', 3, i, {})
+    finally:
+        for v in ('OPENBLAS_NUM_THREADS', 'OMP_NUM_THREADS'):
+            os.environ.pop(v, None)
+
+
 CONFIGS = [
     ('C0_null',        {}),
     ('C1_fnarrow060',  {'f_narrow': 0.60}),
@@ -249,6 +269,8 @@ def main():
             phase_h()
         elif ph in ('I', 'J', 'K'):
             phase_i(ph)
+        elif ph == 'T':
+            phase_t()
         elif ph == 'X':
             o = {}
             for kv in sys.argv[3:]:

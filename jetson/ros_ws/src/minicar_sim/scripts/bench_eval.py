@@ -111,6 +111,10 @@ class BenchEval(Node):
         self.create_subscription(PlanStatus, '/plan/status', self.cb_plan, 20)
         self.create_subscription(FusionState, '/fusion/state', self.cb_fusion, 20)
         self.create_subscription(Bool, '/behavior/stuck', self.cb_stuck, 10)
+        # MPPI の solve 時間 (/mppi/diag の [1])。Q1: p95 < 20 ms
+        from std_msgs.msg import Float32MultiArray
+        self.solve_ms = []
+        self.create_subscription(Float32MultiArray, '/mppi/diag', self.cb_mppi_diag, 20)
 
     # -----------------------------------------------------------------
     def cb_simtime(self, m):
@@ -211,6 +215,10 @@ class BenchEval(Node):
         if sl != sr and ('MU_LOW' in (sl, sr) or 'ROUGH' in (sl, sr)):
             self.straddle += 1
 
+    def cb_mppi_diag(self, m):
+        if self.t_start is not None and self.finished_t is None and len(m.data) > 1:
+            self.solve_ms.append(float(m.data[1]))
+
     def cb_cmd(self, m):
         if self.t_start is not None and self.finished_t is None:
             self.steers.append(float(m.steer_norm))
@@ -280,6 +288,10 @@ class BenchEval(Node):
             clear_p10_m=round(float(np.nanpercentile(cl, 10)), 3),
             low_clear_s=round(self.low_clear_s, 2),
             body_contacts=self.body_contacts,
+            mppi_solve_p50_ms=round(float(np.percentile(self.solve_ms, 50)), 2) if self.solve_ms else None,
+            mppi_solve_p95_ms=round(float(np.percentile(self.solve_ms, 95)), 2) if self.solve_ms else None,
+            mppi_solve_max_ms=round(float(np.max(self.solve_ms)), 2) if self.solve_ms else None,
+            mppi_solve_over20_frac=round(float(np.mean(np.asarray(self.solve_ms) > 20.0)), 4) if self.solve_ms else None,
             body_clear_min_m=round(self.body_min, 3),
             body_clear_p10_m=round(float(np.percentile(self.body_clears, 10)), 3) if self.body_clears else None,
             body_touch_frac=round(self.body_touch_n / max(1, len(self.body_clears)), 4),
