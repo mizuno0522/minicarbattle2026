@@ -508,6 +508,10 @@ _SPEC_AREAS = {
 GIMMICK_AREAS = tuple(
     (n, *_SPEC_AREAS[n]) if n in _SPEC_AREAS else (n, x0, fix_y(y0), x1, fix_y(y1))
     for n, x0, y0, x1, y1 in GIMMICK_AREAS)
+if os.environ.get('MINICAR_PLATE_DXY', ''):          # 感度確認用: 滑り板の実物が地図からずれていた場合
+    _pdx, _pdy = (float(v) for v in os.environ['MINICAR_PLATE_DXY'].split(','))
+    GIMMICK_AREAS = tuple((n, x0 + _pdx, y0 + _pdy, x1 + _pdx, y1 + _pdy) if n == 'MU_LOW' else (n, x0, y0, x1, y1)
+                          for n, x0, y0, x1, y1 in GIMMICK_AREAS)
 
 
 def _resample(poly, step=0.06):
@@ -567,6 +571,35 @@ def default_course(use_shortcut=True, narrow_divider=True):
         yd = 6.10 - float(lane)             # 外壁 (上辺) からレーン幅だけ内側
         walls = list(WALLS_M)
         walls[NARROW_DIVIDER_INDEX] = (x0, yd, x1, yd)
+    # 感度確認用: 環境変数 MINICAR_GEOM (JSON) で「実物が地図と違っていた場合」を作る。地図 (route.yaml と
+    # make_route.py が見る WALLS_M) は変えず、sim の真値の壁だけを動かす。推定で置いた寸法 (x 方向・右の外周) 用。
+    #   tip_dx     L1/L2・L3/L4 仕切りの先端を東へ [m] (最後の板の長さで吸収)
+    #   rw_y0      右壁の下端の y [m] (既定 1.42)。右下と右上の斜め板の形が変わる
+    #   top_end_dx 上辺の東端を東へ [m] (右上の斜め板の起点)
+    # 滑り板の位置は MINICAR_PLATE_DXY="dx,dy" (モジュール読込時に GIMMICK_AREAS を動かす)。
+    geom = os.environ.get('MINICAR_GEOM', '')
+    if geom:
+        import json
+        g = json.loads(geom)
+        walls = list(walls)
+        dx = float(g.get('tip_dx', 0.0))
+        for idx in (27, 37):
+            x0, y0, x1, y1 = walls[idx]
+            walls[idx] = (x0 + dx, y0, x1, y1)
+        if 'rw_y0' in g or 'top_end_dx' in g:
+            ry0 = float(g.get('rw_y0', _RW_Y0))
+            tx = 8.684 + float(g.get('top_end_dx', 0.0))
+            bx, by = _RW, ry0 + 3.72
+            h = math.hypot(bx - tx, by - _YT) / 2.0
+            o = math.sqrt(max(0.0, 0.95 ** 2 - h ** 2))
+            ap = ((tx + bx) / 2 + o * (_YT - by) / (2 * h), (_YT + by) / 2 + o * (bx - tx) / (2 * h))
+            x0, y0, x1, y1 = walls[18]
+            walls[18] = (tx, y0, x1, y1)
+            walls[19] = (ap[0], ap[1], tx, _YT)
+            walls[20] = (_RW, by, ap[0], ap[1])
+            walls[21] = (_RW, ry0 + 1.86, _RW, by)
+            walls[22] = (_RW, ry0, _RW, ry0 + 1.86)
+            walls[23] = (_RW, ry0, 9.45, _YB)
     if not narrow_divider:
         # 比較検証用: ⑤狭い道の中央仕切りを外す (色配列も添字を揃えて外す)
         walls = [w for i, w in enumerate(WALLS_M) if i != NARROW_DIVIDER_INDEX]

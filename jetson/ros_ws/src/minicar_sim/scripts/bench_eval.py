@@ -100,6 +100,8 @@ class BenchEval(Node):
         self.body_clears = []
         self.body_touch_n = 0
         self.body_contacts = 0       # 車体外周が壁に達した回数 (contacts は後軸 1 点 < 0.06 m で甘い)
+        self.body_min_xy = None
+        self.body_contact_xy = []    # (x, y, 走行開始からの秒)
         self._body_in_contact = False
         self.stuck_since = None
         self.rescues = 0
@@ -210,6 +212,8 @@ class BenchEval(Node):
         cx, cy = math.cos(yaw), math.sin(yaw)
         body = min(self.course.clearance(x + cx * d, y + cy * d)
                    for d in (-0.05, 0.13, 0.30)) - 0.095
+        if body < self.body_min:
+            self.body_min_xy = (round(x, 2), round(y, 2))      # 余裕が最小になった場所 (後軸の位置)
         self.body_min = min(self.body_min, body)
         if self.finished_t is None:
             self.body_clears.append(body)
@@ -217,6 +221,8 @@ class BenchEval(Node):
                 self.body_touch_n += 1
         if body < 0.0 and not self._body_in_contact:
             self.body_contacts += 1
+            if len(self.body_contact_xy) < 8:
+                self.body_contact_xy.append((round(x, 2), round(y, 2), round(now - (self.t_start or now), 1)))
             self._body_in_contact = True
         elif body > 0.03:
             self._body_in_contact = False
@@ -305,6 +311,7 @@ class BenchEval(Node):
             low_clear_s=round(self.low_clear_s, 2),
             lap_len_m=round(self.lap_len, 3), lap_len_src=self.lap_len_src,
             body_contacts=self.body_contacts,
+            body_min_xy=self.body_min_xy, body_contact_xy=self.body_contact_xy,
             mppi_solve_p50_ms=round(float(np.percentile(self.solve_ms, 50)), 2) if self.solve_ms else None,
             mppi_solve_p95_ms=round(float(np.percentile(self.solve_ms, 95)), 2) if self.solve_ms else None,
             mppi_solve_max_ms=round(float(np.max(self.solve_ms)), 2) if self.solve_ms else None,

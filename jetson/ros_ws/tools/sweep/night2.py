@@ -34,8 +34,9 @@ STUCK_XY = '4.20,5.75,15.0'      # ⑤外側レーンの中ほど、2 周目 (9/
 log = ov.log
 
 
-def run(phase, label, scen, laps, i, overrides, lane=None, stuck_xy=None, timeout=None):
-    for k, v in (('MINICAR_NARROW_LANE_M', lane), ('MINICAR_STUCK_AT_XY', stuck_xy)):
+def run(phase, label, scen, laps, i, overrides, lane=None, stuck_xy=None, timeout=None, geom=None, plate=None):
+    for k, v in (('MINICAR_NARROW_LANE_M', lane), ('MINICAR_STUCK_AT_XY', stuck_xy),
+                 ('MINICAR_GEOM', json.dumps(geom) if geom else None), ('MINICAR_PLATE_DXY', plate)):
         if v:
             os.environ[k] = str(v)
         else:
@@ -371,6 +372,128 @@ def phase_g3():
         run('G3', 'G3_tof_lane0.62', 'qualify_tof', 3, i, {}, lane='0.62')
 
 
+def phase_f3():
+    """Pure Pursuit 側 (path_follow_controller) の f_narrow 0.90 の検証。帰無と交互、PP で走らせる。"""
+    log('=== Phase F3: PP の f_narrow 0.90 ===')
+    try:
+        for i in range(5):
+            for label, o in (('F3_pp_null', {}), ('F3_pp_fnarrow090', {'path_follow_controller.f_narrow': 0.90})):
+                shutil.copy(ov.YAML_BAK, ov.YAML)
+                if o:
+                    ov.apply_overrides(o)
+                run('F3', label, 'nocam_pp', 3, i, o)
+                if i < 3:
+                    run('F3', label + '@lane0.62', 'nocam_pp', 3, i, o, lane='0.62')
+    finally:
+        shutil.copy(ov.YAML_BAK, ov.YAML)
+
+
+# 地図は現行のまま、実物の形だけを変える (推定で置いた寸法が外れていた場合)。
+MISMATCH = [
+    ('M_null',          {}, None),
+    ('M_tip+0.3',       {'tip_dx': 0.30}, None),
+    ('M_tip-0.3',       {'tip_dx': -0.30}, None),
+    ('M_tip+0.6',       {'tip_dx': 0.60}, None),          # 図形どおり (8.74) に近い
+    ('M_rw1.10',        {'rw_y0': 1.10}, None),           # 右下の斜め板が緩い・右上がきつい
+    ('M_rw1.70',        {'rw_y0': 1.70}, None),           # 右下がきつい・右上が緩い
+    ('M_top+0.3',       {'top_end_dx': 0.30}, None),      # 右上の斜め板の起点が図形どおり (8.96)
+    ('M_top-0.2',       {'top_end_dx': -0.20}, None),     # ④の北の出口がさらに狭い
+    ('M_plate_e',       {}, '0.15,0'),
+    ('M_plate_w',       {}, '-0.15,0'),
+    ('M_plate_n',       {}, '0,0.15'),
+    ('M_plate_s',       {}, '0,-0.15'),
+    ('M_tip-0.3_rw1.1', {'tip_dx': -0.30, 'rw_y0': 1.10}, None),
+    ('M_null_again',    {}, None),
+]
+
+
+def phase_m():
+    log('=== Phase M: 地図と実物の食い違い ===')
+    for label, geom, plate in MISMATCH:
+        log(f'--- {label}: geom {geom} plate {plate}')
+        for i in range(2):
+            run('M', label, 'qualify_nocam', 3, i, {}, geom=geom, plate=plate)
+        for i in range(2):
+            run('M', label, 'qualify_tof', 3, i, {}, geom=geom, plate=plate)
+
+
+# 車両モデルのずれ: 制御側 (planning.yaml の車両モデル) は現行のまま、sim のプラント (sim.yaml) だけを動かす。
+# 較正 3 項目 (μ / 舵の実現率 / タイヤ径・減速比) が未実測なので、外れていた時に何が起きるかを見る。
+SIMYAML = f'{WS}/src/minicar_sim/config/sim.yaml'
+_MU = dict(mu_carpet=0.85, mu_turf=1.05, mu_slip_plate=0.25, mu_rough=0.55, mu_slope=0.70)
+PLANT = [
+    ('V_null',        {}),
+    ('V_mu_x0.8',     {f'vehicle_sim.{k}': round(v * 0.8, 3) for k, v in _MU.items()}),
+    ('V_mu_x1.2',     {f'vehicle_sim.{k}': round(v * 1.2, 3) for k, v in _MU.items()}),
+    ('V_steer_x0.8',  {'vehicle_sim.max_steer_rad': 0.336}),      # 舵の実現率 0.8 (切れ角が足りない)
+    ('V_steer_x1.2',  {'vehicle_sim.max_steer_rad': 0.504}),      # 舵の実現率 1.2 (切れすぎる)
+    ('V_speed_-5%',   {'vehicle_sim.max_speed_mps': 2.85}),       # タイヤ径・減速比のずれ (実速が指令より遅い)
+    ('V_speed_+5%',   {'vehicle_sim.max_speed_mps': 3.15}),
+    ('V_accel_tau2x', {'vehicle_sim.accel_time_constant': 0.70}), # 縦の応答が倍遅い
+    ('V_worst',       dict({f'vehicle_sim.{k}': round(v * 0.8, 3) for k, v in _MU.items()},
+                           **{'vehicle_sim.max_steer_rad': 0.336, 'vehicle_sim.max_speed_mps': 3.15})),
+    ('V_null_again',  {}),
+]
+
+
+def phase_v():
+    log('=== Phase V: 車両モデルのずれ (プラントだけ動かす) ===')
+    bak = f'{ov.SW}/sim.yaml.night2.bak'
+    shutil.copy(SIMYAML, bak)
+    live = ov.YAML
+    try:
+        for label, o in PLANT:
+            shutil.copy(bak, SIMYAML)
+            if o:
+                ov.YAML = SIMYAML
+                ov.apply_overrides(o)
+                ov.YAML = live
+            log(f'--- {label}: {o}')
+            for i in range(3):
+                run('V', label, 'qualify_nocam', 3, i, o)
+            for i in range(2):
+                run('V', label, 'qualify_tof', 3, i, o)
+    finally:
+        ov.YAML = live
+        shutil.copy(bak, SIMYAML)
+
+
+def phase_w():
+    """壁の硬い障壁 (w_wall_hard) の A/B。食い違い条件 (右壁の下端 1.10 = ④の北の出口が狭い) と地図どおりで。"""
+    log('=== Phase W: 壁の硬い障壁 w_wall_hard の A/B ===')
+    arms = (('W_hard0', {}), ('W_hard3200', {'w_wall_hard': 3200.0}), ('W_hard800', {'w_wall_hard': 800.0}))
+    try:
+        for i in range(3):
+            for label, o in arms:
+                shutil.copy(ov.YAML_BAK, ov.YAML)
+                if o:
+                    ov.apply_overrides(o)
+                run('W', label + '@rw1.10', 'qualify_nocam', 3, i, o, geom={'rw_y0': 1.10})
+                run('W', label + '@rw1.10', 'qualify_tof', 3, i, o, geom={'rw_y0': 1.10})
+                run('W', label + '@top-0.2', 'qualify_tof', 3, i, o, geom={'top_end_dx': -0.20})
+                run('W', label, 'qualify_nocam', 3, i, o)
+    finally:
+        shutil.copy(ov.YAML_BAK, ov.YAML)
+
+
+def phase_r2(cand_dir, names, reps=2):
+    """④の北の出口の壁余裕を広げた参照線の A/B。地図どおり + 食い違い 2 条件。"""
+    log('=== Phase R2: ④の北の出口の参照線 A/B ===')
+    bak = f'{ov.SW}/route.yaml.night2.bak'
+    shutil.copy(ROUTE, bak)
+    try:
+        for i in range(reps):
+            for n in names:
+                shutil.copy(f'{cand_dir}/route_{n}.yaml', ROUTE)
+                run('R2', f'R2_{n}', 'qualify_nocam', 3, i, {})
+                run('R2', f'R2_{n}', 'qualify_tof', 3, i, {})
+                run('R2', f'R2_{n}@rw1.10', 'qualify_nocam', 3, i, {}, geom={'rw_y0': 1.10})
+                run('R2', f'R2_{n}@rw1.10', 'qualify_tof', 3, i, {}, geom={'rw_y0': 1.10})
+                run('R2', f'R2_{n}@top-0.2', 'qualify_tof', 3, i, {}, geom={'top_end_dx': -0.20})
+    finally:
+        shutil.copy(bak, ROUTE)
+
+
 CONFIGS = [
     ('C0_null',        {}),
     ('C1_fnarrow060',  {'f_narrow': 0.60}),
@@ -431,6 +554,16 @@ def main():
             phase_f2()
         elif ph == 'G3':
             phase_g3()
+        elif ph == 'F3':
+            phase_f3()
+        elif ph == 'M':
+            phase_m()
+        elif ph == 'V':
+            phase_v()
+        elif ph == 'W':
+            phase_w()
+        elif ph == 'R2':
+            phase_r2(sys.argv[2], sys.argv[3:])
         elif ph == 'X':
             o = {}
             for kv in sys.argv[3:]:

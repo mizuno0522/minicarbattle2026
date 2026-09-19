@@ -46,7 +46,8 @@ import mppi_core
 class MppiController(ControllerBase):
     TUNABLE_CORE = ('w_cte', 'w_head', 'w_v', 'w_v_under_frac', 'w_wall',
                     'w_obs', 'w_bound', 'w_dsteer', 'w_steer', 'w_term',
-                    'smooth_window', 'lp_cutoff_hz', 'lambda_temp')
+                    'smooth_window', 'lp_cutoff_hz', 'lambda_temp',
+                    'w_wall_hard', 'wall_hard_m')
 
 
     def __init__(self):
