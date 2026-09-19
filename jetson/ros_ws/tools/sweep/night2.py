@@ -342,6 +342,35 @@ def phase_c2():
             shutil.copy(ov.YAML_BAK, ov.YAML)
 
 
+def phase_f2():
+    """f_narrow 0.90 の追試 (帰無と交互)。"""
+    log('=== Phase F2: f_narrow 0.90 の追試 ===')
+    try:
+        for i in range(5):
+            for label, o in (('F2_null', {}), ('F2_fnarrow090', {'f_narrow': 0.90})):
+                shutil.copy(ov.YAML_BAK, ov.YAML)
+                if o:
+                    ov.apply_overrides(o)
+                run('F2', label, 'qualify_nocam', 3, i, o)
+                if i < 3:
+                    run('F2', label + '@lane0.62', 'qualify_nocam', 3, i, o, lane='0.62')
+    finally:
+        shutil.copy(ov.YAML_BAK, ov.YAML)
+
+
+def phase_g3():
+    """f_narrow 0.90 を採用した後の回帰 (他シナリオと ⑤内スタック)。"""
+    log('=== Phase G3: f_narrow 0.90 採用後の回帰 ===')
+    ov.SCEN.update({'final_gate': dict(DIV, use_camera='true', arrow_dir='random')})
+    for scen, n in (('qualify_full', 2), ('qualify_tof', 2), ('qualify_stuck', 2), ('final_gate', 2)):
+        for i in range(n):
+            run('G3', 'G3_reg', scen, 3, i, {})
+    for i in range(3):
+        run('G3', 'G3_stuck5_lane0.62', 'qualify_nocam', 3, i, {}, lane='0.62', stuck_xy=STUCK_XY)
+    for i in range(2):
+        run('G3', 'G3_tof_lane0.62', 'qualify_tof', 3, i, {}, lane='0.62')
+
+
 CONFIGS = [
     ('C0_null',        {}),
     ('C1_fnarrow060',  {'f_narrow': 0.60}),
@@ -398,6 +427,10 @@ def main():
             phase_r(sys.argv[2], sys.argv[3:])
         elif ph in ('B2', 'S2', 'N2', 'C2'):
             {'B2': phase_b2, 'S2': phase_s2, 'N2': phase_n2, 'C2': phase_c2}[ph]()
+        elif ph == 'F2':
+            phase_f2()
+        elif ph == 'G3':
+            phase_g3()
         elif ph == 'X':
             o = {}
             for kv in sys.argv[3:]:

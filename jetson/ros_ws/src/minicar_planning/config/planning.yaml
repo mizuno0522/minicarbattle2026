@@ -149,7 +149,7 @@ mppi_controller:
     f_low_mu: 0.65
     f_high_mu: 0.9
     f_rough: 0.7
-    f_narrow: 0.75
+    f_narrow: 0.90                # ⑤狭い道での減速。0.75 → 0.90 (2026-09-20 sim: 交互 5 本で 3 周 −0.56 s、内法 0.62 m でも −0.53 s、余裕・cte は不変)
     f_light: 0.85
     f_slope: 0.9
     health_speed_floor: 0.45
