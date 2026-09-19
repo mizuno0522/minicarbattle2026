@@ -221,6 +221,42 @@ def phase_t(reps=3):
             os.environ.pop(v, None)
 
 
+# コア分割の試行 (設計記録「スレッド優先度とコア割り当て」の②)。Orin Nano は 6 コア。
+#   帯 A/B (制御): mppi_controller / cmd_arbiter → コア 5 を専有
+#   sim 側 (実車には無い): vehicle_sim / sim_viz / bench_eval → コア 3-4
+#   それ以外 (知覚・融合・計画・BT ほか)                       → コア 0-2
+PIN_RULES = (('mppi_controller', '5'), ('cmd_arbiter', '5'),
+             ('vehicle_sim', '3,4'), ('sim_viz', '3,4'), ('bench_eval', '3,4'))
+PIN_REST = '0-2'
+
+
+def _apply_pinning():
+    out = subprocess.run(['pgrep', '-af', 'python3'], capture_output=True, text=True).stdout
+    n = 0
+    for line in out.splitlines():
+        pid, _, cmd = line.partition(' ')
+        if 'ros_ws' not in cmd and '/opt/ros' not in cmd:
+            continue
+        if 'night2' in cmd or 'benchmark' in cmd or 'ros2 launch' in cmd or 'ros2 topic' in cmd:
+            continue
+        cores = next((c for key, c in PIN_RULES if key in cmd), PIN_REST)
+        subprocess.run(['taskset', '-a', '-cp', cores, pid], capture_output=True)
+        n += 1
+    log(f'  コア割り当てを {n} プロセスに適用')
+
+
+def phase_p(reps=3):
+    """コア分割の A/B。起動 9 秒後 (走行開始の前) に taskset を当てる。"""
+    import threading
+    log('=== Phase P: コア分割の A/B ===')
+    for i in range(reps):
+        for arm in ('off', 'on'):
+            for scen in ('qualify_full', 'qualify_nocam'):
+                if arm == 'on':
+                    threading.Timer(9.0, _apply_pinning).start()
+                run('P', f'P_pin_{arm}', scen, 3, i, {})
+
+
 CONFIGS = [
     ('C0_null',        {}),
     ('C1_fnarrow060',  {'f_narrow': 0.60}),
@@ -271,6 +307,8 @@ def main():
             phase_i(ph)
         elif ph == 'T':
             phase_t()
+        elif ph == 'P':
+            phase_p()
         elif ph == 'X':
             o = {}
             for kv in sys.argv[3:]:

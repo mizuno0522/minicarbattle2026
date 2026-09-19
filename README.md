@@ -281,6 +281,7 @@ ros2 run rqt_image_view rqt_image_view
 | [docs/hardware.md](docs/hardware.md) | 配線図・部品表・シリアルプロトコル |
 | [docs/calibration.md](docs/calibration.md) | **試走会でやること (必読)** |
 | `jetson/ros_ws/tools/bag_eval.py` | 実車の rosbag から sim ベンチと同じ指標 (cte p95・壁余裕・救済・周回) を出す。試走会の走行の評価用 |
+| `jetson/ros_ws/tools/pin_cores.py` | 起動済みのノードにコア割り当てを当てる (制御 2 ノードを 1 コアに専有)。sim で solve p95 14.8 → 11.1 ms。実車は 10/10 に採否 |
 | [docs/setup.md](docs/setup.md) | Jetson / Arduino のセットアップ手順 |
 | [docs/sim_split.md](docs/sim_split.md) | 分割 sim (PC = シミュレータ / Jetson = 車両) の構築と起動 |
 | [docs/unity_sim.md](docs/unity_sim.md) | 合成カメラを Unity で描く (`camera_backend:=unity`)・2 台ゴースト対戦・録画 |

@@ -269,3 +269,18 @@ sim 内の solve p95 12〜15 ms (単体の約 2.5 倍) は BLAS ではなく CPU
 `bench_eval` に `mppi_solve_p50/p95/max_ms`・`mppi_solve_over20_frac` を追加。
 A/B の 1 回目は「従来」を 6 スレッドと明示して vehicle_sim の固定まで上書きし sim を遅らせた (結果は破棄、`T_blas6` ラベル)。
 
+## コア分割の A/B (同②) — こちらは実走行で効いた
+
+`mppi_controller`・`cmd_arbiter` をコア 5 に専有、sim 側 (vehicle_sim / sim_viz / bench_eval) を 3-4、残りを 0-2。
+走行開始の前に `taskset` で当てる。off/on 交互、全 12 本 救済0・接触0。
+
+| 中央値 | 分割なし | 分割あり |
+|---|---|---|
+| solve p95 (full / nocam) | 14.8 / 12.6 ms | **11.1 / 10.5 ms** |
+| solve 20 ms 超の割合 (full) | 0.2〜1.7 % | 0〜0.1 % |
+| cte p95 (full / nocam) | 0.171 / 0.173 m | **0.159 / 0.152 m** |
+| タイム (full / nocam) | 39.8 / 38.9 s | 40.1 / 39.1 s |
+
+中央値 (約 7 ms) は変わらず、効くのは割り込まれた時の裾。`tools/pin_cores.py` (起動後に当てる・root 不要・既定は無効)。
+sim 側の隔離の効果も混ざっているので、実車の採否は 10/10 の S5 で `/mppi/diag` を見て決める。
+
