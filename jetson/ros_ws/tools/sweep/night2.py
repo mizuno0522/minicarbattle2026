@@ -157,20 +157,20 @@ def phase_f():
         open(CTRL, 'w', encoding='utf-8').write(base)
 
 
-def phase_g():
+def phase_g(tag='G'):
     """寸法較正 (レーン 140cm・⑤ 70/70cm) 後の確認。基準の再保存は Phase A を先に回す。"""
-    log('=== Phase G: 寸法較正後の確認 ===')
+    log(f'=== Phase {tag}: 寸法較正後の確認 ===')
     for i in range(3):
-        run('G', 'G_lane0.66', 'qualify_nocam', 3, i, {}, lane='0.66')
+        run(tag, f'{tag}_lane0.66', 'qualify_nocam', 3, i, {}, lane='0.66')
     for i in range(2):
-        run('G', 'G_lane0.66', 'qualify_tof', 3, i, {}, lane='0.66')
+        run(tag, f'{tag}_lane0.66', 'qualify_tof', 3, i, {}, lane='0.66')
     for i in range(3):
-        run('G', 'G_stuck5_map', 'qualify_nocam', 3, i, {}, stuck_xy=STUCK_XY)
+        run(tag, f'{tag}_stuck5_map', 'qualify_nocam', 3, i, {}, stuck_xy=STUCK_XY)
     for i in range(3):
-        run('G', 'G_stuck5_lane0.66', 'qualify_nocam', 3, i, {}, lane='0.66', stuck_xy=STUCK_XY)
+        run(tag, f'{tag}_stuck5_lane0.66', 'qualify_nocam', 3, i, {}, lane='0.66', stuck_xy=STUCK_XY)
     for i in range(2):
-        run('G', 'G_endurance_map', 'qualify_nocam', 30, i, {}, timeout=30 * 20 + 60)
-    run('G', 'G_endurance_lane0.66', 'qualify_nocam', 30, 0, {}, lane='0.66', timeout=30 * 20 + 60)
+        run(tag, f'{tag}_endurance_map', 'qualify_nocam', 30, i, {}, timeout=30 * 20 + 60)
+    run(tag, f'{tag}_endurance_lane0.66', 'qualify_nocam', 30, 0, {}, lane='0.66', timeout=30 * 20 + 60)
 
 
 def phase_h():
@@ -257,6 +257,91 @@ def phase_p(reps=3):
                 run('P', f'P_pin_{arm}', scen, 3, i, {})
 
 
+ROUTE = f'{WS}/src/minicar_planning/config/route.yaml'
+
+
+def phase_r(cand_dir, names, reps=3):
+    """参照線の候補 (cand_dir/route_<name>.yaml) を交互に回す A/B。route.yaml を差し替えて最後に戻す。"""
+    log('=== Phase R: 参照線の候補の A/B ===')
+    bak = f'{ov.SW}/route.yaml.night2.bak'
+    shutil.copy(ROUTE, bak)
+    try:
+        for i in range(reps):
+            for n in names:
+                shutil.copy(f'{cand_dir}/route_{n}.yaml', ROUTE)
+                run('R', f'R_{n}', 'qualify_nocam', 3, i, {})
+                if os.environ.get('NIGHT2_R_TOF', '1') == '1':
+                    run('R', f'R_{n}', 'qualify_tof', 3, i, {})
+    finally:
+        shutil.copy(bak, ROUTE)
+
+
+# ---- 9/20 未明: x 較正 + 実走行の線を取り込んだ参照線での夜間検証 (ラベルを変えて取り直す) ----
+LANE2 = '0.66'          # ⑤の内法の下限の見積り
+
+
+def phase_b2():
+    log('=== Phase B2: 耐久 30 周 (x 較正後) ===')
+    for lane in (None, LANE2):
+        for i in range(5):
+            run('B2', f'B2_endurance_lane{lane or "map"}', 'qualify_nocam', 30, i, {}, lane=lane,
+                timeout=30 * 20 + 60)
+
+
+def phase_s2():
+    log('=== Phase S2: ⑤の中でスタック注入 (x 較正後) ===')
+    for lane in (None, LANE2):
+        for i in range(4):
+            run('S2', f'S2_stuck5_lane{lane or "map"}', 'qualify_nocam', 3, i, {}, lane=lane, stuck_xy=STUCK_XY)
+        for i in range(2):
+            run('S2', f'S2_entry_lane{lane or "map"}', 'qualify_nocam', 3, i, {}, lane=lane, stuck_xy=STUCK_ENTRY)
+
+
+def phase_n2():
+    log('=== Phase N2: ⑤レーン幅の感度と PP との A/B (x 較正後) ===')
+    for lane in (LANE2, '0.62'):
+        for scen, n in (('qualify_nocam', 4), ('qualify_tof', 3), ('qualify_full', 3)):
+            for i in range(n):
+                run('N2', f'N2_lane{lane}', scen, 3, i, {}, lane=lane)
+    for i in range(3):
+        for scen in ('qualify_nocam', 'nocam_pp'):          # MPPI と PP を交互に
+            run('N2', 'N2_ab', scen, 3, i, {})
+
+
+CONFIGS2 = [
+    ('C2_null',        {}),
+    ('C2_ay68',        {'ay_limit': 6.8, 'local_planner.ay_limit': 6.8}),
+    ('C2_ay76',        {'ay_limit': 7.6, 'local_planner.ay_limit': 7.6}),
+    ('C2_ay80',        {'ay_limit': 8.0, 'local_planner.ay_limit': 8.0}),
+    ('C2_wwall_x15',   {'w_wall': 92.4}),
+    ('C2_wwall_half',  {'w_wall': 30.8}),
+    ('C2_wcte_x15',    {'w_cte': 39.5}),
+    ('C2_wcte_half',   {'w_cte': 13.2}),
+    ('C2_whead14',     {'w_head': 14.0}),
+    ('C2_fnarrow090',  {'f_narrow': 0.90}),
+    ('C2_null_again',  {}),
+]
+
+
+def phase_c2():
+    log('=== Phase C2: パラメータ掃引 (x 較正後) ===')
+    for label, o in CONFIGS2:
+        shutil.copy(ov.YAML_BAK, ov.YAML)
+        if o:
+            ov.apply_overrides(o)
+        log(f'--- {label}: {o}')
+        try:
+            for i in range(3):
+                run('C2', label, 'qualify_nocam', 3, i, o)
+            for i in range(2):
+                run('C2', label, 'qualify_tof', 3, i, o)
+            for i in range(2):
+                run('C2', label + '@lane', 'qualify_nocam', 3, i, o, lane=LANE2)
+            run('C2', label + '@stuck5', 'qualify_nocam', 3, 0, o, lane=LANE2, stuck_xy=STUCK_XY)
+        finally:
+            shutil.copy(ov.YAML_BAK, ov.YAML)
+
+
 CONFIGS = [
     ('C0_null',        {}),
     ('C1_fnarrow060',  {'f_narrow': 0.60}),
@@ -299,8 +384,8 @@ def main():
             phase_e()
         elif ph == 'F':
             phase_f()
-        elif ph == 'G':
-            phase_g()
+        elif ph in ('G', 'GX'):
+            phase_g(ph)          # GX = x 方向 (板の枚数) の較正後
         elif ph == 'H':
             phase_h()
         elif ph in ('I', 'J', 'K'):
@@ -309,6 +394,10 @@ def main():
             phase_t()
         elif ph == 'P':
             phase_p()
+        elif ph == 'R':
+            phase_r(sys.argv[2], sys.argv[3:])
+        elif ph in ('B2', 'S2', 'N2', 'C2'):
+            {'B2': phase_b2, 'S2': phase_s2, 'N2': phase_n2, 'C2': phase_c2}[ph]()
         elif ph == 'X':
             o = {}
             for kv in sys.argv[3:]:
@@ -316,7 +405,7 @@ def main():
                 o[k] = float(v) if '.' in v else int(v)
             config_set(sys.argv[2], o)
     finally:
-        if ph in ('C', 'X'):
+        if ph in ('C', 'X', 'C2'):
             shutil.copy(ov.YAML_BAK, ov.YAML)
         ov.benchmark.kill_stack()
     log(f'NIGHT2_{ph}_DONE')

@@ -59,6 +59,22 @@ class BenchEval(Node):
         # ★ 経路で全長が違う (ショートカット 28.27m / 外周 38.07m)。
         #   ここを間違えると周回数の数え方がずれ、外周が 26% 速く見える。
         self.course = default_course(shortcut, narrow_divider=divider)
+        # ★ 1 周の長さは「車が追う参照線 (route.yaml)」の実長を使う。2026-09-19 まではコース中心線
+        #   (course.center) の長さで数えていて、参照線より約 8 % 短く (28.0 m 対 30.4 m)、3 周タイムが
+        #   そのぶん短く出ていた。比は版をまたいで 1.076〜1.084 でほぼ一定なので過去の相対比較は有効だが、
+        #   中心線を固定して参照線だけ変える A/B では「同じ距離を走る時間」の比較になってしまう
+        #   (実際に半円の位置の A/B で踏んだ)。過去の値と比べる時は lap_len_src を見ること。
+        self.lap_len = float(self.course.total_length)
+        self.lap_len_src = 'course.center'
+        try:
+            import yaml
+            from ament_index_python.packages import get_package_share_directory
+            rp = os.path.join(get_package_share_directory('minicar_planning'), 'config', 'route.yaml')
+            with open(rp) as f:
+                self.lap_len = float(yaml.safe_load(f)['shortcut' if shortcut else 'outer']['total_length_m'])
+            self.lap_len_src = 'route.yaml'
+        except Exception as e:      # noqa: BLE001
+            self.get_logger().warn(f'route.yaml の全長が読めないのでコース中心線で数える: {e}')
         self.target_laps = float(target_laps)
         self.warmup = float(warmup)
 
@@ -165,7 +181,7 @@ class BenchEval(Node):
         self.speeds.append(abs(m.twist.twist.linear.x))
 
         # 周回の記録
-        lap = self.dist / self.course.total_length
+        lap = self.dist / self.lap_len
         while len(self.lap_marks) < int(lap):
             self.lap_marks.append(now - self.t_start)
         if self.finished_t is None and lap >= self.target_laps:
@@ -256,7 +272,7 @@ class BenchEval(Node):
         if self.stuck_since is not None and now - self.stuck_since >= RESCUE_STUCK_S:
             self.rescues += 1
         t_used = ((self.finished_t or now) - (self.t_start or now))
-        laps = self.dist / self.course.total_length
+        laps = self.dist / self.lap_len
         e = np.array(self.ref_err) if self.ref_err else np.array([float('nan')])
         v = np.array(self.speeds) if self.speeds else np.array([0.0])
         h = np.array(self.health) if self.health else np.array([float('nan')])
@@ -287,6 +303,7 @@ class BenchEval(Node):
             min_clearance_m=round(self.min_clear, 3),
             clear_p10_m=round(float(np.nanpercentile(cl, 10)), 3),
             low_clear_s=round(self.low_clear_s, 2),
+            lap_len_m=round(self.lap_len, 3), lap_len_src=self.lap_len_src,
             body_contacts=self.body_contacts,
             mppi_solve_p50_ms=round(float(np.percentile(self.solve_ms, 50)), 2) if self.solve_ms else None,
             mppi_solve_p95_ms=round(float(np.percentile(self.solve_ms, 95)), 2) if self.solve_ms else None,
