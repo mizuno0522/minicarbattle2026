@@ -494,6 +494,56 @@ def phase_r2(cand_dir, names, reps=2):
         shutil.copy(bak, ROUTE)
 
 
+# 「ずれを較正で制御側へ教えれば戻るか」: プラントのずれ + それに合わせた制御側の値
+_MU08 = {f'vehicle_sim.{k}': round(v * 0.8, 3) for k, v in _MU.items()}
+_AY08 = round(0.86 * 0.85 * 0.8 * 9.81, 2)          # μg の 86 % (現行の流儀) を μ×0.8 で取り直す = 5.74
+CALIB = [
+    ('V2_steer0.8_cal', {'vehicle_sim.max_steer_rad': 0.336}, {'steer_realization': 0.8}),
+    ('V2_mu0.8_cal',    _MU08, {'ay_limit': _AY08, 'local_planner.ay_limit': _AY08}),
+    ('V2_worst_cal',    dict(_MU08, **{'vehicle_sim.max_steer_rad': 0.336, 'vehicle_sim.max_speed_mps': 3.15}),
+                        {'steer_realization': 0.8, 'ay_limit': _AY08, 'local_planner.ay_limit': _AY08}),
+]
+
+
+def phase_v2():
+    log('=== Phase V2: ずれを較正で制御側へ教えた場合 ===')
+    bak = f'{ov.SW}/sim.yaml.night2.bak'
+    shutil.copy(SIMYAML, bak)
+    live = ov.YAML
+    try:
+        for label, plant, ctrl in CALIB:
+            shutil.copy(bak, SIMYAML)
+            shutil.copy(ov.YAML_BAK, live)
+            ov.YAML = SIMYAML
+            ov.apply_overrides(plant)
+            ov.YAML = live
+            ov.apply_overrides(ctrl)
+            log(f'--- {label}: plant {plant} ctrl {ctrl}')
+            for i in range(3):
+                run('V2', label, 'qualify_nocam', 3, i, ctrl)
+            for i in range(2):
+                run('V2', label, 'qualify_tof', 3, i, ctrl)
+    finally:
+        ov.YAML = live
+        shutil.copy(bak, SIMYAML)
+        shutil.copy(ov.YAML_BAK, live)
+
+
+def phase_z():
+    """最終構成 (f_narrow 0.90・参照線 = 実走行の線 + ④北出口 0.40 m) での耐久。構成 3 種 × 30 周 × 3 本。"""
+    log('=== Phase Z: 最終構成での耐久 (nocam / full / tof) ===')
+    for i in range(3):
+        for scen in ('qualify_nocam', 'qualify_full', 'qualify_tof'):
+            run('Z', 'Z_endurance', scen, 30, i, {}, timeout=30 * 20 + 60)
+
+
+def phase_q():
+    """予選の 10 分枠の模擬: 実戦の構成 (全センサ) で発進から 3 周を 10 本連続。"""
+    log('=== Phase Q: 予選の 10 分枠の模擬 (qualify_full × 10) ===')
+    for i in range(10):
+        run('Q', 'Q_session', 'qualify_full', 3, i, {})
+
+
 CONFIGS = [
     ('C0_null',        {}),
     ('C1_fnarrow060',  {'f_narrow': 0.60}),
@@ -564,6 +614,8 @@ def main():
             phase_w()
         elif ph == 'R2':
             phase_r2(sys.argv[2], sys.argv[3:])
+        elif ph in ('Z', 'Q', 'V2'):
+            {'Z': phase_z, 'Q': phase_q, 'V2': phase_v2}[ph]()
         elif ph == 'X':
             o = {}
             for kv in sys.argv[3:]:
