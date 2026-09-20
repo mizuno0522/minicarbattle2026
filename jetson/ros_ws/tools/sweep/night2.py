@@ -476,6 +476,21 @@ def phase_w():
         shutil.copy(ov.YAML_BAK, ov.YAML)
 
 
+def phase_r3(cand_dir, names, reps=3):
+    """④の入口の東側の参照線 A/B。ふくらみは一部の周でしか出ないので LiDAR なしの 30 周で比べる。"""
+    log('=== Phase R3: 参照線の局所の壁余裕 A/B (LiDAR なし 30 周) ===')
+    bak = f'{ov.SW}/route.yaml.night2.bak'
+    shutil.copy(ROUTE, bak)
+    try:
+        for i in range(reps):
+            for n in names:
+                shutil.copy(f'{cand_dir}/route_{n}.yaml', ROUTE)
+                run('R3', f'R3_{n}', 'qualify_tof', 30, i, {}, timeout=30 * 20 + 60)
+                run('R3', f'R3_{n}', 'qualify_nocam', 3, i, {})
+    finally:
+        shutil.copy(bak, ROUTE)
+
+
 def phase_r2(cand_dir, names, reps=2):
     """④の北の出口の壁余裕を広げた参照線の A/B。地図どおり + 食い違い 2 条件。"""
     log('=== Phase R2: ④の北の出口の参照線 A/B ===')
@@ -716,6 +731,8 @@ def main():
             phase_v()
         elif ph == 'W':
             phase_w()
+        elif ph == 'R3':
+            phase_r3(sys.argv[2], sys.argv[3:])
         elif ph == 'R2':
             phase_r2(sys.argv[2], sys.argv[3:])
         elif ph == 'CPU':

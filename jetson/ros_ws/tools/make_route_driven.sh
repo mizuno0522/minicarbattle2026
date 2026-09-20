@@ -1,5 +1,5 @@
 #!/bin/bash
-# 参照線 (route.yaml) を再生成する。3 段:
+# 参照線 (route.yaml) を再生成する。4 段:
 #   1) make_route.py        … コース中心線 + ギミックごとの寄せ (④滑り板・⑦でこぼこ・②坂道) + 壁から 0.30 m の保証
 #   2) route_from_driven.py … 車が実際に走った線を取り込む (④滑り板のまわりは 1) の線を守る)
 #
@@ -23,3 +23,7 @@ python3 $WS/tools/route_from_driven.py build --driven $CFG/driven_shortcut_20260
 #      地図どおりでも LiDAR なしの車体外周 min 0.10 → 0.16 m、タイムは同等〜やや速い。代償は滑り板の角をまたぐ 0 → 0.5 %
 #      (0.45 m は 1.4 % まで出たので採らない)。sim 2026-09-20、各 3〜5 本、全て 救済0・接触0。
 python3 $WS/tools/route_from_driven.py margin --route $CFG/route.yaml --box 8.9 4.4 10.4 6.2 --clear 0.40 --out $CFG/route.yaml
+#   4) ④の入口の東側 (L3 から④へ左折する所、くさび状の内壁の前) の壁余裕を 0.37 → 0.50 m (箱の中で取れるのは 0.47 m)。
+#      LiDAR なしの 30 周耐久で、車体外周 0.07 m まで寄る周があった場所 (9.77, 3.86)。0.45 m 以上でここは最小値の場所でなくなる。
+#      各 3 本の 30 周で全周の最小 0.119 → 0.131 m、nocam のタイムと滑り板またぎは同等。効果は小さい (sim 2026-09-20 夜)。
+python3 $WS/tools/route_from_driven.py margin --route $CFG/route.yaml --box 9.3 3.4 10.4 4.5 --clear 0.50 --out $CFG/route.yaml
