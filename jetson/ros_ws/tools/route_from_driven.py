@@ -114,6 +114,33 @@ def cmd_build(a):
           f'押し戻し {n_push} 点  壁余裕 min {mr.min_wall_clearance(pts):.3f} m → {a.out}')
 
 
+def cmd_margin(a):
+    """箱の中だけ、壁からの余裕を make_route.py の既定 (0.30 m) より広く取る。位置が不確かな壁の前で使う。"""
+    sys.path.insert(0, f'{WS}/src/minicar_planning/scripts')
+    import make_route as mr
+    data = yaml.safe_load(open(a.route))
+    x0, y0, x1, y1 = a.box
+    for name in ('shortcut', 'outer'):
+        p = np.asarray(data[name]['waypoints'], float)
+        idx = np.nonzero((p[:, 0] >= x0) & (p[:, 0] <= x1) & (p[:, 1] >= y0) & (p[:, 1] <= y1))[0]
+        if idx.size == 0:
+            continue
+        q, n_push, _ = mr.push_off_walls([tuple(v) for v in p[idx]], min_clear=a.clear)
+        q = np.asarray(q)
+        k = 6                                   # 箱の端は元の線へなだらかに戻す
+        for j in range(len(q)):
+            w = min(1.0, (j + 1) / k, (len(q) - j) / k)
+            p[idx[j]] = (1 - w) * p[idx[j]] + w * q[j]
+        pts = mr.resample(mr.smooth(mr.resample([tuple(v) for v in p], 0.06), iters=4, w=0.2), 0.06)
+        seg = np.hypot(*np.diff(np.asarray(pts), axis=0).T)
+        data[name] = dict(waypoints=[[round(x, 3), round(y, 3)] for x, y in pts],
+                          total_length_m=round(float(seg.sum()), 3), width_m=data[name]['width_m'])
+        print(f'{name}: 箱 {a.box} の壁余裕 {a.clear} m  押し戻し {n_push} 点  全長 {float(seg.sum()):.2f} m')
+    with open(a.out, 'w') as f:
+        f.write('# make_route_driven.sh が生成 (make_route.py → 実走行の線の取り込み → 局所の壁余裕)。手で編集しない。\n')
+        yaml.safe_dump(data, f, sort_keys=False, default_flow_style=None)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest='cmd', required=True)
@@ -126,8 +153,12 @@ def main():
     b.add_argument('--exclude', type=float, nargs=4, action='append', metavar=('X0', 'Y0', 'X1', 'Y1'),
                    help='取り込まない箱 (複数可)。④滑り板まわりなど、設計した避け方を守る区間')
     b.add_argument('--taper', type=float, default=0.5); b.add_argument('--out', required=True)
+    g = sub.add_parser('margin')
+    g.add_argument('--route', default=ROUTE); g.add_argument('--out', required=True)
+    g.add_argument('--box', type=float, nargs=4, required=True, metavar=('X0', 'Y0', 'X1', 'Y1'))
+    g.add_argument('--clear', type=float, required=True, help='箱の中での壁からの余裕 [m]')
     a = ap.parse_args()
-    {'record': cmd_record, '_odom': cmd_odom, 'build': cmd_build}[a.cmd](a)
+    {'record': cmd_record, '_odom': cmd_odom, 'build': cmd_build, 'margin': cmd_margin}[a.cmd](a)
 
 
 if __name__ == '__main__':

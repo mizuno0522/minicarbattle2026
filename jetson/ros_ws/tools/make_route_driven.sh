@@ -1,5 +1,5 @@
 #!/bin/bash
-# 参照線 (route.yaml) を再生成する。2 段:
+# 参照線 (route.yaml) を再生成する。3 段:
 #   1) make_route.py        … コース中心線 + ギミックごとの寄せ (④滑り板・⑦でこぼこ・②坂道) + 壁から 0.30 m の保証
 #   2) route_from_driven.py … 車が実際に走った線を取り込む (④滑り板のまわりは 1) の線を守る)
 #
@@ -18,3 +18,8 @@ export PYTHONNOUSERSITE=1
 python3 $WS/src/minicar_planning/scripts/make_route.py --out $CFG/route.yaml
 python3 $WS/tools/route_from_driven.py build --driven $CFG/driven_shortcut_20260919.csv --route $CFG/route.yaml \
     --alpha 1.0 --box 0 0 10.4 6.2 --exclude 8.0 3.6 10.4 6.2 --out $CFG/route.yaml
+#   3) ④の北の出口 (滑り板の北東の角〜右上の斜め板) だけ、壁からの余裕を 0.30 → 0.40 m。
+#      右上の斜め板の位置は板の枚数からの推定で、0.2 m 内側に在ると 0.30 m では毎周擦った (車体接触 6 回 → 0.40 m で 0 回)。
+#      地図どおりでも LiDAR なしの車体外周 min 0.10 → 0.16 m、タイムは同等〜やや速い。代償は滑り板の角をまたぐ 0 → 0.5 %
+#      (0.45 m は 1.4 % まで出たので採らない)。sim 2026-09-20、各 3〜5 本、全て 救済0・接触0。
+python3 $WS/tools/route_from_driven.py margin --route $CFG/route.yaml --box 8.9 4.4 10.4 6.2 --clear 0.40 --out $CFG/route.yaml
