@@ -580,6 +580,49 @@ def phase_cpu(reps=3):
                             pr.terminate()
 
 
+def phase_cpu2(reps=3, n=3):
+    """CPU が詰まった時の逃げ道: サンプル数 K 96 → 64 と、縮退の判定 solve_p95_limit_ms 20 → 30。負荷 n 本・分割なし。"""
+    log('=== Phase CPU2: 負荷下の逃げ道 (K 64 / 縮退の判定 30 ms) ===')
+    arms = (('CPU2_null', {}), ('CPU2_K64', {'n_samples': 64}), ('CPU2_lim30', {'solve_p95_limit_ms': 30.0}),
+            ('CPU2_K64_lim30', {'n_samples': 64, 'solve_p95_limit_ms': 30.0}))
+    try:
+        for i in range(reps):
+            for label, o in arms:
+                shutil.copy(ov.YAML_BAK, ov.YAML)
+                if o:
+                    ov.apply_overrides(o)
+                for scen in ('qualify_tof', 'qualify_nocam'):
+                    env = dict(os.environ, OPENBLAS_NUM_THREADS='1', OMP_NUM_THREADS='1')
+                    procs = [subprocess.Popen(['timeout', '130', sys.executable, '-c', STRESS_PY], env=env,
+                                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) for _ in range(n)]
+                    try:
+                        run('CPU2', label, scen, 3, i, o)
+                    finally:
+                        for pr in procs:
+                            pr.terminate()
+    finally:
+        shutil.copy(ov.YAML_BAK, ov.YAML)
+
+
+def phase_cpu3():
+    """K 64 + 縮退の判定 30 ms の、無負荷での回帰 (帰無と交互)。"""
+    log('=== Phase CPU3: K64 + lim30 の無負荷での回帰 ===')
+    arms = (('CPU3_null', {}), ('CPU3_K64_lim30', {'n_samples': 64, 'solve_p95_limit_ms': 30.0}))
+    try:
+        for i in range(4):
+            for label, o in arms:
+                shutil.copy(ov.YAML_BAK, ov.YAML)
+                if o:
+                    ov.apply_overrides(o)
+                run('CPU3', label, 'qualify_nocam', 3, i, o)
+                if i < 3:
+                    run('CPU3', label, 'qualify_tof', 3, i, o)
+                if i < 2:
+                    run('CPU3', label, 'qualify_full', 3, i, o)
+    finally:
+        shutil.copy(ov.YAML_BAK, ov.YAML)
+
+
 def phase_z():
     """最終構成 (f_narrow 0.90・参照線 = 実走行の線 + ④北出口 0.40 m) での耐久。構成 3 種 × 30 周 × 3 本。"""
     log('=== Phase Z: 最終構成での耐久 (nocam / full / tof) ===')
@@ -667,6 +710,10 @@ def main():
             phase_r2(sys.argv[2], sys.argv[3:])
         elif ph == 'CPU':
             phase_cpu()
+        elif ph == 'CPU2':
+            phase_cpu2()
+        elif ph == 'CPU3':
+            phase_cpu3()
         elif ph in ('Z', 'Q', 'V2', 'V3'):
             {'Z': phase_z, 'Q': phase_q, 'V2': phase_v2, 'V3': phase_v3}[ph]()
         elif ph == 'X':

@@ -116,7 +116,9 @@ mppi_controller:
     # ハーネス品質は K=64 も同等 (cte p95 0.16) だが sim ベンチは K=96 が
     # 1.8s/3周 速い (38.8 vs 40.6s)。sim のカメラ描画による CPU 競合は実車に
     # 無い負荷なので K=96 を既定にし、過負荷は自己診断→PP縮退で受ける。
-    n_samples: 96
+    # K 96 → 64 (2026-09-20)。無負荷では同等 (3 周 38.55 → 38.47 s、9/13・9/18 の掃引でも差なし) で solve が約 2 ms 軽い。
+    # CPU に負荷が掛かった時の差が大きい (下の solve_p95_limit_ms と合わせて 46〜82 s・接触 7 → 39.5 s・接触 0)。
+    n_samples: 64
     n_steps: 15
     arc_step_m: 0.10              # 先読み 1.50 m 一定 (低速縮退 0.09 m/s まで)
     sigma_steer: 0.10
@@ -157,7 +159,9 @@ mppi_controller:
     v_start: 0.7
     gate_offset_m: 0.16
     # 自己診断 → /mppi/healthy (False で BT が path_follow に縮退)
-    solve_p95_limit_ms: 20.0
+    # 縮退 (Pure Pursuit へ落とす) の判定。20 → 30 ms (2026-09-20)。制御周期は 33 ms なので、solve が 20〜30 ms 掛かっても
+    # MPPI を続けるほうが縮退するよりずっと良かった (負荷 3 本: 3 周 46〜48 → 39〜42 s)。LiDAR なしでは縮退先が壁際で崩れる。
+    solve_p95_limit_ms: 30.0
     neff_min: 1.5
     neff_max_frac: 0.9
 
