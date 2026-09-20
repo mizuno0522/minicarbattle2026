@@ -554,6 +554,32 @@ def phase_v3():
         shutil.copy(ov.YAML_BAK, live)
 
 
+STRESS_PY = "import numpy as np\nm=np.random.rand(200,200)\nwhile True:\n    m=(m@m)%1.0\n"
+
+
+def phase_cpu(reps=3):
+    """CPU 負荷をわざとかけた時の頑健性と、コア分割の効果。
+    負荷 = 1 スレッドの numpy ループ n 本 (録画・カメラ処理・他プロセスの代わり)。分割 on では負荷もコア 0-4 へ寄せる
+    (= 実機で「制御以外は全部コア 0-4」にする運用の再現)。"""
+    import threading
+    log('=== Phase CPU: 負荷下の頑健性とコア分割 ===')
+    for i in range(reps):
+        for n in (3, 5):
+            for pin in ('off', 'on'):
+                for scen in ('qualify_tof', 'qualify_nocam'):
+                    env = dict(os.environ, OPENBLAS_NUM_THREADS='1', OMP_NUM_THREADS='1')
+                    pre = ['taskset', '-c', '0-4'] if pin == 'on' else []
+                    procs = [subprocess.Popen(pre + ['timeout', '130', sys.executable, '-c', STRESS_PY], env=env,
+                                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) for _ in range(n)]
+                    if pin == 'on':
+                        threading.Timer(9.0, _apply_pinning).start()
+                    try:
+                        run('CPU', f'CPU_load{n}_pin{pin}', scen, 3, i, {})
+                    finally:
+                        for pr in procs:
+                            pr.terminate()
+
+
 def phase_z():
     """最終構成 (f_narrow 0.90・参照線 = 実走行の線 + ④北出口 0.40 m) での耐久。構成 3 種 × 30 周 × 3 本。"""
     log('=== Phase Z: 最終構成での耐久 (nocam / full / tof) ===')
@@ -639,6 +665,8 @@ def main():
             phase_w()
         elif ph == 'R2':
             phase_r2(sys.argv[2], sys.argv[3:])
+        elif ph == 'CPU':
+            phase_cpu()
         elif ph in ('Z', 'Q', 'V2', 'V3'):
             {'Z': phase_z, 'Q': phase_q, 'V2': phase_v2, 'V3': phase_v3}[ph]()
         elif ph == 'X':
