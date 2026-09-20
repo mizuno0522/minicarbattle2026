@@ -491,6 +491,21 @@ def phase_r3(cand_dir, names, reps=3):
         shutil.copy(bak, ROUTE)
 
 
+def phase_fs():
+    """坂道の出口 (L3 への右折) のふくらみに、坂道での減速 f_slope 0.90 → 0.75 が効くか。LiDAR なし 30 周で比べる。"""
+    log('=== Phase FS: f_slope 0.75 ===')
+    try:
+        for i in range(3):
+            for label, o in (('FS_0.90', {}), ('FS_0.75', {'f_slope': 0.75})):
+                shutil.copy(ov.YAML_BAK, ov.YAML)
+                if o:
+                    ov.apply_overrides(o)
+                run('FS', label, 'qualify_tof', 30, i, o, timeout=30 * 20 + 60)
+                run('FS', label, 'qualify_nocam', 3, i, o)
+    finally:
+        shutil.copy(ov.YAML_BAK, ov.YAML)
+
+
 def phase_r2(cand_dir, names, reps=2):
     """④の北の出口の壁余裕を広げた参照線の A/B。地図どおり + 食い違い 2 条件。"""
     log('=== Phase R2: ④の北の出口の参照線 A/B ===')
@@ -731,6 +746,8 @@ def main():
             phase_v()
         elif ph == 'W':
             phase_w()
+        elif ph == 'FS':
+            phase_fs()
         elif ph == 'R3':
             phase_r3(sys.argv[2], sys.argv[3:])
         elif ph == 'R2':
