@@ -529,6 +529,31 @@ def phase_v2():
         shutil.copy(ov.YAML_BAK, live)
 
 
+def phase_v3():
+    """摩擦 -20 % のプラントで、ay_limit をどこまで下げれば余裕が戻るか。地図どおりの μ での代償も測る。"""
+    log('=== Phase V3: 低μ での ay_limit の下げ幅 ===')
+    bak = f'{ov.SW}/sim.yaml.night2.bak'
+    shutil.copy(SIMYAML, bak)
+    live = ov.YAML
+    try:
+        for ay in (5.0, 4.5, 4.0):
+            ctrl = {'ay_limit': ay, 'local_planner.ay_limit': ay}
+            for plant_name, plant in (('mu0.8', _MU08), ('mu1.0', {})):
+                shutil.copy(bak, SIMYAML)
+                shutil.copy(ov.YAML_BAK, live)
+                if plant:
+                    ov.YAML = SIMYAML
+                    ov.apply_overrides(plant)
+                    ov.YAML = live
+                ov.apply_overrides(ctrl)
+                for i in range(3 if plant else 2):
+                    run('V3', f'V3_ay{ay}@{plant_name}', 'qualify_nocam', 3, i, ctrl)
+    finally:
+        ov.YAML = live
+        shutil.copy(bak, SIMYAML)
+        shutil.copy(ov.YAML_BAK, live)
+
+
 def phase_z():
     """最終構成 (f_narrow 0.90・参照線 = 実走行の線 + ④北出口 0.40 m) での耐久。構成 3 種 × 30 周 × 3 本。"""
     log('=== Phase Z: 最終構成での耐久 (nocam / full / tof) ===')
@@ -614,8 +639,8 @@ def main():
             phase_w()
         elif ph == 'R2':
             phase_r2(sys.argv[2], sys.argv[3:])
-        elif ph in ('Z', 'Q', 'V2'):
-            {'Z': phase_z, 'Q': phase_q, 'V2': phase_v2}[ph]()
+        elif ph in ('Z', 'Q', 'V2', 'V3'):
+            {'Z': phase_z, 'Q': phase_q, 'V2': phase_v2, 'V3': phase_v3}[ph]()
         elif ph == 'X':
             o = {}
             for kv in sys.argv[3:]:
