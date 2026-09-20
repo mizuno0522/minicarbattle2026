@@ -631,6 +631,16 @@ def phase_z():
             run('Z', 'Z_endurance', scen, 30, i, {}, timeout=30 * 20 + 60)
 
 
+def phase_z2():
+    """9/20 に採用した全設定 (f_narrow 0.90・④北出口 0.40 m・K 64・縮退の判定 30 ms) での最後の確認。"""
+    log('=== Phase Z2: 最終構成の確認 (耐久 + ⑤内スタック) ===')
+    for i in range(3):
+        run('Z2', 'Z2_stuck5_lane0.66', 'qualify_nocam', 3, i, {}, lane='0.66', stuck_xy=STUCK_XY)
+    for i in range(2):
+        for scen in ('qualify_nocam', 'qualify_full', 'qualify_tof'):
+            run('Z2', 'Z2_endurance', scen, 30, i, {}, timeout=30 * 20 + 60)
+
+
 def phase_q():
     """予選の 10 分枠の模擬: 実戦の構成 (全センサ) で発進から 3 周を 10 本連続。"""
     log('=== Phase Q: 予選の 10 分枠の模擬 (qualify_full × 10) ===')
@@ -714,6 +724,8 @@ def main():
             phase_cpu2()
         elif ph == 'CPU3':
             phase_cpu3()
+        elif ph == 'Z2':
+            phase_z2()
         elif ph in ('Z', 'Q', 'V2', 'V3'):
             {'Z': phase_z, 'Q': phase_q, 'V2': phase_v2, 'V3': phase_v3}[ph]()
         elif ph == 'X':
