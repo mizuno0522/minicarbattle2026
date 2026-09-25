@@ -275,9 +275,10 @@ class SpeedProfile:
     def at(self, s):
         return float(self.v[int((s % self.total) / self.ds) % len(self.v)])
 
-    def horizon(self, s, n_steps, arc_step):
+    def horizon(self, s, n_steps, arc_step, arc_step2=0.0, n_steps1=0):
         """
         地平の目標速度列。s からの「区間最小 (running min)」を使う。
+        arc_step2 > 0 かつ n_steps1 > 0 なら二段の刻み (ソルバの arc_step2_m / n_steps1 と揃える)。
 
         素朴に prof(s + 0.1·n) を引くと、ヘアピン頂点で車の s が進まない
         (横に膨らんでいる) 間に「頂点はもう過ぎた」扱いになり、コーナーの
@@ -286,8 +287,11 @@ class SpeedProfile:
         """
         out = np.empty(n_steps)
         vmin = self.at(s)
+        n1 = n_steps1 if (arc_step2 > 0.0 and n_steps1 > 0) else n_steps
+        d = 0.0
         for k in range(n_steps):
-            vmin = min(vmin, self.at(s + (k + 1) * arc_step))
+            d += arc_step if k < n1 else arc_step2
+            vmin = min(vmin, self.at(s + d))
             out[k] = vmin
         return out
 
@@ -368,18 +372,24 @@ def _ref_curv(ref):
 # 閉ループ 1 本
 # ---------------------------------------------------------------------
 def run_episode(follower, track, steps=1200, hz=30.0, s_start=0.0,
-                v_target_fn=None, cte_lost=0.6, record=None):
+                v_target_fn=None, cte_lost=0.6, record=None,
+                speed=None, plant_kw=None):
+    """speed: dict(ay_limit, v_max, brake) で速度プロファイルを変える (G0 ③: 高速前提の掃引)。
+    plant_kw: Plant の追加引数 (accel_max / decel_max など)。"""
     dt = 1.0 / hz
     x0, y0 = track.point_at(s_start)
     x1, y1 = track.point_at(s_start + 0.1)
     yaw0 = math.atan2(y1 - y0, x1 - x0)
-    plant = Plant(x0, y0, yaw0, v=0.3)
+    plant = Plant(x0, y0, yaw0, v=0.3, **(plant_kw or {}))
     s_prev = s_start
     if v_target_fn is None:
-        prof = SpeedProfile(track)
+        prof = SpeedProfile(track, **(speed or {}))
         # MPPI には地平プロファイル (N,)、PP にはスカラを渡す
         if isinstance(follower, MppiFollower):
-            v_target_fn = lambda s: prof.horizon(s, 15, 0.10)
+            pm = dict(mppi_core.DEFAULT_PARAMS)
+            pm.update(follower.params)
+            v_target_fn = lambda s: prof.horizon(s, int(pm['n_steps']), float(pm['arc_step_m']),
+                                                 float(pm['arc_step2_m']), int(pm['n_steps1']))
         else:
             v_target_fn = lambda s: prof.at(s)
 
@@ -464,19 +474,35 @@ def main():
     ap.add_argument('--route', default='shortcut')
     ap.add_argument('--half-width', type=float, default=0.30)
     ap.add_argument('--json', default='')
+    # --- G0 ③ (2026-09-26): 速度の前提とソルバ設定を外から変える ---
+    ap.add_argument('--vmax', type=float, default=1.74, help='速度プロファイルの上限 [m/s]')
+    ap.add_argument('--ay', type=float, default=7.17, help='横加速度の上限 [m/s²]')
+    ap.add_argument('--brake', type=float, default=2.5, help='速度プロファイルの制動 [m/s²]')
+    ap.add_argument('--plant-acc', type=float, default=2.4, help='プラントの加速上限 [m/s²]')
+    ap.add_argument('--plant-dec', type=float, default=4.0, help='プラントの減速上限 [m/s²]')
+    ap.add_argument('--param', action='append', default=[],
+                    help='mppi_core のパラメータ上書き key=val (例 n_steps=25 arc_step2_m=0.30 n_steps1=8 cost_decay=0.9)')
     a = ap.parse_args()
 
     track = Track(a.route, half_width=a.half_width)
     seeds = list(range(a.seeds))
     results = {}
+    params = {}
+    for kv in a.param:
+        k, v = kv.split('=', 1)
+        params[k] = int(v) if isinstance(mppi_core.DEFAULT_PARAMS.get(k, 0.0), int) and '.' not in v else float(v)
+    params.setdefault('v_max_mps', max(a.vmax, mppi_core.DEFAULT_PARAMS['v_max_mps']))
+    speed = dict(ay_limit=a.ay, v_max=a.vmax, brake=a.brake)
+    plant_kw = dict(accel_max=a.plant_acc, decel_max=a.plant_dec)
+    kw = dict(steps=a.steps, speed=speed, plant_kw=plant_kw)
 
     if a.follower in ('both', 'mppi'):
-        med, _ = median_of_seeds(lambda sd: MppiFollower(seed=sd),
-                                 track, seeds, steps=a.steps)
+        med, _ = median_of_seeds(lambda sd: MppiFollower(seed=sd, params=params),
+                                 track, seeds, **kw)
         results['mppi'] = med
     if a.follower in ('both', 'pp'):
         med, _ = median_of_seeds(lambda sd: PurePursuitFollower(),
-                                 track, seeds, steps=a.steps)
+                                 track, seeds, **kw)
         results['pp'] = med
 
     for name, r in results.items():

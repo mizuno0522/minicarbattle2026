@@ -44,6 +44,13 @@ DEFAULT_PARAMS = dict(
     arc_step_m=0.10,         # 弧長刻み → 先読み 1.50 m (車体長の 3.19 倍)
     arc_v_floor=0.30,        # dt = arc_step / max(v, これ)
     dt_max_s=0.35,           # dt の上限 (v→0 での発散防止)
+    # 二段の刻み (G0 ③・2026-09-26): 先頭 n_steps1 歩は arc_step_m、以降は arc_step2_m。
+    # arc_step2_m=0 か n_steps1=0 で無効 (従来と bit-exact)。高速では 1.5 m 先読みが
+    # 0.3 s しか無く sim で壁に当たる (現在地 #49) ので、遠方を粗く見る選択肢。
+    arc_step2_m=0.0,
+    n_steps1=0,
+    # 距離減衰 γ: ステップ n のコストに γ^n を掛ける (1.0 で無効・従来と bit-exact)。
+    cost_decay=1.0,
     sigma_steer=0.10,        # δmax 0.42 の 24%
     sigma_speed=0.15,        # 速度許容誤差 0.20 の 0.75 倍
     # 温度。λ 固定だとコスト分散が場面で 2 桁動く (直線とヘアピン) ため、
@@ -386,9 +393,11 @@ def solve(state, ref_xy, sdf, params=None, u_nom=None, rivals=None,
     t_acc = np.zeros(K)
 
     tau = max(1e-3, p['steer_tau_s'])
+    n1 = int(p['n_steps1']) if (p['arc_step2_m'] > 0.0 and int(p['n_steps1']) > 0) else N
     for n in range(N):
+        arc_n = p['arc_step_m'] if n < n1 else p['arc_step2_m']
         dt = np.minimum(p['dt_max_s'],
-                        p['arc_step_m'] / np.maximum(v, p['arc_v_floor']))
+                        arc_n / np.maximum(v, p['arc_v_floor']))
         # アクチュエータ: 実現率 → 一次遅れ → レート上限
         tgt = p['steer_realization'] * u[:, n, 0]
         d_st = (tgt - steer) * np.minimum(1.0, dt / tau)
@@ -467,6 +476,8 @@ def solve(state, ref_xy, sdf, params=None, u_nom=None, rivals=None,
 
     step_cost = (c_cte + c_head + c_v + c_wall + c_obs + c_bound
                  + c_dsteer + c_steer)
+    if p['cost_decay'] != 1.0:
+        step_cost = step_cost * (p['cost_decay'] ** np.arange(N))[None, :]
     J = step_cost.sum(axis=1)
     J = J + p['w_term'] * (p['w_cte'] * e_off[:, -1] ** 2
                            + p['w_head'] * dpsi[:, -1] ** 2)

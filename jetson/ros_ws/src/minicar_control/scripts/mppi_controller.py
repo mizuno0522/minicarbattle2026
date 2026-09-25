@@ -47,7 +47,9 @@ class MppiController(ControllerBase):
     TUNABLE_CORE = ('w_cte', 'w_head', 'w_v', 'w_v_under_frac', 'w_wall',
                     'w_obs', 'w_bound', 'w_dsteer', 'w_steer', 'w_term',
                     'smooth_window', 'lp_cutoff_hz', 'lambda_temp',
-                    'w_wall_hard', 'wall_hard_m')
+                    'w_wall_hard', 'wall_hard_m',
+                    'arc_step2_m', 'n_steps1', 'cost_decay',   # 二段の刻み・距離減衰 (G0 ③)
+                    'rollout_a_accel', 'rollout_a_decel')  # 予測内の加減速上限 (高速前提ではプラントに合わせる)
 
 
     def __init__(self):
@@ -399,8 +401,12 @@ class MppiController(ControllerBase):
         arc_mid = arc[1:-1]
         out = np.empty(self.N)
         vmin = float(vk[0]) if len(vk) else self.v_max
+        # 二段の刻みなら地平の弧長は先頭 n_steps1 歩まで arc_step、以降 arc_step2 (ソルバと同じ)
+        n1 = int(self.core_params['n_steps1']) if (self.core_params['arc_step2_m'] > 0.0
+                                                    and int(self.core_params['n_steps1']) > 0) else self.N
+        s_n = 0.0
         for n in range(self.N):
-            s_n = (n + 1) * self.arc_step
+            s_n += self.arc_step if n < n1 else float(self.core_params['arc_step2_m'])
             i = int(np.searchsorted(arc_mid, s_n))
             v_here = float(vk[min(i, len(vk) - 1)]) if len(vk) else self.v_max
             if self.run_min:
