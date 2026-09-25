@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """G0 の夜間キュー (2026-09-25 夜)。参照線の候補を同一条件で交互に回す。
-# ★この 3 本 (g0_queue / g0_report / g0_corr) は PC (/home/mizuno) で回した版。WS のパスは直書き。
-#   実行は scratchpad/sweep/ にコピーして行った (2026-09-25 夜 → 26 朝の G0 夜間キュー)。
 ジョブは scratchpad/sweep/g0_jobs.json (毎回読み直すので走行中に追記できる)。
 結果は scratchpad/sweep/g0_results.jsonl。済みの (phase,label,scen,i) は飛ばす。
 stop ファイル (scratchpad/sweep/g0_stop) が在れば止まる。
@@ -18,6 +16,8 @@ ov.OUT = f'{ov.SW}/g0_results.jsonl'
 ov.YAML = f'{WS}/src/minicar_planning/config/planning.yaml'
 ov.YAML_BAK = f'{ov.SW}/planning.yaml.g0.bak'
 ov.SCEN['qualify_tof'] = dict(use_lidar='false', use_camera='true', narrow_divider='true', arrow_dir='center')
+ov.SCEN['qualify_outer'] = dict(use_lidar='true', use_camera='true', narrow_divider='true', arrow_dir='center', use_shortcut='false')
+ov.SCEN['final_gate'] = dict(use_lidar='true', use_camera='true', narrow_divider='true', arrow_dir='random')
 ov.SCEN['nocam_pp'] = dict(use_lidar='true', use_camera='false', narrow_divider='true', arrow_dir='center', use_mppi='false')
 SIM_YAML = f'{WS}/src/minicar_sim/config/sim.yaml'
 SIM_BAK = f'{ov.SW}/sim.yaml.g0.bak'
@@ -62,6 +62,11 @@ def main():
                     ov.YAML = y
             laps = j.get('laps', 3)
             log(f"--- {j['phase']} {j['label']} {j['scen']} laps {laps} i {j['i']} route {os.path.basename(j.get('route') or 'current')}")
+            base_args = dict(ov.BASE_ARGS)
+            ov.BASE_ARGS = dict(base_args, **(j.get('launch_args') or {}))
+            envs = j.get('env') or {}
+            for k, v in envs.items():
+                os.environ[k] = str(v)
             try:
                 ov.run(j['phase'], j['label'], j['scen'], laps, j['i'], j.get('overrides') or {},
                        timeout=j.get('timeout') or (60 + 20 * laps))
@@ -69,6 +74,10 @@ def main():
                 log(f"  {j['label']}: 例外 {type(e).__name__}: {str(e)[:80]} → 記録して次へ")
                 ov.record(dict(phase=j['phase'], label=j['label'], scen=j['scen'], i=j['i'], laps=laps,
                                overrides=j.get('overrides') or {}, result=None, error=str(e)[:200]))
+            finally:
+                ov.BASE_ARGS = base_args
+                for k in envs:
+                    os.environ.pop(k, None)
     finally:
         shutil.copy(ROUTE_BAK, ROUTE)
         shutil.copy(ov.YAML_BAK, ov.YAML)

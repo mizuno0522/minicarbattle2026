@@ -1,0 +1,12 @@
+# Q-attack プロファイル (設計記録 v2.19「予選構成の二本立て」)。
+# planning.yaml の上に重ねる差分。Q-safe の planning.yaml には触らない。
+# 切替は起動引数 profile:=safe|attack (sim.launch.py / race.launch.py)。
+#
+# 2026-09-26 採用 (現在地 #52): 二段の刻み 0.10 × 10 + 0.30 × 5 = 先読み 2.5 m (N 15・計算量同じ)。
+#   現行速度の sim A/B (交互 nocam 4 本ずつ): 3 周 −0.8 s (4 組とも)、cte p95・壁余裕・車体外周は同等、
+#   LiDAR なし −0.7 s で車体外周 0.16 → 0.20 m、耐久 60 周 救済0・接触0。舵ジッタ +5 %。
+#   ハーネス (高速前提) でも cte p95 0.153 → 0.079 (rollout の加減速をプラントに合わせた条件)。
+mppi_controller:
+  ros__parameters:
+    arc_step2_m: 0.30
+    n_steps1: 10

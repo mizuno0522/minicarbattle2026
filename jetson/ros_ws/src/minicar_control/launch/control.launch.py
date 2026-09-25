@@ -34,6 +34,9 @@ def _nodes(context):
 
     plan_params = os.path.join(
         get_package_share_directory('minicar_planning'), 'config', 'planning.yaml')
+    prof = context.launch_configurations.get('profile', 'safe').strip() or 'safe'
+    profile_params = os.path.join(
+        get_package_share_directory('minicar_planning'), 'config', f'planning_{prof}.yaml')
 
     use_parking = LaunchConfiguration('use_parking')
     use_opponent = LaunchConfiguration('use_opponent')
@@ -58,14 +61,14 @@ def _nodes(context):
         # (プランナと同じ幾何・速度の定義を共有するため)。
         Node(package='minicar_control', executable='path_follow_controller.py',
              name='path_follow_controller', output='screen',
-             condition=IfCondition(use_planner), parameters=[plan_params]),
+             condition=IfCondition(use_planner), parameters=[plan_params, profile_params]),
 
         # 弧長刻み MPPI (台帳 v2 の唯一の追従器)。behavior.yaml の use_mppi が
         # true のとき BT がこれを選び、不健全時は path_follow に縮退する。
         # パラメータは path_follow と同じく planning.yaml 側。
         Node(package='minicar_control', executable='mppi_controller.py',
              name='mppi_controller', output='screen',
-             condition=IfCondition(use_planner), parameters=[plan_params, v_over]),
+             condition=IfCondition(use_planner), parameters=[plan_params, profile_params, v_over]),
 
         Node(package='minicar_control', executable='recovery_controller.py',
              name='recovery_controller', output='screen', parameters=[params]),
@@ -88,6 +91,8 @@ def generate_launch_description():
         DeclareLaunchArgument('use_planner', default_value='true',
                               description='ローカルプランナの経路を追従する '
                                           'path_follow_controller を起動する'),
+        DeclareLaunchArgument('profile', default_value='safe',
+                              description='予選構成 safe|attack (planning_<profile>.yaml を重ねる)'),
         DeclareLaunchArgument('v_max', default_value='',
                               description='速度上限 [m/s] の一括上書き。空なら yaml のまま '
                                           '(cmd_arbiter.max_speed_mps と各追従器の v_max)'),

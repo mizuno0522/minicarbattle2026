@@ -49,6 +49,7 @@ HOST_ARGS = {
 VEHICLE_ARGS = {
     'mode': 'qualify',
     'use_mppi': '',
+    'profile': 'safe',
     'qualify_laps': '3',
     'use_camera': 'false',
     'fusion': 'true',

@@ -208,8 +208,9 @@ class MppiController(ControllerBase):
         self.create_timer(0.2, self._tick_health)
 
         self.get_logger().info(
-            "MppiController started (K=%d N=%d arc=%.2fm)"
-            % (self.core_params['n_samples'], self.N, self.arc_step))
+            "MppiController started (K=%d N=%d arc=%.2fm arc2=%.2fm n1=%d)"
+            % (self.core_params['n_samples'], self.N, self.arc_step,
+               self.core_params['arc_step2_m'], int(self.core_params['n_steps1'])))
 
     # -----------------------------------------------------------------
     def _now(self):

@@ -1,0 +1,7 @@
+# Q-safe プロファイル (設計記録 v2.19「予選構成の二本立て」)。
+# planning.yaml の上に重ねる差分。安全側は「何も変えない」を明示する。
+# 切替は起動引数 profile:=safe|attack (sim.launch.py / race.launch.py)。
+mppi_controller:
+  ros__parameters:
+    arc_step2_m: 0.0      # 二段の刻みなし (先読み 0.10 × 15 = 1.5 m)
+    n_steps1: 0

@@ -118,6 +118,8 @@ def generate_launch_description():
         DeclareLaunchArgument('use_mppi', default_value='',
                               description='追従器 (true=MPPI / false=Pure Pursuit)。'
                                           '空なら behavior.yaml の値'),
+        DeclareLaunchArgument('profile', default_value='safe',
+                              description='予選構成 safe|attack。Q-safe の yaml は触らず planning_<profile>.yaml を重ねる'),
         DeclareLaunchArgument('v_max', default_value='',
                               description='速度上限 [m/s] の一括上書き (例 0.6)。'
                                           '空なら各 yaml の値'),
@@ -154,7 +156,8 @@ def generate_launch_description():
 
         include(ctrl, 'control.launch.py', {'use_parking': use_parking,
                                             'use_planner': use_fusion,
-                                            'v_max': v_max}),
+                                            'v_max': v_max,
+                                            'profile': LaunchConfiguration('profile')}),
         include(beh, 'behavior.launch.py', {'mode': mode,
                                             'start_lane': start_lane,
                                             'use_planner': use_fusion,

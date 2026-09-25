@@ -35,7 +35,7 @@ from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.conditions import IfCondition
-from launch.substitutions import LaunchConfiguration, PythonExpression
+from launch.substitutions import LaunchConfiguration, PythonExpression, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
@@ -61,6 +61,11 @@ def generate_launch_description():
     beh_params = os.path.join(beh_pkg, 'config', 'behavior.yaml')
     plan_params = os.path.join(
         get_package_share_directory('minicar_planning'), 'config', 'planning.yaml')
+    # 予選構成の二本立て (v2.19): planning.yaml の上に profile の差分を重ねる。
+    # profile:=safe|attack → config/planning_<profile>.yaml (後の方が勝つ)
+    profile_params = PathJoinSubstitution([
+        get_package_share_directory('minicar_planning'), 'config',
+        ['planning_', LaunchConfiguration('profile'), '.yaml']])
     fusion_params = os.path.join(
         get_package_share_directory('minicar_fusion'), 'config', 'fusion.yaml')
 
@@ -80,6 +85,8 @@ def generate_launch_description():
 
     return LaunchDescription([
         DeclareLaunchArgument('mode', default_value='qualify'),
+        DeclareLaunchArgument('profile', default_value='safe',
+                              description='予選構成 safe|attack (config/planning_<profile>.yaml を重ねる)'),
         DeclareLaunchArgument('use_mppi', default_value='',
                               description='追従器 (true=MPPI / false=Pure Pursuit)。'
                                           '空なら behavior.yaml の値 (race.launch.py と同じ)'),
@@ -144,7 +151,7 @@ def generate_launch_description():
         # 推測航法の自己位置から「この先どちらへ進むべきか」を配信する。
         Node(package='minicar_planning', executable='route_guide.py',
              name='route_guide', output='screen',
-             parameters=[plan_params,
+             parameters=[plan_params, profile_params,
                          {'route_name': ParameterValue(
                              PythonExpression(
                                  ["'shortcut' if '", use_shortcut,
@@ -153,23 +160,23 @@ def generate_launch_description():
              condition=IfCondition(use_fusion)),
         Node(package='minicar_planning', executable='local_planner.py',
              name='local_planner', output='screen',
-             parameters=[plan_params],
+             parameters=[plan_params, profile_params],
              condition=IfCondition(use_fusion)),
         Node(package='minicar_control', executable='path_follow_controller.py',
              name='path_follow_controller', output='screen',
-             parameters=[plan_params],
+             parameters=[plan_params, profile_params],
              condition=IfCondition(use_fusion)),
         # 弧長刻み MPPI (台帳 v2 の唯一の追従器)。behavior.yaml の use_mppi が
         # true のとき BT がこれを選び、不健全時は path_follow に縮退する。
         Node(package='minicar_control', executable='mppi_controller.py',
              name='mppi_controller', output='screen',
-             parameters=[plan_params],
+             parameters=[plan_params, profile_params],
              condition=IfCondition(use_fusion)),
         # 判断層: 幅ゲート。決勝 (MODE_FINAL) のみ着手し、横オフセット 1 本を
         # /overtake/offset で MPPI へ渡す。
         Node(package='minicar_planning', executable='overtake_gate.py',
              name='overtake_gate', output='screen',
-             parameters=[plan_params],
+             parameters=[plan_params, profile_params],
              condition=IfCondition(use_fusion)),
 
         # 推定ロジックは本物を動かす
