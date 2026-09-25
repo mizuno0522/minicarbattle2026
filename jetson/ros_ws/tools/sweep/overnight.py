@@ -179,7 +179,7 @@ def run(phase, label, scen, laps, i, overrides, timeout=None):
     if r:
         log(f'  {tag}: {r["score_s"]}s lap {r["lap_time_s"]} 救済{r["rescues"]} 接触{r["contacts"]} '
             f'stuck{r.get("stuck_episodes")} min{r["min_clearance_m"]} p10 {r.get("clear_p10_m")} '
-            f'err95 {r.get("ref_err_p95")} rt {r.get("rt_factor")} load {la0[0]} desk {dl0}')
+            f'body {r.get("body_clear_min_m")} err95 {r.get("ref_err_p95")} rt {r.get("rt_factor")} load {la0[0]} desk {dl0}')
     else:
         log(f'  {tag}: 計測できず (load {la0[0]} desk {dl0})')
     return r

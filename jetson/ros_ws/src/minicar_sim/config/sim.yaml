@@ -96,6 +96,14 @@ vehicle_sim:
     cam_rate_hz: 30.0             # 実機の publish_rate_hz と同値。10Hz では高速化後に矢印を確定できない
     arrow_random_each_lap: true   # 矢印信号を周回ごとに引き直す
     cam_draw_walls: true
+    # 壁 (規約 p.34): SPF 1x4 (89 mm) を床から 30 mm 浮かせて立てる → 帯は 30〜119 mm。
+    wall_height_m: 0.089
+    wall_base_m: 0.030
+    # 測距センサのビーム高さ [m]。帯の外だと壁が見えない (vehicle_sim が起動時にエラーを出す)。
+    # ★実機の取付高さは未実測。10/10 までに測ってここへ入れる。
+    tof_height_m: 0.060
+    sonar_height_m: 0.060
+    lidar_height_m: 0.100
     cam_floor_speckle: true
 
 sim_viz:

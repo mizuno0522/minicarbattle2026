@@ -204,7 +204,15 @@ class VehicleSim(Node):
         # カーペットの描画。lane_detector は「床色の適応学習 + 赤/白ウォール
         # 検出」でコリドーを切り出すので、この 2 つが無いと sim で検証できない。
         self.declare_parameter('cam_draw_walls', True)
-        self.declare_parameter('wall_height_m', 0.089)
+        self.declare_parameter('wall_height_m', 0.089)     # 板の高さ (SPF 1x4 の 89 mm)
+        # 規約 p.34: 板は床から 30 mm 浮かせてあり、上端は約 120 mm。
+        # 「制限部門マシンのタイヤ中心までの高さが 30mm。壁に衝突したときに滑り込まない隙間」
+        self.declare_parameter('wall_base_m', 0.030)
+        # 測距センサのビーム高さ。板の帯 (wall_base 〜 wall_base+wall_height) の外だと
+        # 壁の下 (上) を抜けて見えない。実機の取付高さを入れて確認するための値。
+        self.declare_parameter('tof_height_m', 0.060)
+        self.declare_parameter('sonar_height_m', 0.060)
+        self.declare_parameter('lidar_height_m', 0.100)
         self.declare_parameter('wall_tile_m', 0.45)        # 板 1 枚の長さ
         # 実物は白ボードの下側に赤ストライプが入る (2025 車載画像で確認)
         self.declare_parameter('wall_stripe_ratio', 0.38)
@@ -288,6 +296,13 @@ class VehicleSim(Node):
         self._rough_frac = 0.0
         self.stuck_at = float(p('inject_stuck_at_s').value)
         self.stuck_dur = float(p('stuck_duration_s').value)
+        # 位置指定のスタック注入 (検証用): MINICAR_STUCK_AT_XY="x,y,t_min"。
+        # sim 時刻 t_min 以降に (x,y) の 0.20 m 以内へ初めて入った時に注入する
+        # (⑤狭い道の中など、時刻では狙えない場所用)。
+        self._stuck_xy = None
+        _sxy = os.environ.get('MINICAR_STUCK_AT_XY', '')
+        if _sxy:
+            self._stuck_xy = tuple(float(v) for v in _sxy.split(','))
         self.debug_motion = bool(p('debug_motion').value)
         self._dbg_t = 0.0
         self._dbg_wall0 = None
@@ -358,7 +373,17 @@ class VehicleSim(Node):
 
         self.publish_lane = bool(p('publish_lane').value)
         self.draw_walls = bool(p('cam_draw_walls').value)
-        self.wall_h = float(p('wall_height_m').value)
+        self.wall_base = float(p('wall_base_m').value)
+        self.wall_h = self.wall_base + float(p('wall_height_m').value)   # 上端の高さ
+        self._sees_wall = {}
+        for key in ('tof', 'sonar', 'lidar'):
+            h = float(p(f'{key}_height_m').value)
+            ok = self.wall_base <= h <= self.wall_h
+            self._sees_wall[key] = ok
+            if not ok:
+                self.get_logger().error(
+                    f'{key} のビーム高さ {h * 1000:.0f} mm は板の帯 '
+                    f'{self.wall_base * 1000:.0f}〜{self.wall_h * 1000:.0f} mm の外。壁が見えない (最大距離を返す)')
         self.wall_tile = float(p('wall_tile_m').value)
         self.stripe_ratio = float(p('wall_stripe_ratio').value)
         self.render_range = float(p('cam_render_range_m').value)
@@ -780,6 +805,11 @@ class VehicleSim(Node):
         self._dbg_steps += 1
 
         # --- スタックを注入して脱出動作を検証する ---
+        if self._stuck_xy is not None and self.sim_time >= self._stuck_xy[2] \
+                and math.hypot(self.x - self._stuck_xy[0], self.y - self._stuck_xy[1]) < 0.20:
+            self.stuck_at = self.sim_time
+            self.get_logger().warn(f'スタック注入 @({self.x:.2f},{self.y:.2f}) t={self.sim_time:.1f}')
+            self._stuck_xy = None
         stuck = (self.stuck_at > 0.0
                  and self.stuck_at <= self.sim_time < self.stuck_at + self.stuck_dur)
 
@@ -952,6 +982,11 @@ class VehicleSim(Node):
             DIAG_MAX = 2.0
             d_fl = raycast(self.segs, self.x, self.y, self.yaw + math.pi / 4, DIAG_MAX)
             d_fr = raycast(self.segs, self.x, self.y, self.yaw - math.pi / 4, DIAG_MAX)
+            if not self._sees_wall['tof']:        # ビームが板の帯の外 (壁の下を抜ける)
+                d_l = d_r = 1.3
+                d_fl = d_fr = DIAG_MAX
+            if not self._sees_wall['sonar']:
+                d_f = 4.0
 
             # 前方の他車を超音波に反映 (壁より近ければ他車が返る)
             opp = getattr(self, '_opp_rel', None)
@@ -1170,7 +1205,7 @@ class VehicleSim(Node):
         # 板 1 枚 = 上端 2 点 + 下端 2 点
         n = P0.shape[0]
         z_top = np.full((n, 1), self.wall_h)
-        z_bot = np.zeros((n, 1))
+        z_bot = np.full((n, 1), self.wall_base)      # 板の下 30 mm は床が見える
         pts = np.concatenate([
             np.hstack([P0, z_top]), np.hstack([P1, z_top]),
             np.hstack([P1, z_bot]), np.hstack([P0, z_bot]),
@@ -1582,6 +1617,8 @@ class VehicleSim(Node):
         sy = self.y + self.lidar_mx * s + self.lidar_my * c
         ranges = raycast_multi(self.segs, sx, sy,
                                self.yaw + self.lidar_angles, self.lidar_max)
+        if not self._sees_wall['lidar']:          # スキャン面が板の帯の外
+            ranges = np.full_like(ranges, self.lidar_max)
 
         # --- /scan (可視化・将来のフルスキャン利用向け) ---
         noisy = ranges + self.rng.normal(0.0, self.noise, size=ranges.shape)

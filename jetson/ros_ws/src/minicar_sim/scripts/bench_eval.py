@@ -59,6 +59,22 @@ class BenchEval(Node):
         # ★ 経路で全長が違う (ショートカット 28.27m / 外周 38.07m)。
         #   ここを間違えると周回数の数え方がずれ、外周が 26% 速く見える。
         self.course = default_course(shortcut, narrow_divider=divider)
+        # ★ 1 周の長さは「車が追う参照線 (route.yaml)」の実長を使う。2026-09-19 まではコース中心線
+        #   (course.center) の長さで数えていて、参照線より約 8 % 短く (28.0 m 対 30.4 m)、3 周タイムが
+        #   そのぶん短く出ていた。比は版をまたいで 1.076〜1.084 でほぼ一定なので過去の相対比較は有効だが、
+        #   中心線を固定して参照線だけ変える A/B では「同じ距離を走る時間」の比較になってしまう
+        #   (実際に半円の位置の A/B で踏んだ)。過去の値と比べる時は lap_len_src を見ること。
+        self.lap_len = float(self.course.total_length)
+        self.lap_len_src = 'course.center'
+        try:
+            import yaml
+            from ament_index_python.packages import get_package_share_directory
+            rp = os.path.join(get_package_share_directory('minicar_planning'), 'config', 'route.yaml')
+            with open(rp) as f:
+                self.lap_len = float(yaml.safe_load(f)['shortcut' if shortcut else 'outer']['total_length_m'])
+            self.lap_len_src = 'route.yaml'
+        except Exception as e:      # noqa: BLE001
+            self.get_logger().warn(f'route.yaml の全長が読めないのでコース中心線で数える: {e}')
         self.target_laps = float(target_laps)
         self.warmup = float(warmup)
 
@@ -80,6 +96,13 @@ class BenchEval(Node):
         self.contacts = 0
         self.in_contact = False
         self.min_clear = 9.9
+        self.body_min = 9.9
+        self.body_clears = []
+        self.body_touch_n = 0
+        self.body_contacts = 0       # 車体外周が壁に達した回数 (contacts は後軸 1 点 < 0.06 m で甘い)
+        self.body_min_xy = None
+        self.body_contact_xy = []    # (x, y, 走行開始からの秒)
+        self._body_in_contact = False
         self.stuck_since = None
         self.rescues = 0
         self.stuck_episodes = 0
@@ -106,6 +129,10 @@ class BenchEval(Node):
         self.create_subscription(PlanStatus, '/plan/status', self.cb_plan, 20)
         self.create_subscription(FusionState, '/fusion/state', self.cb_fusion, 20)
         self.create_subscription(Bool, '/behavior/stuck', self.cb_stuck, 10)
+        # MPPI の solve 時間 (/mppi/diag の [1])。Q1: p95 < 20 ms
+        from std_msgs.msg import Float32MultiArray
+        self.solve_ms = []
+        self.create_subscription(Float32MultiArray, '/mppi/diag', self.cb_mppi_diag, 20)
 
     # -----------------------------------------------------------------
     def cb_simtime(self, m):
@@ -156,7 +183,7 @@ class BenchEval(Node):
         self.speeds.append(abs(m.twist.twist.linear.x))
 
         # 周回の記録
-        lap = self.dist / self.course.total_length
+        lap = self.dist / self.lap_len
         while len(self.lap_marks) < int(lap):
             self.lap_marks.append(now - self.t_start)
         if self.finished_t is None and lap >= self.target_laps:
@@ -180,6 +207,25 @@ class BenchEval(Node):
         q = m.pose.pose.orientation
         yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y),
                          1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+        # 車体の輪郭で見た壁余裕 (上の clr は後軸の 1 点だけ)。後軸から -0.05 / +0.13 /
+        # +0.30 m に半径 0.095 m の 3 ディスクを置き、外周から壁までの距離を取る。
+        cx, cy = math.cos(yaw), math.sin(yaw)
+        body = min(self.course.clearance(x + cx * d, y + cy * d)
+                   for d in (-0.05, 0.13, 0.30)) - 0.095
+        if body < self.body_min:
+            self.body_min_xy = (round(x, 2), round(y, 2))      # 余裕が最小になった場所 (後軸の位置)
+        self.body_min = min(self.body_min, body)
+        if self.finished_t is None:
+            self.body_clears.append(body)
+            if body < 0.0:
+                self.body_touch_n += 1
+        if body < 0.0 and not self._body_in_contact:
+            self.body_contacts += 1
+            if len(self.body_contact_xy) < 8:
+                self.body_contact_xy.append((round(x, 2), round(y, 2), round(now - (self.t_start or now), 1)))
+            self._body_in_contact = True
+        elif body > 0.03:
+            self._body_in_contact = False
         nx, ny = -math.sin(yaw), math.cos(yaw)
         sl = surface_at(x + nx * 0.11, y + ny * 0.11)
         sr = surface_at(x - nx * 0.11, y - ny * 0.11)
@@ -190,6 +236,10 @@ class BenchEval(Node):
             self.on_rough += 1
         if sl != sr and ('MU_LOW' in (sl, sr) or 'ROUGH' in (sl, sr)):
             self.straddle += 1
+
+    def cb_mppi_diag(self, m):
+        if self.t_start is not None and self.finished_t is None and len(m.data) > 1:
+            self.solve_ms.append(float(m.data[1]))
 
     def cb_cmd(self, m):
         if self.t_start is not None and self.finished_t is None:
@@ -228,7 +278,7 @@ class BenchEval(Node):
         if self.stuck_since is not None and now - self.stuck_since >= RESCUE_STUCK_S:
             self.rescues += 1
         t_used = ((self.finished_t or now) - (self.t_start or now))
-        laps = self.dist / self.course.total_length
+        laps = self.dist / self.lap_len
         e = np.array(self.ref_err) if self.ref_err else np.array([float('nan')])
         v = np.array(self.speeds) if self.speeds else np.array([0.0])
         h = np.array(self.health) if self.health else np.array([float('nan')])
@@ -259,6 +309,16 @@ class BenchEval(Node):
             min_clearance_m=round(self.min_clear, 3),
             clear_p10_m=round(float(np.nanpercentile(cl, 10)), 3),
             low_clear_s=round(self.low_clear_s, 2),
+            lap_len_m=round(self.lap_len, 3), lap_len_src=self.lap_len_src,
+            body_contacts=self.body_contacts,
+            body_min_xy=self.body_min_xy, body_contact_xy=self.body_contact_xy,
+            mppi_solve_p50_ms=round(float(np.percentile(self.solve_ms, 50)), 2) if self.solve_ms else None,
+            mppi_solve_p95_ms=round(float(np.percentile(self.solve_ms, 95)), 2) if self.solve_ms else None,
+            mppi_solve_max_ms=round(float(np.max(self.solve_ms)), 2) if self.solve_ms else None,
+            mppi_solve_over20_frac=round(float(np.mean(np.asarray(self.solve_ms) > 20.0)), 4) if self.solve_ms else None,
+            body_clear_min_m=round(self.body_min, 3),
+            body_clear_p10_m=round(float(np.percentile(self.body_clears, 10)), 3) if self.body_clears else None,
+            body_touch_frac=round(self.body_touch_n / max(1, len(self.body_clears)), 4),
             steer_jitter=round(float(np.sqrt(np.mean(np.diff(st) ** 2))), 4),
             yawrate_jitter=round(float(np.sqrt(np.mean(np.diff(yr) ** 2))), 4),
             ref_err_p95=round(float(np.nanpercentile(e, 95)), 4),

@@ -33,7 +33,7 @@ SIM_SCRIPTS = os.path.normpath(
     os.path.join(HERE, '..', '..', 'minicar_sim', 'scripts'))
 
 sys.path.insert(0, SIM_SCRIPTS)
-from course import default_course, WALLS_M
+from course import default_course, WALLS_M, GIMMICK_AREAS
 
 OUT = os.path.join(HERE, '..', 'config', 'route.yaml')
 
@@ -45,21 +45,27 @@ OUT = os.path.join(HERE, '..', 'config', 'route.yaml')
 # y1 は滑り板の北端 5.52 の手前まで。6.15 まで伸ばしていたら、外周の
 # 八角コーナー (斜め板 (10.293,5.196)-(9.787,6.000)) に x=9.82 のまま突っ込み、
 # 壁まで 0.169m しか残らなかった (2026-09-13 通路幅プロファイルで実測)。
-TURF = (8.90, 4.15, 10.23, 5.40)
-ROUGH = (0.92, 2.61, 1.71, 4.15)      # ⑦でこぼこ道 (内側のみ)
-SLOPE = (6.14, 2.84, 7.81, 3.70)      # ②坂道
+# ★2026-09-19: 座標は course.py の較正後の値 (記載寸法ベース) から取る。以前はここに
+#   図形の読み取り値を直書きしていた。上のコメントの数値は較正前のもの。
+_AREA = {n: (x0, y0, x1, y1) for n, x0, y0, x1, y1 in GIMMICK_AREAS}
+_PLATE = _AREA['MU_LOW']              # ④滑り板 (8.45, 4.20, 9.45, 5.20)
+TURF = (8.90, _PLATE[1] + 0.22, 10.23, _PLATE[3] - 0.12)
+ROUGH = _AREA['ROUGH']                # ⑦でこぼこ道 (内側のみ)
+SLOPE = _AREA['SLOPE']                # ②坂道
 # ④滑り板の南側を東西に横切る区間 (L3 レーン)。ここも避ける必要がある。
-MU_CROSS = (8.20, 3.80, 9.60, 4.20)
-MU_CROSS_Y = 3.74        # 滑り板 (y0=3.93) から車体半幅+0.08 だけ南
+MU_CROSS = (_PLATE[0] - 0.20, _PLATE[1] - 0.13, _PLATE[2] + 0.20, _PLATE[1] + 0.27)
+# 滑り板の南端から 0.30 m 南。0.19 (車体半幅+0.08) では、車が参照線の北へ 0.1 m ふくらんだ時に左輪が
+# 滑り板の南端にかかった (sim 2026-09-19: 滑り板またぎ 1.0 % → 0 %)。
+MU_CROSS_Y = _PLATE[1] - 0.30
 
 # --- 寄せの目標 (車体半幅 0.11m + 余裕を見た中心線の位置) ---
 # 寄せ先は「左右のマージンが等しくなる位置」に置く。片側だけ余裕があっても、
 # 追従誤差 (最大 0.35m) が出た瞬間に狭い側へ乗り上げるため。
 #   ④: 滑り板の外縁 9.36 と 外壁 10.28 の間 → 車体半幅0.11を引いて中央
-MU_TARGET_X = 9.82        # 滑り板から 0.35m / 外壁から 0.35m
+MU_TARGET_X = round((_PLATE[2] + 10.28) / 2, 3)   # 滑り板の外縁と外壁 10.28 の中央
 #   ⑦: 外壁 0.00 と でこぼこ 0.92 の間
 ROUGH_TARGET_X = 0.46     # でこぼこから 0.35m / 外壁から 0.35m
-SLOPE_CROSS_X = 7.00      # 坂道を直角に横断する x
+SLOPE_CROSS_X = round((SLOPE[0] + SLOPE[2]) / 2, 3)   # 坂道を直角に横断する x (坂道の中央)
 SLOPE_APPROACH = 0.55     # 坂道の上下でこれだけ直進してから曲がる (直角進入)
 
 

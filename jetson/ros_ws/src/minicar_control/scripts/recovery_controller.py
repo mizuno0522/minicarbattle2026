@@ -80,6 +80,16 @@ class RecoveryController(ControllerBase):
         # 「どちらの壁にも張り付いていない」とみなす左右 ToF の最小クリアランス。
         self.declare_parameter('tunnel_side_clear_m', 0.10)
         # --- 後退の切り上げ (幾何 + ヨー変化) ---
+        # 狭所 (⑤狭い道) での脱出: 左右 ToF の和 (= 通路幅) が narrow_width_m 未満なら
+        # 舵と回頭量を絞る。幅 0.65 m のレーンで 35 度回頭すると前端が約 0.17 m
+        # 横へ振れ、反対側の仕切りに寄る (sim: 車体外周 0.045 m)。0 で無効。
+        # 脱出が短時間に起動し直された時 (スタック検出が出入りする) は、最初の向きと
+        # 逃げる方向を保持する。取り直すと、車が動き始めた後の傾いた姿勢を「元の向き」と
+        # して覚えたり、方向が左右に反転して両側へ振ったりする (sim 2026-09-19)。
+        self.declare_parameter('reactivate_hold_s', 2.0)
+        self.declare_parameter('narrow_width_m', 0.0)
+        self.declare_parameter('narrow_steer_amplitude', 0.35)
+        self.declare_parameter('narrow_yaw_change_rad', 0.20)
         self.declare_parameter('steer_preset_s', 0.15)      # 舵を切り切る待ち
         self.declare_parameter('target_yaw_change_rad', 0.61)   # 約35度
         self.declare_parameter('wheelbase_m', 0.210)   # M-05
@@ -110,6 +120,14 @@ class RecoveryController(ControllerBase):
         self.side_clear = float(p('tunnel_side_clear_m').value)
         self.preset_time = float(p('steer_preset_s').value)
         self.target_dyaw = float(p('target_yaw_change_rad').value)
+        self._steer_amp_cfg = float(p('steer_amplitude').value)
+        self._target_dyaw_cfg = self.target_dyaw
+        self.narrow_width = float(p('narrow_width_m').value)
+        self.narrow_steer_amp = float(p('narrow_steer_amplitude').value)
+        self.narrow_dyaw = float(p('narrow_yaw_change_rad').value)
+        self.narrow = False
+        self.reactivate_hold = float(p('reactivate_hold_s').value)
+        self._last_active_t = None
         wb = float(p('wheelbase_m').value)
         steer_max = float(p('max_steer_rad').value)
         width = float(p('vehicle_width_m').value)
@@ -219,15 +237,29 @@ class RecoveryController(ControllerBase):
         self.state = ST_PRESET
         self.state_start = self.get_clock().now()
         self.entry_time = self.state_start
-        self.entry_yaw = self.yaw
+        now_s = self.state_start.nanoseconds * 1e-9
+        resumed = (self._last_active_t is not None
+                   and now_s - self._last_active_t < self.reactivate_hold)
         self.attempt = 0
-        self.escape_dir = self._choose_direction()
+        if not resumed:
+            self.entry_yaw = self.yaw
+            self.escape_dir = self._choose_direction()
+        narrow = (self.narrow_width > 0.0
+                  and math.isfinite(self.tof_l) and math.isfinite(self.tof_r)
+                  and self.tof_l + self.tof_r < self.narrow_width)
+        self.narrow = narrow
+        self.steer_amp = self.narrow_steer_amp if narrow else self._steer_amp_cfg
+        self.target_dyaw = self.narrow_dyaw if narrow else self._target_dyaw_cfg
+        if narrow:
+            self.get_logger().warn(
+                f"狭所 (幅 {self.tof_l + self.tof_r:.2f} m): 舵 {self.steer_amp} / 回頭 {self.target_dyaw} rad に絞る")
         self._publish_done(False)
         self.get_logger().warn(
             f"スタック脱出開始 (逃げる方向={'左' if self.escape_dir > 0 else '右'})"
         )
 
     def on_deactivate(self):
+        self._last_active_t = self.get_clock().now().nanoseconds * 1e-9
         self._publish_done(False)
 
     # -----------------------------------------------------------------
@@ -343,7 +375,12 @@ class RecoveryController(ControllerBase):
 
         # --- TURN: 空いている側へ前進 ---
         if self.state == ST_TURN:
-            if t > self.turn_time:
+            # 狭所では、元の向き (entry_yaw) に戻った時点で回頭を打ち切る。turn_time 固定だと
+            # レーン中央にいた時に元の向きを通り越し、反対側の壁へ寄る
+            # (sim 2026-09-19: 幅 0.70 m で車体外周 0.046 m)。
+            back_parallel = (self.narrow and t > 0.10
+                             and wrap_pi(self.yaw - self.entry_yaw) * self.escape_dir >= 0.0)
+            if t > self.turn_time or back_parallel:
                 self._goto(ST_VERIFY)
             return make_cmd(speed_mps=self.turn_speed,
                             steer_norm=self.escape_dir * self.steer_amp)
@@ -384,7 +421,7 @@ class RecoveryController(ControllerBase):
                         self._goto(ST_PRESET)
 
             return make_cmd(speed_mps=self.progress_speed,
-                            steer_norm=self.escape_dir * 0.2)
+                            steer_norm=0.0 if self.narrow else self.escape_dir * 0.2)
 
         # --- DONE ---
         return make_cmd(speed_mps=self.progress_speed, steer_norm=0.0)

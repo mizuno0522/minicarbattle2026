@@ -275,10 +275,14 @@ ros2 run rqt_image_view rqt_image_view
 |---|---|
 | [docs/regulation.md](docs/regulation.md) | レギュレーション要点と設計への反映 |
 | [docs/minicar2026_design_record.html](docs/minicar2026_design_record.html) | **設計記録（台帳 v2）** — 要求・アーキテクチャ・MPPI 制御モデル・検証の規律・試走会メニュー |
+| [docs/night2_2026-09-18_report.md](docs/night2_2026-09-18_report.md) | 予選「⑤狭い道の仕切りあり」の再評価 (244 本・997 周): 基準・耐久 300 周・⑤レーン幅の感度・掃引・狭所での脱出動作 |
 | [docs/architecture.md](docs/architecture.md) | ノード構成・トピック一覧・データフロー |
 | [docs/behavior_tree.md](docs/behavior_tree.md) | BehaviorTree の構造と拡張方法 |
 | [docs/hardware.md](docs/hardware.md) | 配線図・部品表・シリアルプロトコル |
 | [docs/calibration.md](docs/calibration.md) | **試走会でやること (必読)** |
+| `jetson/ros_ws/tools/bag_eval.py` | 実車の rosbag から sim ベンチと同じ指標 (cte p95・壁余裕・救済・周回) を出す。試走会の走行の評価用 |
+| `jetson/ros_ws/tools/pin_cores.py` | 起動済みのノードにコア割り当てを当てる (制御 2 ノードを 1 コアに専有)。sim で solve p95 14.8 → 11.1 ms。実車は 10/10 に採否 |
+| `jetson/ros_ws/tools/make_route_driven.sh` / `route_from_driven.py` | 参照線 (route.yaml) の再生成。ギミックごとの寄せ + 車が実際に走った線の取り込み (④滑り板のまわりは除く)。cte p95 0.26 → 0.18 m、タイム同等 |
 | [docs/setup.md](docs/setup.md) | Jetson / Arduino のセットアップ手順 |
 | [docs/sim_split.md](docs/sim_split.md) | 分割 sim (PC = シミュレータ / Jetson = 車両) の構築と起動 |
 | [docs/unity_sim.md](docs/unity_sim.md) | 合成カメラを Unity で描く (`camera_backend:=unity`)・2 台ゴースト対戦・録画 |

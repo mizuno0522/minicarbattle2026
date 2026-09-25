@@ -59,6 +59,9 @@ namespace Minicar
     {
         public WallData[] walls;
         public float wall_height_m, wall_thickness_m;
+        /// <summary>板の下端の床からの高さ。規約 p.34: 板は床から 30 mm 浮かせ、上端 120 mm。
+        /// 古い course.json (項目なし) は 0 として読まれる。</summary>
+        public float wall_base_m;
         public AreaData[] areas;
         public SlotData[] parking_slots;
         public float parking_tape_m;

@@ -99,6 +99,15 @@ DEFAULT_PARAMS = dict(
     # 一桁小さい穴と同型)。目標未満側を 1/4 にして減速の自由を残す。
     w_v_under_frac=0.25,
     w_wall=61.6,             # = w_cte·e_max² / (d_inf − floor)²
+    # 壁の硬い障壁。車体外周〜壁の余裕 room が wall_hard_m を割ったぶんに強く効かせる。
+    # w_wall だけだと接触の瞬間でも 61.6·0.25² = 3.9/step で、コリドーの枠 (w_bound 800) を 0.07 m 出る
+    # コストと釣り合う。⇒ 実物の壁が参照線を越えて食い込むと (地図と実物の食い違い)、枠を守って壁を擦る。
+    # 見えている壁は仮想の枠より優先する: room=0 で w_wall_hard·wall_hard_m² が枠を 0.10 m 出るコスト (8) を
+    # 上回るように置く。0 で無効 (従来どおり)。
+    # ★2026-09-20 sim A/B で不採用: 800 / 3200 とも地図どおりで cte が倍 (0.18 → 0.28〜0.39)、食い違い条件では
+    #   車体接触が 3 → 5〜9 回に増えた (急峻なコストで重みが少数のサンプルへ偏る)。実験の再現用に残すだけ。使わないこと。
+    w_wall_hard=0.0,
+    wall_hard_m=0.06,
     w_obs=10.0,              # 宣言: 接触 = 追従限界の 10 倍
     w_bound=800.0,           # 宣言: 逸脱 0.05 m = 2 倍 → 2 / 0.05²
     # Δδ の許容は 0.15 rad/step (≈ 2 rad/s)。台帳初期値の 0.05 rad/step
@@ -415,6 +424,8 @@ def solve(state, ref_xy, sdf, params=None, u_nom=None, rivals=None,
                 - p['disc_radius_m']
             room = r if room is None else np.minimum(room, r)
         c_wall = p['w_wall'] * np.maximum(0.0, p['wall_inf_m'] - room) ** 2
+        if p['w_wall_hard'] > 0.0:
+            c_wall = c_wall + p['w_wall_hard'] * np.maximum(0.0, p['wall_hard_m'] - room) ** 2
     else:
         room = np.full((K, N), np.inf)
         c_wall = np.zeros((K, N))

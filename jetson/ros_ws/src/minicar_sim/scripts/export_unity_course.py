@@ -50,6 +50,7 @@ def build():
     return dict(
         walls=walls,
         wall_height_m=float(p.get('wall_height_m', 0.089)),
+        wall_base_m=float(p.get('wall_base_m', 0.030)),     # 規約 p.34: 床から 30 mm 浮く
         wall_thickness_m=0.019,          # SPF 1x4 材の厚み
         areas=areas,
         parking_slots=slots,

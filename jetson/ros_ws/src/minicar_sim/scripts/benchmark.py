@@ -153,6 +153,12 @@ def summarize(runs):
         straddle=med('straddle'),
         plan_valid=med('plan_valid'),
         data_health=med('data_health'),
+        body_clear_min_m=med('body_clear_min_m'),
+        body_clear_p10_m=med('body_clear_p10_m'),
+        body_contacts=med('body_contacts'),
+        mppi_solve_p95_ms=med('mppi_solve_p95_ms'),
+        lap_len_m=med('lap_len_m'),
+        lap_len_src=next((r.get('lap_len_src') for r in ok if r.get('lap_len_src')), None),
     )
 
 
