@@ -2951,6 +2951,7 @@ RECORD=~/Videos/race.mp4 ./unity/race2.sh 10          # 止めるのは Ctrl-C�
           <tr><td class="n">⑦</td><td>狭い道の単独通過</td><td class="n">10 分</td><td>レーン幅 0.70 m（内法を実測する）を 3 回通過。壁までの最小余裕と、⑤内の左右 ToF の和を記録</td><td class="n">余裕 &gt; 0.123 m</td><td>参照線を狭い道の中央に寄せ直す</td></tr>
           <tr class="hi"><td class="n">⑧</td><td>✎ <b>MPPI の実機スモーク</b>（v2 が1か月前倒しで実装済みなので追加）</td><td class="n">20 分</td><td>較正前の暫定値のまま <code>race.launch.py use_mppi:=true v_max:=0.6</code> で低速 2周（✅ 起動引数を実装済み・yaml 編集不要・録画は既定で入る）。<b>タイムは測らない。</b>見るのは <code>/mppi/diag</code>（N<sub>eff</sub>・発火数・dt 上限到達）と <code>/mppi/healthy</code>、縮退が誤発火しないこと</td><td class="n">発散しない<br>N<sub>eff</sub> が帯の内側<br>縮退の誤発火なし</td><td>10/24 の A/B が「初めて実機で動かす日」になるのを避けられる。落ちても較正後にやり直せる</td></tr>
           <tr><td class="n">⑤b</td><td>✎ <b>MPPI のベースラインも1本</b></td><td class="n">10 分</td><td>⑤ と同条件で MPPI を1本。10/24 の差分を読むための基準</td><td class="n">完走</td><td>⑧ が落ちたら省略</td></tr>
+          <tr><td class="n">⑧b</td><td>✎ 9/26 <b>Q-attack の実機スモークと切替の練習</b></td><td class="n">10 分</td><td>⑧ の後、同じ低速で <code>race.launch.py profile:=attack v_max:=0.6</code> を 2 周（二段の刻み 2.5 m。起動ログに <code>arc2=0.30m n1=10</code> が出ることを確認）。<b>止めて safe に戻して再起動するまでの秒数を測る</b> ── 10 分枠で「Q-safe で 1 本 → attack」に切り替える手順の実測値になる</td><td class="n">発散しない<br>切替 &lt; 30 s</td><td>⑧ が落ちたら省略。切替に 60 s 以上掛かるなら当日は Q-safe 単独で出る</td></tr>
           <tr><td class="n">—</td><td>予備・やり直し</td><td class="n">20 分</td><td colspan="3">必ず確保する。⓪〜③ のどれかを撮り直すための枠。<b>合計 4時間40分</b>になるので、<b>⑥⑦ は時間が無ければ落とす</b>（⑤b も ⑧ が落ちたら省略）</td></tr>
         </tbody>
       </table>

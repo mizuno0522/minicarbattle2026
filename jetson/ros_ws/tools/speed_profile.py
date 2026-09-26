@@ -121,14 +121,24 @@ def zone_factors(pts, dl, dr, params, narrow_width_m=1.0):
     return f, zones
 
 
-def forward_backward(v_lim, ds, a_acc, a_dec, v0=None, rounds=2):
-    """閉ループ。v0 を与えると発進 (index 0 から v0) を含む 1 周ぶんを返す。"""
+def _accel_cap(v, a_acc, tau, v_lim_here):
+    """1 歩で出せる加速度。tau > 0 なら一次遅れ: 目標 (v_lim) との差に比例して
+    a = min(a_acc, (v_lim − v)/tau)。sim の駆動 (accel_time_constant 0.35 s) と同じ形で、
+    目標に近づくほど加速が鈍る ── 「モーター力を上げてもタイムが動かない」(報告書 §5) の要因。"""
+    if tau <= 0.0:
+        return a_acc
+    return max(0.0, min(a_acc, (v_lim_here - v) / tau))
+
+
+def forward_backward(v_lim, ds, a_acc, a_dec, v0=None, rounds=2, tau=0.0):
+    """閉ループ。v0 を与えると発進 (index 0 から v0) を含む 1 周ぶんを返す。tau は縦の一次遅れ [s]。"""
     n = len(v_lim)
     v = v_lim.copy()
     for _ in range(rounds):
         for i in range(n):                       # forward
             j = (i + 1) % n
-            v[j] = min(v[j], math.sqrt(v[i] ** 2 + 2.0 * a_acc * ds))
+            a = _accel_cap(v[i], a_acc, tau, v_lim[j])
+            v[j] = min(v[j], math.sqrt(v[i] ** 2 + 2.0 * a * ds))
         for i in range(n - 1, -1, -1):           # backward
             j = (i + 1) % n
             v[i] = min(v[i], math.sqrt(v[j] ** 2 + 2.0 * a_dec * ds))
@@ -137,7 +147,8 @@ def forward_backward(v_lim, ds, a_acc, a_dec, v0=None, rounds=2):
     vs = v.copy()
     vs[0] = min(vs[0], v0)
     for i in range(n - 1):
-        vs[i + 1] = min(vs[i + 1], math.sqrt(vs[i] ** 2 + 2.0 * a_acc * ds))
+        a = _accel_cap(vs[i], a_acc, tau, v_lim[i + 1])
+        vs[i + 1] = min(vs[i + 1], math.sqrt(vs[i] ** 2 + 2.0 * a * ds))
     return vs
 
 
@@ -185,7 +196,7 @@ def find_corners(s, k, v, v_free, ds, R_max=1.5, min_gap_m=0.35):
     return out
 
 
-def analyze(route_path, a_acc, a_dec, ay, v_max, params, ds=0.05, window_m=0.30, v_start=0.0):
+def analyze(route_path, a_acc, a_dec, ay, v_max, params, ds=0.05, window_m=0.30, v_start=0.0, tau=0.0):
     pts0 = load_route(route_path)
     pts, s, L = resample_closed(pts0, ds)
     k = curvature(pts, ds, window_m)
@@ -193,8 +204,8 @@ def analyze(route_path, a_acc, a_dec, ay, v_max, params, ds=0.05, window_m=0.30,
     dl, dr = corridor(pts, walls)
     f, zones = zone_factors(pts, dl, dr, params)
     v_lim = np.minimum(v_max, np.sqrt(ay / np.maximum(np.abs(k), 1e-6))) * f
-    v = forward_backward(v_lim, ds, a_acc, a_dec)
-    v_first = forward_backward(v_lim, ds, a_acc, a_dec, v0=v_start)
+    v = forward_backward(v_lim, ds, a_acc, a_dec, tau=tau)
+    v_first = forward_backward(v_lim, ds, a_acc, a_dec, v0=v_start, tau=tau)
     t_lap = lap_time(v, ds)
     t_first = lap_time(v_first, ds)
     # 損失の基準: 曲率が無ければ出せる速度 (v_max × 路面係数)
@@ -234,6 +245,7 @@ def main():
     ap.add_argument('--vmax', type=float)
     ap.add_argument('--ds', type=float, default=0.05)
     ap.add_argument('--window', type=float, default=0.30, help='曲率の平滑化窓 [m]')
+    ap.add_argument('--tau', type=float, default=0.0, help='縦の一次遅れ [s] (sim の accel_time_constant は 0.35)')
     ap.add_argument('--json', default='')
     ap.add_argument('--csv', default='', help='v(s) を書く (ルートが 1 本のとき)')
     ap.add_argument('--quiet', action='store_true')
@@ -250,7 +262,7 @@ def main():
 
     results = []
     for rp in a.route:
-        r = analyze(rp, a_acc, a_dec, ay, v_max, params, ds=a.ds, window_m=a.window, v_start=v_start)
+        r = analyze(rp, a_acc, a_dec, ay, v_max, params, ds=a.ds, window_m=a.window, v_start=v_start, tau=a.tau)
         results.append(r)
         if not a.quiet:
             print(f"\n=== {os.path.relpath(rp, WS)}  (a_y {ay} / a_acc {a_acc} / a_dec {a_dec} / v_max {v_max}) ===")
