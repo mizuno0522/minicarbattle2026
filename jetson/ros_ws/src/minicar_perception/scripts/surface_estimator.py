@@ -196,7 +196,10 @@ class SurfaceEstimator(Node):
             if self.slip_filtered < self.slip_rel:
                 self.slip_latched = False
         else:
-            if self.slip_filtered > self.slip_th and self.throttle_cmd <= self.slip_max_thr:
+            # slip_latch_max_throttle を有効 (≤1.0) にしたときは、制動中 (スロットル負) の空転も除く
+            thr_ok = (self.throttle_cmd <= self.slip_max_thr
+                      and (self.slip_max_thr > 1.0 or self.throttle_cmd >= 0.0))
+            if self.slip_filtered > self.slip_th and thr_ok:
                 self.slip_latched = True
 
         # 坂道判定

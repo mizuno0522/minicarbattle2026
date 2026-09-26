@@ -112,7 +112,8 @@ def main():
             o = dict(a.split('=', 1) for a in rest)
             phase = os.environ.get('SUB8_PHASE', 'X')
             laps = int(os.environ.get('SUB8_LAPS', '3'))      # 耐久は SUB8_LAPS=30
-            for i in range(reps):
+            i0 = int(os.environ.get('SUB8_I0', '0'))       # 交互に 1 本ずつ回すときの通し番号
+            for i in range(i0, i0 + reps):
                 run(phase, label, scen, laps, i, o, timeout=(60 + 20 * laps))
     finally:
         restore()

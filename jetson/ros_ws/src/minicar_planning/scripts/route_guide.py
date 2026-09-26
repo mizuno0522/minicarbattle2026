@@ -57,6 +57,11 @@ class RouteGuide(Node):
         d('lost_distance_m', 2.5)         # ルートからこれ以上離れたら lost
         d('odom_timeout_s', 0.5)
         d('search_window_m', 2.0)     # 弧長の探索窓 (隣レーンへの吸着防止)
+        # 地図の上の速度の上限 "x0,y0,x1,y1,v;..." (空で無効)。参照点が箱に入る所の上限を、
+        # zone_decel で手前へ伸ばした値を PlanStatus.target_speed_mps に載せる (0 = 上限なし)。
+        # sim 2026-09-27: 速い構成は④の北西の角を 1.9 m/s で抜けて南へふくらみ、⑤の仕切りの先端に向く。
+        d('speed_zones', '')
+        d('zone_decel', 4.0)
 
         p = self.get_parameter
         self.rate = float(p('rate_hz').value)
@@ -86,6 +91,11 @@ class RouteGuide(Node):
         # ★ 同じトピックを 2 回購読しない。rclpy はコールバック 1 回あたり
         #   約 1ms かかるので、86Hz の /odom を二重購読するだけで 1 コアの
         #   8.6% を捨てることになる (planning.yaml で主/予備が同じ値だった)。
+        self.zones = []
+        for z in str(p('speed_zones').value).split(';'):
+            if z.strip():
+                self.zones.append(tuple(float(v) for v in z.split(',')))
+        self.zone_decel = float(p('zone_decel').value)
         odom_topic = str(p('odom_topic').value)
         fallback_topic = str(p('fallback_odom_topic').value)
         self.create_subscription(Odometry, odom_topic, self.cb_odom, 20)
@@ -187,8 +197,12 @@ class RouteGuide(Node):
         path.header = st.header
         pts = []
         n = max(2, int(self.preview / self.step))
+        cap = float('inf')
         for k in range(n + 1):
             gx, gy = self._point_at(s0 + k * self.step)
+            for (zx0, zy0, zx1, zy1, zv) in self.zones:
+                if zx0 <= gx <= zx1 and zy0 <= gy <= zy1:
+                    cap = min(cap, math.sqrt(zv * zv + 2.0 * self.zone_decel * k * self.step))
             dx, dy = gx - self.x, gy - self.y
             lx = dx * c - dy * sn
             ly = dx * sn + dy * c
@@ -221,6 +235,7 @@ class RouteGuide(Node):
             ds = math.hypot(x3 - x1, y3 - y1)
             st.curvature_1pm = float(dth / max(0.1, ds))
         st.length_m = float(self.preview)
+        st.target_speed_mps = float(cap) if math.isfinite(cap) else 0.0
         self.pub_status.publish(st)
 
 

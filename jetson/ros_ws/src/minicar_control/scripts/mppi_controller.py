@@ -82,6 +82,11 @@ class MppiController(ControllerBase):
         # 速度を上げた形を作り、遅れ補償の窓の先の値で指令を抑える。0 で無効 (従来どおり)。
         # FF は加速すると前輪の横グリップが減り、ヘアピン出口でふくらむ (sim 2026-09-26、6 m/s の車両)。
         d('accel_plan_mps2', 0.0)
+        # 後ろ向き制動パスにも摩擦円をかける (曲がりながらの区間は減速度を減らして早めに落とす)。
+        # false で従来どおり (直線と同じ decel)。sim 2026-09-27: 坂道のヘアピン手前で止まりきれなかった。
+        d('brake_friction_circle', False)
+        # route_guide の地図上の速度上限 (PlanStatus.target_speed_mps > 0) を守る。false で従来どおり。
+        d('use_route_speed_cap', False)
         d('stop_margin_m', 0.18)
         d('k_vehicle_1pm', 2.13)      # 参照曲率がこれ超の区間は実現可能性で減速
         # 実現可能性係数 (k_veh/k)^γ の指数。1.0 はヘアピン頂点 0.4 m/s まで
@@ -148,6 +153,8 @@ class MppiController(ControllerBase):
         self.decel = float(g('decel'))
         self.speed_lead = float(g('speed_lead_s'))
         self.accel_plan = float(g('accel_plan_mps2'))
+        self.brake_fc = bool(g('brake_friction_circle'))
+        self.use_route_cap = bool(g('use_route_speed_cap'))
         self._v_lead = None
         self.stop_margin = float(g('stop_margin_m'))
         self.k_veh = float(g('k_vehicle_1pm'))
@@ -399,14 +406,21 @@ class MppiController(ControllerBase):
             vk[over] *= (self.k_veh / k[over]) ** self.k_gamma  # 実現可能性
         # 後ろ向き制動パス (プレビュー範囲)
         for i in range(len(vk) - 2, -1, -1):
+            dec = self.decel
+            if self.brake_fc:
+                lat = min(1.0, vk[i + 1] ** 2 * k[i + 1] / max(1e-3, self.ay))
+                dec = self.decel * math.sqrt(max(0.1, 1.0 - lat * lat))
             vk[i] = min(vk[i], math.sqrt(vk[i + 1] ** 2
-                                         + 2.0 * self.decel * ds[i]))
+                                         + 2.0 * dec * ds[i]))
         # free_ahead: 前方の空きに対して止まれる速度 (他車・壁の統合値)
         v_free = self.v_max
         if self.fusion is not None:
             d = max(0.0, self.fusion.free_ahead_m - self.stop_margin)
             v_free = math.sqrt(2.0 * self.decel * d) if d > 0.02 else 0.0
 
+        if (self.use_route_cap and self.route_status is not None
+                and self.route_status.target_speed_mps > 0.0):
+            v_free = min(v_free, float(self.route_status.target_speed_mps))
         f = self._speed_factor()
         arc = np.concatenate([[0.0], np.cumsum(L)])     # 参照点の弧長
         arc_mid = arc[1:-1]

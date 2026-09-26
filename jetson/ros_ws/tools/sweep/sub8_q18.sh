@@ -1,6 +1,9 @@
 #!/bin/bash
 # Phase 18: 安定版 C を速くする (崩れ 0 のまま B の 10.7 s に近づける)。カメラあり ×4 + nocam ×2
 cd /home/jetson/ros_ws; source install/setup.bash
+# (9/27 01:45) 先に P21 を回す
+tools/sweep/sub8_q21.sh > scratchpad/sweep/sub8_q21.log 2>&1
+tools/sweep/sub8_q22.sh > scratchpad/sweep/sub8_q22.log 2>&1
 R="python3 tools/sweep/sub8.py X"
 export SUB8_PHASE=P18
 BSU="sim:vehicle_sim.brake_slip_underspeed=true"
