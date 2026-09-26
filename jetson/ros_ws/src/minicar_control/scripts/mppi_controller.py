@@ -74,6 +74,10 @@ class MppiController(ControllerBase):
         d('v_max', 3.0)
         d('v_min', 0.35)
         d('decel', 2.5)
+        # 縦の応答遅れの補償 [s]。指令速度を「今から v·speed_lead_s 先までの目標速度の最小」で
+        # 抑える。0 で無効 (従来どおり)。ESC+車体の一次遅れで制動が遅れ、減速度を上げるほど
+        # ヘアピンの入口でふくらむ (sim 2026-09-26: 計画 6 m/s² に対し実効 1.6 m/s²)。
+        d('speed_lead_s', 0.0)
         d('stop_margin_m', 0.18)
         d('k_vehicle_1pm', 2.13)      # 参照曲率がこれ超の区間は実現可能性で減速
         # 実現可能性係数 (k_veh/k)^γ の指数。1.0 はヘアピン頂点 0.4 m/s まで
@@ -138,6 +142,8 @@ class MppiController(ControllerBase):
         self.v_max = float(g('v_max'))
         self.v_min = float(g('v_min'))
         self.decel = float(g('decel'))
+        self.speed_lead = float(g('speed_lead_s'))
+        self._v_lead = None
         self.stop_margin = float(g('stop_margin_m'))
         self.k_veh = float(g('k_vehicle_1pm'))
         self.k_gamma = float(g('k_feas_gamma'))
@@ -334,6 +340,8 @@ class MppiController(ControllerBase):
             self._publish_pred(res)
 
         v = float(res.speed_mps)
+        if self._v_lead is not None:
+            v = min(v, self._v_lead)
         if self.activate_time is not None:
             t = (self.get_clock().now()
                  - self.activate_time).nanoseconds * 1e-9
@@ -397,6 +405,12 @@ class MppiController(ControllerBase):
         f = self._speed_factor()
         arc = np.concatenate([[0.0], np.cumsum(L)])     # 参照点の弧長
         arc_mid = arc[1:-1]
+        if self.speed_lead > 0.0 and len(vk):
+            reach = max(self.speed_est, 0.0) * self.speed_lead
+            j = max(1, int(np.searchsorted(arc_mid, reach)) + 1)
+            self._v_lead = min(float(np.min(vk[:j])), v_free) * f
+        else:
+            self._v_lead = None
         out = np.empty(self.N)
         vmin = float(vk[0]) if len(vk) else self.v_max
         for n in range(self.N):
@@ -408,6 +422,7 @@ class MppiController(ControllerBase):
                 out[n] = vmin
             else:
                 out[n] = v_here
+        self._vdiag = (float(out[0]), float(np.min(out)), float(v_free), float(f))
         return np.minimum(out, v_free) * f
 
     def _speed_factor(self):
@@ -485,7 +500,8 @@ class MppiController(ControllerBase):
         d = res.diag
         m = Float32MultiArray()
         # [n_eff, solve_ms, room_min, wall_depth, wall_active, obs_active,
-        #  bound_active, dt_capped, lambda_eff, j_min]
+        #  bound_active, dt_capped, lambda_eff, j_min,
+        #  v_tgt[0], min(v_tgt), v_free, 速度係数 f, v_lead (無効は -1), 解の速度]
         m.data = [float(res.n_eff), float(ms),
                   float(d['room_min'] if math.isfinite(d['room_min'])
                         else -1.0),
@@ -493,6 +509,10 @@ class MppiController(ControllerBase):
                   float(d['obs_active']), float(d['bound_active']),
                   float(d['dt_capped']), float(d['lambda_eff']),
                   float(d['j_min'])]
+        vd = getattr(self, '_vdiag', (-1.0, -1.0, -1.0, -1.0))
+        m.data = list(m.data) + [vd[0], vd[1], vd[2], vd[3],
+                                 float(self._v_lead) if self._v_lead is not None else -1.0,
+                                 float(res.speed_mps)]
         self.pub_diag.publish(m)
 
     def _publish_pred(self, res):

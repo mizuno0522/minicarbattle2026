@@ -138,6 +138,10 @@ class VehicleSim(Node):
         #  見ているので、ここが過大だと TC が常時介入してしまう)
         self.declare_parameter('slip_elastic', 0.12)
         self.declare_parameter('slip_runaway', 0.60)
+        # 制動中の車輪スリップの向き。false (従来) は加速と同じく車輪が速く回る扱い、
+        # true は物理どおり車輪が遅くなる (ロック側)。sim 2026-09-26: 従来の扱いだと
+        # 強い制動で路面推定が低μと誤判定し、ヘアピンで 0.6 m/s まで落ちていた。
+        self.declare_parameter('brake_slip_underspeed', False)
         self.declare_parameter('inject_stuck_at_s', -1.0)  # 秒。負なら無効
         self.declare_parameter('stuck_duration_s', 3.0)
         # 縦方向の内訳ログ (発進しない件の追跡用)。既定 false。
@@ -287,6 +291,7 @@ class VehicleSim(Node):
             1e-6, (self.veh_len ** 2 + (2 * self.half_w) ** 2) / 12.0)
         self.slip_elastic = float(p('slip_elastic').value)
         self.slip_runaway = float(p('slip_runaway').value)
+        self.brake_slip_under = bool(p('brake_slip_underspeed').value)
         self.vy = 0.0            # 車体横方向の滑り速度 (左が正)
         self._slip_ratio = 0.0
         self._rough_w = 0.0      # ⑦のヨー外乱 (有色雑音)
@@ -827,7 +832,10 @@ class VehicleSim(Node):
             slip = 0.9        # 空転している状態
             ds_wheel = 0.02 * dt
         else:
-            ds_wheel = ds_ground / max(1e-6, (1.0 - slip))
+            if self.brake_slip_under and self._a_x_prev < 0.0:
+                ds_wheel = ds_ground * (1.0 - slip)
+            else:
+                ds_wheel = ds_ground / max(1e-6, (1.0 - slip))
 
         self.distance += abs(ds_ground)
         self._ds_wheel_pending = ds_wheel
@@ -1014,7 +1022,10 @@ class VehicleSim(Node):
         st.sonar_ok = True
         st.rpm_ok = True
         slip = getattr(self, '_slip', 0.0)
-        st.wheel_speed_mps = float(self.v / max(1e-6, 1.0 - slip))
+        if self.brake_slip_under and self._a_x_prev < 0.0:
+            st.wheel_speed_mps = float(self.v * (1.0 - slip))      # 制動中は車輪が遅くなる
+        else:
+            st.wheel_speed_mps = float(self.v / max(1e-6, 1.0 - slip))
         st.link_hz = 60.0
         self.pub_status.publish(st)
 

@@ -45,6 +45,10 @@ class SurfaceEstimator(Node):
         # スリップ判定
         self.declare_parameter('slip_threshold', 0.18)
         self.declare_parameter('slip_release', 0.10)         # ヒステリシス
+        # これを超えるスロットル (全開加速) 中の空転は低μの判定に使わない。駆動力が路面の
+        # 限界を超えた空転で、路面が滑るわけではないため (トラクション制御の仕事)。
+        # 1.0 を超える値で無効 (従来どおり)。
+        self.declare_parameter('slip_latch_max_throttle', 1.01)
         self.declare_parameter('slip_filter_alpha', 0.30)
 
         # でこぼこ道
@@ -66,6 +70,7 @@ class SurfaceEstimator(Node):
         self.gs_timeout = float(p('ground_speed_timeout_s').value)
         self.slip_th = float(p('slip_threshold').value)
         self.slip_rel = float(p('slip_release').value)
+        self.slip_max_thr = float(p('slip_latch_max_throttle').value)
         self.slip_alpha = float(p('slip_filter_alpha').value)
         self.rough_th = float(p('rough_vibration_th').value)
         self.rough_rel = float(p('rough_release_th').value)
@@ -191,7 +196,7 @@ class SurfaceEstimator(Node):
             if self.slip_filtered < self.slip_rel:
                 self.slip_latched = False
         else:
-            if self.slip_filtered > self.slip_th:
+            if self.slip_filtered > self.slip_th and self.throttle_cmd <= self.slip_max_thr:
                 self.slip_latched = True
 
         # 坂道判定

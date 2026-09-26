@@ -95,6 +95,10 @@ class SensorFusion(Node):
         d = self.declare_parameter
         d('rate_hz', 20.0)
         d('data_timeout_s', 0.5)
+        # 鮮度の猶予 [s]。センサ 1 周期ぶんの古さは正常なので、これを超えたぶんだけ
+        # data_health を下げる。0 で従来どおり (正常時でも 30 ms 級の古さで 0.93 になり、
+        # 下流が全区間で 7 % 減速していた。sim 2026-09-26)。
+        d('health_age_grace_s', 0.0)
         # タイムスタンプ基準の受け入れ上限。これより古いメッセージは捨てる。
         d('max_age_s', 0.25)            # 測距・画像に共通の既定
         d('max_age_scan_s', 0.15)       # LiDAR は速いので厳しめ
@@ -157,6 +161,7 @@ class SensorFusion(Node):
         p = self.get_parameter
         self.rate = float(p('rate_hz').value)
         self.timeout = float(p('data_timeout_s').value)
+        self.age_grace = float(p('health_age_grace_s').value)
         self.max_age = float(p('max_age_s').value)
         self.max_age_scan = float(p('max_age_scan_s').value)
         self.max_age_cam = float(p('max_age_camera_s').value)
@@ -536,7 +541,8 @@ class SensorFusion(Node):
         ages = [now - t for t in (self.t_lidar, self.t_tof, self.t_sonar)
                 if t > 0.0 and self._fresh(t)]
         worst = max(ages) if ages else self.timeout
-        fresh_f = max(0.5, min(1.0, 1.0 - worst / max(1e-3, self.timeout)))
+        fresh_f = max(0.5, min(1.0, 1.0 - max(0.0, worst - self.age_grace)
+                                / max(1e-3, self.timeout - self.age_grace)))
         src_f = {0: 0.0, 1: 0.75}.get(n_sources, 1.0)
         pose_f = 1.0 if ok_imu else 0.7
         st.worst_age_s = float(worst)
