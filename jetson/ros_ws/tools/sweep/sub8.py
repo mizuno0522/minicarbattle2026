@@ -35,6 +35,7 @@ BAK = {k: f'{ov.SW}/{os.path.basename(p)}.sub8.bak' for k, p in FILES.items()}
 DIV = dict(use_lidar='true', narrow_divider='true', arrow_dir='center')
 ov.SCEN.update({
     'qualify_tof': dict(DIV, use_lidar='false', use_camera='true'),
+    'final_gate': dict(DIV, use_camera='true', arrow_dir='random'),      # night2.py と同じ
 })
 log = ov.log
 
