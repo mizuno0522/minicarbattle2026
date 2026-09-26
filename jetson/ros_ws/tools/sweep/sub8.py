@@ -111,8 +111,9 @@ def main():
             reps = int(nums[0]) if nums else 3
             o = dict(a.split('=', 1) for a in rest)
             phase = os.environ.get('SUB8_PHASE', 'X')
+            laps = int(os.environ.get('SUB8_LAPS', '3'))      # 耐久は SUB8_LAPS=30
             for i in range(reps):
-                run(phase, label, scen, 3, i, o)
+                run(phase, label, scen, laps, i, o, timeout=(60 + 20 * laps))
     finally:
         restore()
         log('SUB8_DONE')

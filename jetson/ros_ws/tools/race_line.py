@@ -64,6 +64,8 @@ def main():
     ap.add_argument('--ctrl-m', type=float, default=0.30, help='nl の制御点の間隔 [m]')
     ap.add_argument('--maxiter', type=int, default=300)
     ap.add_argument('--w-wall', type=float, default=2000.0, help='壁余裕の罰則の重み')
+    ap.add_argument('--kcap', type=float, default=2.13, help='曲率の上限 (車の最小旋回 = L/tan(δmax))')
+    ap.add_argument('--w-kcap', type=float, default=0.0, help='曲率が kcap を超えたぶんの罰則の重み (0 で無効)')
     ap.add_argument('--out', required=True)
     a = ap.parse_args()
     keeps = a.keep or [[8.0, 3.4, 10.4, 6.2]]
@@ -106,7 +108,8 @@ def main():
         cross = (b_ - a_)[:, 0] * (c_ - b_)[:, 1] - (b_ - a_)[:, 1] * (c_ - b_)[:, 0]
         k = 2.0 * cross / np.maximum(ab * bc * ca, 1e-12)        # Menger 曲率
         ds = 0.5 * (ab + bc)
-        return float(np.sum(k * k * ds) + a.w_len * np.sum(bc))
+        over = np.maximum(0.0, np.abs(k) - a.kcap)
+        return float(np.sum(k * k * ds) + a.w_len * np.sum(bc) + a.w_kcap * np.sum(over * over * ds))
 
     def solve_nl(lo_s, hi_s, n0):
         from scipy.optimize import minimize
@@ -182,7 +185,8 @@ def main():
         ab, bc, ca = np.hypot(*(b_ - a_)), np.hypot(*(c_ - b_)), np.hypot(*(a_ - c_))
         cross = (b_ - a_)[0] * (c_ - b_)[1] - (b_ - a_)[1] * (c_ - b_)[0]
         k = 2.0 * cross / max(ab * bc * ca, 1e-12)
-        return k * k * 0.5 * (ab + bc) + a.w_len * bc
+        over = max(0.0, abs(k) - a.kcap)
+        return (k * k + a.w_kcap * over * over) * 0.5 * (ab + bc) + a.w_len * bc
 
     def _terms(Q):
         return [_term(Q, j) for j in range(N)]

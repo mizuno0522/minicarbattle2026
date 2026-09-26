@@ -78,6 +78,10 @@ class MppiController(ControllerBase):
         # 抑える。0 で無効 (従来どおり)。ESC+車体の一次遅れで制動が遅れ、減速度を上げるほど
         # ヘアピンの入口でふくらむ (sim 2026-09-26: 計画 6 m/s² に対し実効 1.6 m/s²)。
         d('speed_lead_s', 0.0)
+        # 加速側の摩擦円 [m/s²]。現在速度から前向きに「横加速度の残りで出せる加速」だけ
+        # 速度を上げた形を作り、遅れ補償の窓の先の値で指令を抑える。0 で無効 (従来どおり)。
+        # FF は加速すると前輪の横グリップが減り、ヘアピン出口でふくらむ (sim 2026-09-26、6 m/s の車両)。
+        d('accel_plan_mps2', 0.0)
         d('stop_margin_m', 0.18)
         d('k_vehicle_1pm', 2.13)      # 参照曲率がこれ超の区間は実現可能性で減速
         # 実現可能性係数 (k_veh/k)^γ の指数。1.0 はヘアピン頂点 0.4 m/s まで
@@ -143,6 +147,7 @@ class MppiController(ControllerBase):
         self.v_min = float(g('v_min'))
         self.decel = float(g('decel'))
         self.speed_lead = float(g('speed_lead_s'))
+        self.accel_plan = float(g('accel_plan_mps2'))
         self._v_lead = None
         self.stop_margin = float(g('stop_margin_m'))
         self.k_veh = float(g('k_vehicle_1pm'))
@@ -408,7 +413,17 @@ class MppiController(ControllerBase):
         if self.speed_lead > 0.0 and len(vk):
             reach = max(self.speed_est, 0.0) * self.speed_lead
             j = max(1, int(np.searchsorted(arc_mid, reach)) + 1)
-            self._v_lead = min(float(np.min(vk[:j])), v_free) * f
+            v_cap = float(np.min(vk[:j]))
+            if self.accel_plan > 0.0:
+                # 加速側の摩擦円: 今の横加速度で残る縦の余力 a_x だけ、遅れ時間ぶん先の速度まで許す
+                # (距離の窓で前向きに積むと、低速で窓が縮んで現在速度に張り付く。9/26 に踏んだ)
+                v0 = max(self.speed_est, 0.0)
+                # 曲率は窓の中央値 (参照点のノイズで最大値が跳ねると余力 0 と誤って張り付く)
+                k0 = float(np.median(k[:j])) if j > 0 else 0.0
+                lat = min(1.0, v0 * v0 * k0 / max(1e-3, self.ay))
+                a_x = max(1.0, self.accel_plan * math.sqrt(max(0.0, 1.0 - lat * lat)))
+                v_cap = min(v_cap, max(v0 + a_x * max(self.speed_lead, 0.5), self.v_start))
+            self._v_lead = min(v_cap, v_free) * f
         else:
             self._v_lead = None
         out = np.empty(self.N)
