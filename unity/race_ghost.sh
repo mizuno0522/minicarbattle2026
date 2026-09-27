@@ -37,6 +37,9 @@ UNITY_PID=$!; PIDS+=($UNITY_PID)
 echo "Jetson の車両スタック (ドメイン $D の /behavior/state) を待つ (最大 30 分)"
 ROS_DOMAIN_ID=$D timeout 1800 bash -c 'until ros2 topic info /behavior/state 2>/dev/null | grep -q "Publisher count: [1-9]"; do sleep 2; done'
 echo "Jetson を検出"
+# /run の購読者 (race_manager・BT・cmd_arbiter) がそろうまで待つ。/behavior/state が出た直後はまだ揃っておらず、
+# /run を受け取り損ねて IDLE のまま止まったことがあった (2026-09-27)
+ROS_DOMAIN_ID=$D timeout 60 bash -c 'until [ "$(ros2 topic info /run 2>/dev/null | sed -n "s/Subscription count: //p")" -ge 3 ] 2>/dev/null; do sleep 1; done'
 ROS_DOMAIN_ID=$D timeout 20 ros2 topic echo --once /behavior/state >/dev/null 2>&1
 ROS_DOMAIN_ID=$D timeout 30 ros2 topic echo --once /camera/image_raw --no-arr >/dev/null 2>&1
 sleep 2
@@ -48,6 +51,6 @@ echo "走行中 ($LAPS 周)"
 until grep -q "予選終了" "$LOG/race2_blue_jetson.log"; do sleep 1; done
 echo ""; echo "=== 結果 ==="
 printf "青 (MPPI): "; grep "予選終了" "$LOG/race2_blue_jetson.log" | sed 's/.*=== //; s/ ===//'
-echo "(記録のゴースト: 黄 PP safe 38.70 s)"
+echo "(ゴースト: $(basename "$GHOST_CSV")。記録の合計は unity/ghosts/README.md)"
 while kill -0 "$UNITY_PID" 2>/dev/null; do sleep 1; done
 cleanup

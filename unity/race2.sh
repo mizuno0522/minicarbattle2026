@@ -119,6 +119,8 @@ echo "起動待ち..."
 if [ "$BLUE_HOST" = jetson ]; then
   echo "Jetson の車両スタック (ドメイン $BLUE_DOMAIN の /behavior/state) を待つ (最大 30 分)"
   ROS_DOMAIN_ID=$BLUE_DOMAIN timeout 1800 bash -c 'until ros2 topic info /behavior/state 2>/dev/null | grep -q "Publisher count: [1-9]"; do sleep 2; done'
+  # /run の購読者 (race_manager・BT・cmd_arbiter) がそろうまで待つ (揃う前の /run は受け取り損ねる)
+  ROS_DOMAIN_ID=$BLUE_DOMAIN timeout 60 bash -c 'until [ "$(ros2 topic info /run 2>/dev/null | sed -n "s/Subscription count: //p")" -ge 3 ] 2>/dev/null; do sleep 1; done'
 fi
 for d in $BLUE_DOMAIN $YELLOW_DOMAIN; do
   ROS_DOMAIN_ID=$d timeout 90 bash -c 'until ros2 topic list 2>/dev/null | grep -q /behavior/state; do sleep 0.5; done'
