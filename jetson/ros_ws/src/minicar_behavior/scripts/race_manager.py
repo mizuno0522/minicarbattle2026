@@ -6,7 +6,8 @@
 予選ラウンド (タイムアタック):
   - 1 台ずつ走行、ライン1 がスタート＆ゴール
   - 3 周の走行時間を競う。10 分間なら何度でも再トライ可
-  - 手動復帰ペナルティ +5s/回 (記録となる 3 周内でカウント)
+  - 手動復帰ペナルティ +5s/回 (記録となる 3 周内でカウント)。審判が付けるもので、
+    車載の自動復帰 (recovery_count) はペナルティではない
 
 決勝ラウンド (レース):
   - 3 台同時、3 分間の周回数を競う
@@ -203,10 +204,12 @@ class RaceManager(Node):
                 # 予選: 3 周でゴール
                 if self.lap_count >= self.qualify_laps:
                     self.phase = RaceStatus.PHASE_FINISHED
+                    # recovery_count は車載の自動復帰 (スタック脱出・衝突後退) の回数。
+                    # 手動復帰 (+5s/回) は人が車を置き直した時に審判が付けるもので、
+                    # 車からは分からないのでここでは加算しない。
                     self.get_logger().info(
                         f"=== 予選終了 {self.qualify_laps}周 {elapsed:.2f}s "
-                        f"(手動復帰 {self.recovery_count}回 → "
-                        f"+{self.recovery_count * 5}s) ==="
+                        f"(自動復帰 {self.recovery_count}回、ペナルティなし) ==="
                     )
             else:
                 # 決勝: 3 分経過で駐車チャレンジへ
@@ -232,7 +235,7 @@ class RaceManager(Node):
                     f"=== 決勝終了 {self.lap_count}周 "
                     f"駐車{'成功(+2周)' if self.parking_completed else '失敗'} "
                     f"矢印ボーナス候補 {self.arrow_bonus}回 "
-                    f"手動復帰 {self.recovery_count}回 ==="
+                    f"自動復帰 {self.recovery_count}回 ==="
                 )
 
         self._publish_status(elapsed)
