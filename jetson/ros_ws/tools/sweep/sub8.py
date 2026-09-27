@@ -21,6 +21,10 @@ WS = '/home/jetson/ros_ws'
 sys.path.insert(0, f'{WS}/tools/sweep')
 import overnight as ov      # noqa: E402
 
+# 同じ LAN の別の機械 (PC) の sim と ROS 2 のトピックが混ざる (2026-09-27 に実際に起きた:
+# 2 つの /sim/time が混ざって周回が巻き戻り、rt 0.2)。専用のドメインに隔離する。
+os.environ.setdefault('ROS_DOMAIN_ID', '42')
+
 ov.OUT = f'{ov.SW}/sub8_results.jsonl'
 TRACE_DIR = f'{WS}/scratchpad/sub8'
 FILES = {
@@ -37,6 +41,8 @@ ov.SCEN.update({
     'qualify_tof': dict(DIV, use_lidar='false', use_camera='true'),
     'final_gate': dict(DIV, use_camera='true', arrow_dir='random'),      # night2.py と同じ
 })
+for _k in list(ov.SCEN):                 # 二段の刻み (profile:=attack、planning_attack.yaml を上乗せ)
+    ov.SCEN[_k + '_atk'] = dict(ov.SCEN[_k], profile='attack')
 log = ov.log
 
 
