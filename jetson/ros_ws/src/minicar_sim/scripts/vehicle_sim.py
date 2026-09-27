@@ -25,6 +25,7 @@
 """
 
 import math
+import time
 import os
 
 # BLAS/OpenMP のスレッド並列は、ここで扱うような小さな行列には割に合わない。
@@ -454,6 +455,12 @@ class VehicleSim(Node):
         self.cmd_throttle = 0.0
         self.cmd_steer = 0.0
         self.armed = False
+        # 指令の失効 (実機の arduino_bridge と同じく、cmd_timeout_s 指令が来なければスロットルを 0 に)。
+        # 以前は最後の指令を持ち続け、車両スタックが止まった後も 3 m/s で走り続けた (2026-09-28 の分割試験)
+        self.declare_parameter('cmd_timeout_s', 0.3)
+        self.cmd_timeout = float(self.get_parameter('cmd_timeout_s').value)
+        self._cmd_t = None               # 最後に指令を受けた時刻 (monotonic、壁時計)
+        self._cmd_stale = False
 
         self.rng = np.random.default_rng(0)
 
@@ -573,6 +580,10 @@ class VehicleSim(Node):
 
     # -----------------------------------------------------------------
     def cb_cmd(self, msg: DriveCommand):
+        self._cmd_t = time.monotonic()
+        if self._cmd_stale:
+            self._cmd_stale = False
+            self.get_logger().info('指令が戻った')
         self.cmd_throttle = msg.throttle_norm
         self.cmd_steer = msg.steer_norm
         self.armed = not msg.disarm
@@ -1010,6 +1021,11 @@ class VehicleSim(Node):
         stuck = (self.stuck_at > 0.0
                  and self.stuck_at <= self.sim_time < self.stuck_at + self.stuck_dur)
 
+        if (self.cmd_timeout > 0.0 and self._cmd_t is not None and not self._cmd_stale
+                and time.monotonic() - self._cmd_t > self.cmd_timeout):
+            self._cmd_stale = True
+            self.cmd_throttle = 0.0
+            self.get_logger().warn(f'指令が {self.cmd_timeout:.1f} s 来ない: スロットルを 0 に (失効)')
         target_v = 0.0 if not self.armed else self.cmd_throttle * self.max_speed
         if stuck:
             target_v = 0.0
