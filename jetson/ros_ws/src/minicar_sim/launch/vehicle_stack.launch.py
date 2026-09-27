@@ -254,16 +254,17 @@ def _localization(context):
     初期位置はスタート位置 (実機でも車はスタートラインの決まった位置に置く) で、
     走行中の真値は使わない。sim の真値は /sim/odom_truth (採点・表示専用)。
     """
-    if LaunchConfiguration('truth_topics').perform(context).lower() == 'true':
+    cfg = context.launch_configurations      # 宣言の順番に依らず、無ければ既定値
+    if cfg.get('truth_topics', 'false').lower() == 'true':
         return []                     # 従来どおり vehicle_sim が真値を出す
     import sys
     from ament_index_python.packages import get_package_prefix
     sys.path.insert(0, os.path.join(get_package_prefix('minicar_sim'), 'lib', 'minicar_sim'))
     import course as course_mod
-    shortcut = LaunchConfiguration('use_shortcut').perform(context).lower() == 'true'
+    shortcut = cfg.get('use_shortcut', 'true').lower() == 'true'
     c = course_mod.default_course(use_shortcut=shortcut)
     cen, cum = c.center, c.cum_len
-    s0 = float(LaunchConfiguration('start_offset_m').perform(context)) % c.total_length
+    s0 = float(cfg.get('start_offset_m', '0.0')) % c.total_length
     i = 0
     while i < len(cum) - 2 and cum[i + 1] <= s0:
         i += 1
@@ -271,7 +272,7 @@ def _localization(context):
     x = float(cen[i][0] + f * (cen[i + 1][0] - cen[i][0]))
     y = float(cen[i][1] + f * (cen[i + 1][1] - cen[i][1]))
     yaw = math.atan2(cen[i + 1][1] - cen[i][1], cen[i + 1][0] - cen[i][0])
-    lat = float(LaunchConfiguration('start_lateral_m').perform(context))
+    lat = float(cfg.get('start_lateral_m', '0.0'))
     x -= lat * math.sin(yaw)
     y += lat * math.cos(yaw)
     loc_params = os.path.join(get_package_share_directory('minicar_localization'),
