@@ -26,6 +26,8 @@ ROUTE = f'{WS}/src/minicar_planning/config/route.yaml'
 ROUTE_BAK = f'{ov.SW}/route.yaml.g0.bak'
 ROUTE_ATK = f'{WS}/src/minicar_planning/config/route_attack.yaml'
 ROUTE_ATK_BAK = f'{ov.SW}/route_attack.yaml.g0.bak'
+ATK_YAML = f'{WS}/src/minicar_planning/config/planning_attack.yaml'
+ATK_BAK = f'{ov.SW}/planning_attack.yaml.g0.bak'
 JOBS = f'{ov.SW}/g0_jobs.json'
 STOP = f'{ov.SW}/g0_stop'
 log = ov.log
@@ -35,6 +37,8 @@ def main():
         shutil.copy(ROUTE, ROUTE_BAK)
     if not os.path.exists(ROUTE_ATK_BAK):
         shutil.copy(ROUTE_ATK, ROUTE_ATK_BAK)
+    if not os.path.exists(ATK_BAK):
+        shutil.copy(ATK_YAML, ATK_BAK)
     if not os.path.exists(ov.YAML_BAK):
         shutil.copy(ov.YAML, ov.YAML_BAK)
     if not os.path.exists(SIM_BAK):
@@ -59,6 +63,15 @@ def main():
             shutil.copy(ov.YAML_BAK, ov.YAML)
             if j.get('overrides'):
                 ov.apply_overrides(j['overrides'])
+            # attack の overlay に上書き (decel など overlay が持つ値は planning.yaml への上書きでは効かない)
+            shutil.copy(ATK_BAK, ATK_YAML)
+            if j.get('attack_overrides'):
+                y = ov.YAML
+                ov.YAML = ATK_YAML
+                try:
+                    ov.apply_overrides(j['attack_overrides'])
+                finally:
+                    ov.YAML = y
             shutil.copy(SIM_BAK, SIM_YAML)
             if j.get('sim_overrides'):          # sim.yaml の上書き (キーは 'vehicle_sim.x')
                 y = ov.YAML
@@ -104,6 +117,7 @@ def main():
     finally:
         shutil.copy(ROUTE_BAK, ROUTE)
         shutil.copy(ROUTE_ATK_BAK, ROUTE_ATK)
+        shutil.copy(ATK_BAK, ATK_YAML)
         shutil.copy(ov.YAML_BAK, ov.YAML)
         shutil.copy(SIM_BAK, SIM_YAML)
         log('route.yaml / planning.yaml / sim.yaml を元に戻した')
