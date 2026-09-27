@@ -26,7 +26,7 @@ from std_msgs.msg import Bool, Float32, String
 from sensor_msgs.msg import Range
 
 from minicar_msgs.msg import (DriveCommand, SurfaceState, VehicleStatus,
-                              OpponentInfo)
+                              OpponentInfo, FusionState)
 
 
 class CmdArbiter(Node):
@@ -136,6 +136,12 @@ class CmdArbiter(Node):
         self.create_subscription(DriveCommand, '/drive_cmd', self.cb_cmd, 20)
         self.create_subscription(Bool, '/run', self.cb_run, 10)
         self.create_subscription(VehicleStatus, '/vehicle_status', self.cb_status, 10)
+        # 速度の帰還は sensor_fusion の速度 (空転を除く) を優先し、途絶えたら車輪速。
+        # 車輪速のままだと空転中に「もう出ている」と読んでスロットルを戻し、実速度が目標に届かない
+        # (sim を真値なしにして 1 周 12.7 → 15.5〜16.7 s に遅くなった、2026-09-28)
+        self.fusion_speed = None
+        self.t_fusion = None
+        self.create_subscription(FusionState, '/fusion/state', self.cb_fusion, 10)
         self.create_subscription(SurfaceState, '/surface_state', self.cb_surface, 10)
         # 超音波は実機ドライバに合わせ BEST_EFFORT で購読する
         sensor_qos = QoSProfile(reliability=QoSReliabilityPolicy.BEST_EFFORT,
@@ -164,6 +170,16 @@ class CmdArbiter(Node):
 
     def cb_status(self, msg: VehicleStatus):
         self.wheel_speed = msg.wheel_speed_mps
+
+    def cb_fusion(self, msg: FusionState):
+        self.fusion_speed = float(msg.speed_mps)
+        self.t_fusion = self.get_clock().now()
+
+    def _measured_speed(self):
+        if self.t_fusion is not None and \
+                (self.get_clock().now() - self.t_fusion).nanoseconds * 1e-9 < 0.2:
+            return self.fusion_speed
+        return self.wheel_speed
 
     def cb_surface(self, msg: SurfaceState):
         self.slip_ratio = msg.slip_ratio
@@ -275,7 +291,7 @@ class CmdArbiter(Node):
         """フィードフォワード + PI。ESC は開ループなので実速度で補正する。"""
         ff = target * self.ff_gain
 
-        err = target - self.wheel_speed
+        err = target - self._measured_speed()
         self.speed_i += err * dt
         self.speed_i = max(-self.i_limit, min(self.i_limit, self.speed_i))
 
