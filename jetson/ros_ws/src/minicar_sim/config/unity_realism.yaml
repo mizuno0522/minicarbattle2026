@@ -27,7 +27,7 @@ episode_light_range: 0.15
 episode_tint_range: 0.04
 episode_ambient_range: 0.15
 episode_spectators: true
-episode_tapes_max: 6
+episode_tapes_max: 0          # レース表示では乱択化の白テープを出さない (規約に無く、スタートラインと紛らわしい)。学習用に出すなら 6
 tape_width_m: 0.05
 tape_angle_deg: 10
 tape_len_min_m: 0.6
