@@ -5,7 +5,8 @@
 結果は scratchpad/sweep/g0_results.jsonl。済みの (phase,label,scen,i) は飛ばす。
 stop ファイル (scratchpad/sweep/g0_stop) が在れば止まる。
 """
-import json, os, shutil, sys, time
+import json
+import subprocess, os, shutil, sys, time
 WS = '/home/mizuno/minicarbattle2026/jetson/ros_ws'
 sys.path.insert(0, f'{WS}/src/minicar_sim/scripts')
 sys.path.insert(0, f'{WS}/tools/sweep')
@@ -67,6 +68,20 @@ def main():
             envs = j.get('env') or {}
             for k, v in envs.items():
                 os.environ[k] = str(v)
+            # CPU 負荷の注入 (#42 と同じ 1 スレッドのループ × N)。Jetson 相当の solve 時間を PC で作る
+            loads = []
+            pre = ['taskset', '-c', str(j['load_cores'])] if j.get('load_cores') else []
+            for _ in range(int(j.get('cpu_load') or 0)):
+                loads.append(subprocess.Popen(pre + ['python3', '-c', 'while True: pass']))
+            # 第 2 群の負荷 (例: 制御コアだけに 1 本乗せて solve を遅くする)
+            if j.get('cpu_load2'):
+                pre2 = ['taskset', '-c', str(j['load_cores2'])] if j.get('load_cores2') else []
+                for _ in range(int(j['cpu_load2'])):
+                    loads.append(subprocess.Popen(pre2 + ['python3', '-c', 'while True: pass']))
+            # 起動 12 s 後に pin_cores.py でコア分割を当てる (Jetson 側の P40 と同じ手順)
+            if j.get('pin'):
+                loads.append(subprocess.Popen(
+                    ['bash', '-c', f"sleep 12; PYTHONNOUSERSITE=1 python3 {WS}/tools/pin_cores.py {j['pin']}"]))
             try:
                 ov.run(j['phase'], j['label'], j['scen'], laps, j['i'], j.get('overrides') or {},
                        timeout=j.get('timeout') or (60 + 20 * laps))
@@ -75,6 +90,8 @@ def main():
                 ov.record(dict(phase=j['phase'], label=j['label'], scen=j['scen'], i=j['i'], laps=laps,
                                overrides=j.get('overrides') or {}, result=None, error=str(e)[:200]))
             finally:
+                for lp in loads:
+                    lp.kill()
                 ov.BASE_ARGS = base_args
                 for k in envs:
                     os.environ.pop(k, None)
