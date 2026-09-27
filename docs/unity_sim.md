@@ -144,6 +144,9 @@ ros2 launch minicar_sim sim.launch.py use_lidar:=true use_camera:=true camera_ba
   横並び (`start_lateral_m`) はすぐ同じ走行線に合流して重なるのでやめた。
 - ゴール後は 2 台とも周回判定の位置付近で止まるので、そこでは重なることがある。
 - スタート合図は `race_start.py` が両ドメインへ同時に送る (別々の `ros2 topic pub` だと到着が 2.7 秒ずれた)。
+- **sim だけの特別なデータは車両に渡さない** (2026-09-28): 実機の車両は自車位置・相手を LiDAR・オドメトリ・カメラから
+  推定するので、sim も真値 (位置・速度・相手の情報) を車両スタックの入力に出さない。真値は採点・表示用の `/sim/*`
+  (`/sim/render_state`、`/sim/odom_truth` など) だけに出し、PC の道具 (ゴースト・採点・表示) はそちらを読む。
 - **相手は実体** (2026-09-27〜。`race_physics:=true` = `vehicle_sim_race.py`。元の `vehicle_sim.py` は変えていない):
   - 車どうしの衝突: 車体に収まる 4 円 (後軸から 0 / 0.07 / 0.14 / 0.21 m、半径 0.095) の剛体衝突。2 台は同じ質量として
     各 sim が半分ずつ受け持つ。相手の姿勢は中継の遅れ (stamp との差) とヨーレートで先へ進めて判定する
@@ -160,7 +163,8 @@ ros2 launch minicar_sim sim.launch.py use_lidar:=true use_camera:=true camera_ba
   それを検出してスタートする。DDS は有線に向けておく (この PC は cyclonedds の有線設定、Jetson は `sim_link_env.sh` で確認)。
 - **ゴースト** (`./unity/race_ghost.sh`): 記録した相手の走り (`race2_pose_<ドメイン>.csv` の自車列) を
   `/sim/rival_state` として再生する (`ghost_replay.py`)。相手の走行スタックを動かさず、毎回同じ相手で比べられる。
-  既定は `unity/ghosts/yellow_pp_safe_line3.csv` (黄 PP・safe・ライン 3 から 38.70 s)。青が動き出した瞬間に再生を始める。
+  既定は `unity/ghosts/yellow_pp_safe_line3.csv` (黄 PP・safe・ライン 3 から 38.70 s)。青が動き出した瞬間に再生を始める
+  (動き出しは sim の `/sim/render_state` の速度で判定する。`/odom` は車両側の推定なので読まない)。
 - 黄の既定の profile は safe (`YELLOW_PROFILE`)。attack は MPPI 用の速度上限 (use_route_speed_cap) が PP に効かず、
   コーナーに速いまま入って壁に当たった (2026-09-27: safe 3 本は壁接触 0、attack 5 本は 1〜6 回)。
 - 車載カメラ: 左パネルに青 (上・配信する `/camera/image_raw`) と黄 (下・表示専用) を並べる。
