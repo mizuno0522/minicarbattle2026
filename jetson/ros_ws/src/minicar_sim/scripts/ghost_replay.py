@@ -5,15 +5,15 @@
 2 台レースの相手を、毎回同じ走りで出したいとき (MPPI の修正を同じ条件で比べる) に使う。相手の走行スタックは要らない。
   ROS_DOMAIN_ID=81 python3 ghost_replay.py yellow_pp_safe_line3.csv
 - スタート前: 記録の最初の姿勢 (スタートライン上) で止まった相手を流す
-- 自車 (/odom) が動き出したら、記録の「相手が動き出した時刻」に合わせて再生を始める (両車とも同じ /run で出るため)
+- 自車 (sim の /sim/render_state の速度) が動き出したら、記録の「相手が動き出した時刻」に合わせて再生を始める (両車とも同じ /run で出るため)
 - 再生の終わりの後は最後の姿勢で止まる
 受け取る側 (派生版 vehicle_sim) は、車どうしの衝突・LiDAR・超音波・ToF・/opponent_info でこれを相手として扱う。
 ゴーストは押されても動かない (記録どおり走る) ので、接触したときは自車だけが半分の衝撃を受ける。
+再生のきっかけは sim の描画状態から取る (/odom は車両側の推定なので読まない。2026-09-28)。
 """
 import csv, math, sys, time
 import numpy as np
 import rclpy
-from nav_msgs.msg import Odometry
 from std_msgs.msg import Float64MultiArray
 
 
@@ -29,11 +29,11 @@ def main():
     pub = n.create_publisher(Float64MultiArray, '/sim/rival_state', 10)
     st = {'start': None}
 
-    def on_odom(m):
-        if st['start'] is None and abs(m.twist.twist.linear.x) > 0.05:
+    def on_own(m):
+        if st['start'] is None and len(m.data) > 13 and abs(m.data[13]) > 0.05:
             st['start'] = time.time()
             n.get_logger().info(f'自車が動き出した → ゴーストの再生を開始 (記録 {t_move:.1f} s から)')
-    n.create_subscription(Odometry, '/odom', on_odom, 10)
+    n.create_subscription(Float64MultiArray, '/sim/render_state', on_own, 10)
 
     def tick():
         now = time.time()
