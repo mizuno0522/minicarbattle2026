@@ -39,6 +39,14 @@ behavior_tree_node:
     stuck_position_delta_m: 0.06
     oscillation_window_s: 2.0
     oscillation_count: 4
+    # --- 判定E: IMU の衝撃で壁への衝突を拾う (2026-09-27) ---
+    # 壁に当たったまま駆動し続けるとモーターがストールするので、速度が落ちて
+    # 判定A/D が立つのを待たず、衝撃の瞬間に脱出 (後退) へ入る。0 で無効。
+    # ★実機は /imu/vibration_rms と ⑦でこぼこ通過時の |a_xy| を見て、それより
+    #   十分高い値に調整すること (制動 6 m/s^2・旋回 μg≈8〜10 m/s^2 は超えない値)。
+    collision_accel_th: 20.0
+    collision_min_speed: 0.4
+    collision_cooldown_s: 2.0
     data_timeout_s: 0.6
 
 race_manager:

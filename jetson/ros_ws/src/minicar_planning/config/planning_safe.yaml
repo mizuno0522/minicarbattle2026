@@ -1,17 +1,9 @@
 # Q-safe プロファイル (設計記録 v2.19「予選構成の二本立て」)。
-# planning.yaml の上に重ねる差分。安全側は「何も変えない」を明示する (値は planning.yaml と同じ)。
+# Q-safe = planning.yaml そのもの。ここには値を置かない。
+#   置くと planning.yaml を直接書き換えて A/B する道具 (tools/sweep の overrides、
+#   Jetson 側の sub8.py / sim_ab.py) が profile:=safe で黙って打ち消される (2026-09-27 に指摘)。
+#   attack との差分は planning_attack.yaml だけが持つ (decel・二段の刻み・speed_lead_s・
+#   use_route_speed_cap・route_file・speed_zones)。
 # 切替は起動引数 profile:=safe|attack (sim.launch.py / race.launch.py)。
-local_planner:
-  ros__parameters:
-    decel: 2.5
 mppi_controller:
-  ros__parameters:
-    arc_step2_m: 0.0      # 二段の刻みなし (先読み 0.10 × 15 = 1.5 m)
-    n_steps1: 0
-    decel: 2.5
-    speed_lead_s: 0.0
-    use_route_speed_cap: false
-route_guide:
-  ros__parameters:
-    route_file: route.yaml
-    speed_zones: ''
+  ros__parameters: {}

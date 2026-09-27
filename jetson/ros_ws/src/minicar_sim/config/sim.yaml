@@ -53,6 +53,15 @@ vehicle_sim:
     vehicle_half_width_m: 0.095   # M シャーシ (トレッド約150mm + タイヤ)
     slip_elastic: 0.12        # 限界グリップ時の車輪スリップ率 (ゴムタイヤ)
     slip_runaway: 0.60        # 限界を超えたぶんの空転係数
+    # --- 壁の剛体衝突 (2026-09-27)。false にすると従来どおり壁は運動に作用しない ---
+    wall_collision: true
+    wall_friction: 0.5        # 壁との動摩擦係数 (法線衝撃 × μ だけ接線速度が減る)
+    wall_restitution: 0.0     # 反発係数 (0 = 法線速度を 0 にして壁に沿って滑る)
+    wall_disc_radius_m: 0.095 # 車体を表す 3 ディスク (bench_eval の body_clear と同じ)
+    wall_disc_offsets_m: [-0.05, 0.13, 0.30]
+    wall_yaw_couple: 1.0      # 接触点のオフセットによる回転 (0 で並進のみ)
+    wall_yaw_tau_s: 0.15
+    accel_noise: 0.25         # /imu/data_raw の加速度雑音 [m/s^2]
     inject_stuck_at_s: -1.0   # 正の値にするとその秒数でスタックさせる
     stuck_duration_s: 3.0
     # 仮想他車 (決勝の追い越し検証)。spawn_opponent:=true で有効化

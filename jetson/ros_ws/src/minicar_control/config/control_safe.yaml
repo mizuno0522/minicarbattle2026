@@ -1,5 +1,4 @@
-# Q-safe プロファイル (control 側。何も変えないことを明示。値は control.yaml / コードの既定と同じ)。
+# Q-safe プロファイル (control 側)。Q-safe = control.yaml そのもの。ここには値を置かない
+# (理由は planning_safe.yaml を参照)。attack との差分は control_attack.yaml が持つ。
 cmd_arbiter:
-  ros__parameters:
-    max_throttle: 0.85
-    speed_i_reset_on_brake: false
+  ros__parameters: {}

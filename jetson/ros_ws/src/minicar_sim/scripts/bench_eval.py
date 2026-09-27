@@ -104,6 +104,9 @@ class BenchEval(Node):
         self.body_contact_xy = []    # (x, y, 走行開始からの秒)
         self._body_in_contact = False
         self.stuck_since = None
+        self.wall_hits = 0           # sim の剛体壁モデルが数えた接触回数 (wall_collision 時)
+        self.wall_contact_n = 0
+        self.wall_contact_total = 0
         self.rescues = 0
         self.stuck_episodes = 0
         self.wrong_way_s = 0.0
@@ -129,6 +132,8 @@ class BenchEval(Node):
         self.create_subscription(PlanStatus, '/plan/status', self.cb_plan, 20)
         self.create_subscription(FusionState, '/fusion/state', self.cb_fusion, 20)
         self.create_subscription(Bool, '/behavior/stuck', self.cb_stuck, 10)
+        self.create_subscription(Float32, '/sim/wall_hits', self.cb_wall_hits, 10)
+        self.create_subscription(Bool, '/sim/wall_contact', self.cb_wall_contact, 10)
         # MPPI の solve 時間 (/mppi/diag の [1])。Q1: p95 < 20 ms
         from std_msgs.msg import Float32MultiArray
         self.solve_ms = []
@@ -260,6 +265,15 @@ class BenchEval(Node):
     def cb_fusion(self, m):
         self.health.append(m.data_health)
 
+    def cb_wall_hits(self, m):
+        self.wall_hits = int(round(m.data))
+
+    def cb_wall_contact(self, m):
+        if self.finished_t is None:
+            self.wall_contact_total += 1
+            if m.data:
+                self.wall_contact_n += 1
+
     def cb_stuck(self, m):
         now = self._now()
         if m.data:
@@ -319,6 +333,8 @@ class BenchEval(Node):
             body_clear_min_m=round(self.body_min, 3),
             body_clear_p10_m=round(float(np.percentile(self.body_clears, 10)), 3) if self.body_clears else None,
             body_touch_frac=round(self.body_touch_n / max(1, len(self.body_clears)), 4),
+            wall_hits=self.wall_hits,
+            wall_contact_frac=round(self.wall_contact_n / max(1, self.wall_contact_total), 4),
             steer_jitter=round(float(np.sqrt(np.mean(np.diff(st) ** 2))), 4),
             yawrate_jitter=round(float(np.sqrt(np.mean(np.diff(yr) ** 2))), 4),
             ref_err_p95=round(float(np.nanpercentile(e, 95)), 4),

@@ -42,7 +42,7 @@ from rclpy.qos import (QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy,
                        QoSDurabilityPolicy)
 
 from std_msgs.msg import Float32, Float64, Bool, Float64MultiArray
-from sensor_msgs.msg import Range, LaserScan, Image, MagneticField
+from sensor_msgs.msg import Range, LaserScan, Image, MagneticField, Imu
 from nav_msgs.msg import Odometry
 from geometry_msgs.msg import Quaternion, Point, TransformStamped
 from tf2_ros import TransformBroadcaster
@@ -142,6 +142,21 @@ class VehicleSim(Node):
         # true は物理どおり車輪が遅くなる (ロック側)。sim 2026-09-26: 従来の扱いだと
         # 強い制動で路面推定が低μと誤判定し、ヘアピンで 0.6 m/s まで落ちていた。
         self.declare_parameter('brake_slip_underspeed', False)
+        # --- 壁の剛体衝突 (2026-09-27) ---
+        # 従来は壁が車体の運動に一切作用せず、v_max≥4 m/s の走りは壁を
+        # 突き抜けて周回していた (G0 報告 §6g)。車体を 3 枚のディスク
+        # (後軸から wall_disc_offsets_m、半径 wall_disc_radius_m。bench_eval の
+        # body_clear と同じ形) で表し、壁に達したら押し戻して法線速度を消し、
+        # 接線速度はクーロン摩擦 (μ=wall_friction × 法線衝撃) で減らす。
+        # 接触点が重心から外れていれば回転も受ける (wall_yaw_couple)。
+        self.declare_parameter('wall_collision', True)
+        self.declare_parameter('wall_friction', 0.5)
+        self.declare_parameter('wall_restitution', 0.0)
+        self.declare_parameter('wall_disc_radius_m', 0.095)
+        self.declare_parameter('wall_disc_offsets_m', [-0.05, 0.13, 0.30])
+        self.declare_parameter('wall_yaw_couple', 1.0)
+        self.declare_parameter('wall_yaw_tau_s', 0.15)   # 接触で受けた回転の減衰時定数
+        self.declare_parameter('accel_noise', 0.25)       # /imu/data_raw の加速度雑音 [m/s^2]
         self.declare_parameter('inject_stuck_at_s', -1.0)  # 秒。負なら無効
         self.declare_parameter('stuck_duration_s', 3.0)
         # 縦方向の内訳ログ (発進しない件の追跡用)。既定 false。
@@ -292,6 +307,21 @@ class VehicleSim(Node):
         self.slip_elastic = float(p('slip_elastic').value)
         self.slip_runaway = float(p('slip_runaway').value)
         self.brake_slip_under = bool(p('brake_slip_underspeed').value)
+        self.wall_collision = bool(p('wall_collision').value)
+        self.wall_mu = float(p('wall_friction').value)
+        self.wall_e = float(p('wall_restitution').value)
+        self.wall_r = float(p('wall_disc_radius_m').value)
+        self.wall_offsets = [float(v) for v in p('wall_disc_offsets_m').value]
+        self.wall_couple = float(p('wall_yaw_couple').value)
+        self.wall_w_tau = max(1e-3, float(p('wall_yaw_tau_s').value))
+        self.accel_noise = float(p('accel_noise').value)
+        self._wall_w = 0.0         # 壁接触で受けた回転 (ヨーレートに足す、減衰)
+        self._wall_contact = False
+        self._wall_hits = 0        # 接触の回数 (接触が始まった回数)
+        self._wall_hit_vn_max = 0.0
+        self._a_long = 0.0         # 縦加速度 (IMU 用)
+        self._imu_dv = [0.0, 0.0]  # 衝突で失った速度の累積 (車体座標、IMU 配信ごとに清算)
+        self._t_imu_pub = None
         self.vy = 0.0            # 車体横方向の滑り速度 (左が正)
         self._slip_ratio = 0.0
         self._rough_w = 0.0      # ⑦のヨー外乱 (有色雑音)
@@ -469,6 +499,11 @@ class VehicleSim(Node):
         self.pub_pitch = self.create_publisher(Float32, '/imu/pitch', 20)
         self.pub_vib = self.create_publisher(Float32, '/imu/vibration_rms', 10)
         self.pub_lat = self.create_publisher(Float32, '/imu/lateral_accel', 20)
+        # 実機の mpu9250_node と同じ形の IMU (加速度は重力込み、車体座標)。
+        # 壁衝突の衝撃がここに出るので、BTContext の衝突検知が sim でも試せる。
+        self.pub_imu = self.create_publisher(Imu, '/imu/data_raw', 20)
+        self.pub_wall = self.create_publisher(Bool, '/sim/wall_contact', 10)
+        self.pub_wall_hits = self.create_publisher(Float32, '/sim/wall_hits', 10)
         self.pub_mag = self.create_publisher(MagneticField, '/imu/mag', 10)
 
         self.pub_lane = self.create_publisher(LaneInfo, '/lane_info', 10)
@@ -748,6 +783,13 @@ class VehicleSim(Node):
         self._yaw_split += (yaw_acc_split - self._yaw_split / 0.12) * dt
         yaw_rate += self._yaw_split
 
+        # --- 壁接触で受けた回転 (前ステップの衝撃。減衰しながら残る) ---
+        if self._wall_w != 0.0:
+            self._wall_w *= max(0.0, 1.0 - dt / self.wall_w_tau)
+            if abs(self._wall_w) < 1e-4:
+                self._wall_w = 0.0
+            yaw_rate += self._wall_w
+
         # --- ⑦でこぼこのヨー外乱 (有色雑音) ---
         if rough > 0.0:
             self._rough_w = 0.85 * self._rough_w + float(self.rng.normal(
@@ -778,6 +820,11 @@ class VehicleSim(Node):
         c, s = math.cos(self.yaw), math.sin(self.yaw)
         self.x += (self.v * c - self.vy * s) * dt
         self.y += (self.v * s + self.vy * c) * dt
+        self._a_long = a_x
+
+        # --- 壁の剛体衝突 ---
+        if self.wall_collision:
+            self._resolve_wall_contact(dt)
 
         # --- 車輪スリップ率 (オドメトリに乗る誤差) ---
         util_x = abs(a_cmd) / max(1e-6, a_x_pure)
@@ -786,6 +833,121 @@ class VehicleSim(Node):
                                + self.slip_runaway * max(0.0, util_x - 1.0))
         self._a_lat = a_y_tire
         return math.hypot(self.v, self.vy) * dt * (1.0 if self.v >= 0 else -1.0)
+
+    # =================================================================
+    def _nearest_walls(self, px, py):
+        """各点 (配列) から最も近い壁までの距離と、壁から点へ向く単位法線。"""
+        w = self.segs
+        x0, y0, x1, y1 = w[:, 0], w[:, 1], w[:, 2], w[:, 3]
+        dx, dy = x1 - x0, y1 - y0
+        L2 = np.where(dx * dx + dy * dy < 1e-12, 1e-12, dx * dx + dy * dy)
+        px = np.asarray(px, float)[:, None]
+        py = np.asarray(py, float)[:, None]
+        t = np.clip(((px - x0) * dx + (py - y0) * dy) / L2, 0.0, 1.0)
+        qx, qy = x0 + t * dx, y0 + t * dy
+        ex, ey = px - qx, py - qy
+        d = np.hypot(ex, ey)
+        i = np.argmin(d, axis=1)
+        rows = np.arange(len(i))
+        dmin = d[rows, i]
+        nx, ny = ex[rows, i], ey[rows, i]
+        nrm = np.where(dmin < 1e-9, 1.0, dmin)
+        return dmin, nx / nrm, ny / nrm
+
+    def _resolve_wall_contact(self, dt):
+        """
+        壁を剛体として扱う (2026-09-27)。
+
+        車体の 3 ディスクのどれかが壁に食い込んでいたら、
+          1. 車体ごと法線方向へ押し戻す (位置の補正)
+          2. 接触点の法線速度が壁へ向いていれば、それを消す衝撃を与える
+             (反発係数 wall_restitution。既定 0 = 法線速度を 0 に)
+          3. 同じ接触点で接線速度をクーロン摩擦 |J_t| ≤ μ J_n で減らす
+        衝撃は重心まわりの剛体として並進と回転に配る (単位質量、Iz/m =
+        (長さ²+幅²)/12)。回転は _wall_w として次ステップ以降のヨーレートに
+        乗り、wall_yaw_tau_s で減衰する。壁に沿って滑る間は毎ステップ小さな
+        法線衝撃が立つので、摩擦がそのぶん接線速度を削り続ける。
+        失った速度は _imu_dv に積み、/imu/data_raw の加速度として現れる。
+        """
+        c, s = math.cos(self.yaw), math.sin(self.yaw)
+        v0, vy0 = self.v, self.vy
+        offs = self.wall_offsets
+        px = [self.x + c * d for d in offs]
+        py = [self.y + s * d for d in offs]
+        dist, nx, ny = self._nearest_walls(px, py)
+        pen = self.wall_r - dist
+        if not np.any(pen > 0.0):
+            if self._wall_contact:
+                self._wall_contact = False
+            return
+
+        k_i = max(1e-6, (self.veh_len ** 2 + (2.0 * self.half_w) ** 2) / 12.0)
+        x_cg = self.L * self.drive_load             # 後軸から見た重心位置
+        w = self.yaw_rate
+        # 重心の速度 (剛体: V_cg = V_base + w × r_cg)
+        vbx, vby = v0 * c - vy0 * s, v0 * s + vy0 * c
+        rcx, rcy = x_cg * c, x_cg * s
+        vcx, vcy = vbx - w * rcy, vby + w * rcx
+        vn_first = 0.0
+        for _ in range(3):                          # 逐次衝撃法 (複数ディスク)
+            for k, d in enumerate(offs):
+                if pen[k] <= 0.0:
+                    continue
+                n_x, n_y = float(nx[k]), float(ny[k])
+                # 1. 押し戻し (車体ごと)
+                self.x += n_x * pen[k]
+                self.y += n_y * pen[k]
+                # 2. 接触点の速度と法線衝撃
+                p_x, p_y = self.x + c * d, self.y + s * d
+                rx, ry = p_x - (self.x + rcx), p_y - (self.y + rcy)
+                vpx, vpy = vcx - w * ry, vcy + w * rx
+                vn = vpx * n_x + vpy * n_y
+                if vn < 0.0:
+                    if vn_first == 0.0:
+                        vn_first = vn
+                    rn = rx * n_y - ry * n_x
+                    jn = -(1.0 + self.wall_e) * vn / (
+                        1.0 + self.wall_couple * rn * rn / k_i)
+                    vcx += jn * n_x
+                    vcy += jn * n_y
+                    w += self.wall_couple * rn * jn / k_i
+                    # 3. クーロン摩擦
+                    t_x, t_y = -n_y, n_x
+                    vpx, vpy = vcx - w * ry, vcy + w * rx
+                    vt = vpx * t_x + vpy * t_y
+                    rt = rx * t_y - ry * t_x
+                    jt = -vt / (1.0 + self.wall_couple * rt * rt / k_i)
+                    jt = max(-self.wall_mu * jn, min(self.wall_mu * jn, jt))
+                    vcx += jt * t_x
+                    vcy += jt * t_y
+                    w += self.wall_couple * rt * jt / k_i
+            # 押し戻した後の食い込みを取り直す
+            px = [self.x + c * d for d in offs]
+            py = [self.y + s * d for d in offs]
+            dist, nx, ny = self._nearest_walls(px, py)
+            pen = self.wall_r - dist
+            if not np.any(pen > 1e-4):
+                break
+
+        # 重心速度 → 後軸 (base_link) の速度に戻す
+        vbx, vby = vcx + w * rcy, vcy - w * rcx
+        self.v = vbx * c + vby * s
+        self.vy = -vbx * s + vby * c
+        dw = w - self.yaw_rate
+        self._wall_w += dw
+        self.yaw_rate = w
+        self._imu_dv[0] += self.v - v0
+        self._imu_dv[1] += self.vy - vy0
+        if not self._wall_contact:
+            self._wall_contact = True
+            if vn_first >= 0.0:
+                return                    # 壁に触れているだけ (後退中など)。衝突には数えない
+            self._wall_hits += 1
+            self._wall_hit_vn_max = max(self._wall_hit_vn_max, -vn_first)
+            self.get_logger().info(
+                f"壁接触 #{self._wall_hits}: v={v0:.2f} m/s 法線速度 {-vn_first:.2f} m/s"
+                f" → v={self.v:.2f} (x={self.x:.2f}, y={self.y:.2f})",
+                throttle_duration_sec=0.5)
 
     # =================================================================
     def step(self):
@@ -964,6 +1126,39 @@ class VehicleSim(Node):
                     + float(self.rng.normal(0, self.gyro_noise)))
         # 横加速度はタイヤが実際に出した横力 (滑っている間は頭打ちになる)
         self._pub_f(self.pub_lat, getattr(self, '_a_lat', self.v * self.yaw_rate))
+        self._publish_imu(stamp)
+
+    def _publish_imu(self, stamp):
+        """sensor_msgs/Imu を実機と同じ /imu/data_raw に出す (odom レート)。"""
+        t = self.sim_time
+        if self._t_imu_pub is None:
+            self._t_imu_pub = t
+        span = max(1e-3, t - self._t_imu_pub)
+        self._t_imu_pub = t
+        # 衝突で失った速度は、配信間隔で平均した加速度として現れる
+        a_hit_x = self._imu_dv[0] / span
+        a_hit_y = self._imu_dv[1] / span
+        self._imu_dv = [0.0, 0.0]
+        pitch = getattr(self, '_pitch', 0.0)
+        msg = Imu()
+        msg.header.stamp = stamp
+        msg.header.frame_id = 'imu_link'
+        msg.orientation_covariance[0] = -1.0          # 姿勢は出さない
+        msg.linear_acceleration.x = float(
+            self._a_long + a_hit_x + self.G * math.sin(pitch)
+            + self.rng.normal(0.0, self.accel_noise))
+        msg.linear_acceleration.y = float(
+            getattr(self, '_a_lat', 0.0) + a_hit_y
+            + self.rng.normal(0.0, self.accel_noise))
+        msg.linear_acceleration.z = float(
+            self.G * math.cos(pitch) + self.rng.normal(0.0, self.accel_noise))
+        msg.angular_velocity.z = float(
+            self.yaw_rate + self.gyro_bias + self.rng.normal(0, self.gyro_noise))
+        self.pub_imu.publish(msg)
+        b = Bool()
+        b.data = bool(self._wall_contact)
+        self.pub_wall.publish(b)
+        self._pub_f(self.pub_wall_hits, float(self._wall_hits))
 
     # =================================================================
     def publish_sensors(self):

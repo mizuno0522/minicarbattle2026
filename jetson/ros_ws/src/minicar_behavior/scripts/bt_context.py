@@ -22,7 +22,7 @@ from collections import deque
 
 from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy
 from std_msgs.msg import Bool, String, Int8, Float32
-from sensor_msgs.msg import Range
+from sensor_msgs.msg import Range, Imu
 from nav_msgs.msg import Odometry
 
 from minicar_msgs.msg import (LaneInfo, ArrowSign, SurfaceState, ZoneState,
@@ -65,6 +65,14 @@ class BTContext:
         # 通常走行が 2Hz で入れ替わって前にも後ろにも進まなくなる
         # (実測: 起動直後に毎回スタック検出、M-05 では救済に発展)。
         d('deadlock_start_grace_s', 4.0)
+        # --- 判定E: IMU の衝撃で壁への衝突を拾う (2026-09-27) ---
+        # 壁に当たったまま駆動し続けるとモーターがストールして焼けるので、
+        # 速度が落ちて判定A/D が立つ (0.8〜2 s) のを待たず、衝撃の瞬間に
+        # 脱出 (後退) へ入る。0 で無効。実機は /imu/vibration_rms を見て、
+        # ⑦でこぼこの振動より十分高い値にすること。
+        d('collision_accel_th', 20.0)      # [m/s^2] 水平加速度 |a_xy| の閾値
+        d('collision_min_speed', 0.4)      # [m/s] 直前 0.5 s に出ていた速度がこれ以上
+        d('collision_cooldown_s', 2.0)     # 脱出完了後、再発火を抑える時間
         # --- 経路計画を使ってよいかの判定 (ヒステリシス付き) ---
         # 格子はセンサノイズで毎フレーム少し変わるので、素で判定すると
         # path_follow と反応制御が 10Hz で入れ替わり、そのたびに
@@ -88,6 +96,14 @@ class BTContext:
         self.deadlock_time = float(g('deadlock_time_s').value)
         self._deadlock_since = None
         self.deadlock_start_grace = float(g('deadlock_start_grace_s').value)
+        self.collision_th = float(g('collision_accel_th').value)
+        self.collision_min_speed = float(g('collision_min_speed').value)
+        self.collision_cooldown = float(g('collision_cooldown_s').value)
+        self._imu_peak = 0.0             # 前ティック以降の水平加速度の最大値
+        self._imu_peak_all = 0.0         # 走行中の最大値 (閾値決めの目安ログ用)
+        self._speed_hist = deque()       # (t, |v|) 直前 0.5 s
+        self._collision_ready_t = 0.0    # この時刻まで判定E を抑える
+        self.collision_accel = 0.0       # 発火時の加速度
         self._racing_since = None
         self._ever_moved = False
         self._started_prev = False
@@ -158,6 +174,7 @@ class BTContext:
         node.create_subscription(ParkingTarget, '/parking_target', self._cb_parking, 10)
         node.create_subscription(VehicleStatus, '/vehicle_status', self._cb_vehicle, 10)
         node.create_subscription(Odometry, '/odom', self._cb_odom, 20)
+        node.create_subscription(Imu, '/imu/data_raw', self._cb_imu, 20)
         # センサ (ToF / 超音波) は実機ドライバに合わせ BEST_EFFORT で購読する
         sensor_qos = QoSProfile(reliability=QoSReliabilityPolicy.BEST_EFFORT,
                                 history=QoSHistoryPolicy.KEEP_LAST, depth=1)
@@ -286,8 +303,14 @@ class BTContext:
     def _cb_parking_done(self, msg):
         self.parking_done = bool(msg.data)
 
+    def _cb_imu(self, msg):
+        a = math.hypot(msg.linear_acceleration.x, msg.linear_acceleration.y)
+        if a > self._imu_peak:
+            self._imu_peak = a
+
     def _cb_odom(self, msg):
         self.speed = msg.twist.twist.linear.x
+        self._speed_hist.append((time.monotonic(), abs(self.speed)))
         self.pos = (msg.pose.pose.position.x, msg.pose.pose.position.y)
         q = msg.pose.pose.orientation
         self.yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y),
@@ -367,6 +390,8 @@ class BTContext:
             self._pos_hist.popleft()
         while self._dir_hist and now - self._dir_hist[0][0] > self.osc_window:
             self._dir_hist.popleft()
+        while self._speed_hist and now - self._speed_hist[0][0] > 0.5:
+            self._speed_hist.popleft()
 
         wants_to_move = abs(self.commanded_speed) > self.stuck_cmd_th
         moving = abs(self.speed) > self.stuck_speed_th
@@ -451,20 +476,43 @@ class BTContext:
                 net = math.hypot(self.pos[0] - x0, self.pos[1] - y0)
                 progressing = net > self.progress_delta
 
-        new_stuck = ((stuck_a or stuck_b or stuck_c) and not progressing) or stuck_d
+        # --- 判定E: IMU の衝撃 (壁への衝突)。速度が落ちる前に拾って直ちに後退へ ---
+        # 「進んでいる」ことは衝突の否定にならない (当たる直前まで進んでいる) ので、
+        # progressing では抑えない。脱出中とその直後 (cooldown) は見ない。
+        peak, self._imu_peak = self._imu_peak, 0.0
+        if racing:
+            self._imu_peak_all = max(self._imu_peak_all, peak)
+        else:
+            self._imu_peak_all = 0.0
+        stuck_e = False
+        if (self.collision_th > 0.0 and racing and started and not self.stuck
+                and now >= self._collision_ready_t and peak > self.collision_th):
+            v_recent = max((v for _, v in self._speed_hist), default=abs(self.speed))
+            if v_recent >= self.collision_min_speed:
+                stuck_e = True
+                self.collision_accel = peak
+
+        new_stuck = (((stuck_a or stuck_b or stuck_c) and not progressing)
+                     or stuck_d or stuck_e)
         if new_stuck and not self.stuck:
             self.stuck_reason = (
+                'collision' if stuck_e else
                 'no_wheel_motion' if stuck_a else
                 'no_progress' if stuck_b else
                 'oscillation' if stuck_c else 'deadlock'
             )
-            self.log.warn(f"スタック検出: {self.stuck_reason}")
+            if stuck_e:
+                self.log.warn(f"衝突検出 (IMU |a|={peak:.1f} m/s^2, v={self.speed:.2f}): 後退へ")
+            else:
+                self.log.warn(f"スタック検出: {self.stuck_reason}")
             self._pub_bool(self.pub_recovery_started, True)
         self.stuck = new_stuck
         self._pub_bool(self.pub_stuck, self.stuck)
 
     def clear_stuck(self):
         self.stuck = False
+        self._collision_ready_t = time.monotonic() + self.collision_cooldown
+        self._imu_peak = 0.0
         self._not_moving_since = None
         self._deadlock_since = None
         self._pos_hist.clear()

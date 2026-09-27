@@ -1,4 +1,4 @@
-# Q-safe プロファイル (fusion 側。何も変えないことを明示)。
+# Q-safe プロファイル (fusion 側)。Q-safe = fusion.yaml そのもの。ここには値を置かない
+# (理由は planning_safe.yaml を参照)。attack との差分は fusion_attack.yaml が持つ。
 sensor_fusion:
-  ros__parameters:
-    health_age_grace_s: 0.0
+  ros__parameters: {}

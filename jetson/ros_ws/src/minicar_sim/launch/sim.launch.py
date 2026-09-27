@@ -32,6 +32,7 @@ from launch.substitutions import LaunchConfiguration
 # 引数名 → 既定値。説明は各 include 先の DeclareLaunchArgument にある。
 HOST_ARGS = {
     'inject_stuck_at_s': '-1.0',
+    'wall_collision': 'true',
     'spawn_opponent': 'false',
     'rviz': 'true',
     'rviz_config': 'sim.rviz',

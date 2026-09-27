@@ -42,6 +42,7 @@ def generate_launch_description():
     rviz_dir = os.path.join(sim_pkg, 'rviz')
 
     stuck_at = LaunchConfiguration('inject_stuck_at_s')
+    wall_collision = LaunchConfiguration('wall_collision')
     spawn_opponent = LaunchConfiguration('spawn_opponent')
     use_rviz = LaunchConfiguration('rviz')
     use_viz = LaunchConfiguration('viz')
@@ -61,6 +62,8 @@ def generate_launch_description():
                                   camera_backend, "' == 'unity'"])
 
     return LaunchDescription([
+        DeclareLaunchArgument('wall_collision', default_value='true',
+                              description='壁を剛体として扱う (false=従来: 壁は運動に作用しない)'),
         DeclareLaunchArgument('inject_stuck_at_s', default_value='-1.0',
                               description='指定秒でスタックを注入して脱出動作を検証'),
         DeclareLaunchArgument('spawn_opponent', default_value='false',
@@ -109,6 +112,7 @@ def generate_launch_description():
         Node(package='minicar_sim', executable='vehicle_sim.py',
              name='vehicle_sim', output='screen',
              parameters=[sim_params, {'inject_stuck_at_s': stuck_at,
+                                      'wall_collision': wall_collision,
                                       'spawn_opponent': spawn_opponent,
                                       'use_shortcut': use_shortcut,
                                       'use_lidar': use_lidar,
