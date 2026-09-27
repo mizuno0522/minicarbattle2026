@@ -40,6 +40,7 @@ PLANNING_YAML = os.path.join(WS, 'src', 'minicar_planning', 'config', 'planning.
 PRESETS = dict(sim=(2.4, 2.5), calc=(3.7, 6.0), ledger=(5.0, 2.5))
 ZONE_FACTOR_KEY = dict(MU_LOW='f_low_mu', MU_HIGH='f_high_mu', ROUGH='f_rough', SLOPE='f_slope', LIGHT='f_light')
 CTE_Q5 = 0.195          # Q5 の追従誤差の合格線 [m]
+V_INFEASIBLE = 0.4      # 車の曲率上限を超える区間の速度 [m/s] (舵が足りず滑る/擦る扱い)
 PP_LOOKAHEAD = (0.55, 0.26)   # path_follow_controller: lookahead_m + lookahead_speed_gain · v
 
 
@@ -196,7 +197,7 @@ def find_corners(s, k, v, v_free, ds, R_max=1.5, min_gap_m=0.35):
     return out
 
 
-def analyze(route_path, a_acc, a_dec, ay, v_max, params, ds=0.05, window_m=0.30, v_start=0.0, tau=0.0):
+def analyze(route_path, a_acc, a_dec, ay, v_max, params, ds=0.05, window_m=0.30, v_start=0.0, tau=0.0, kmax=0.0):
     pts0 = load_route(route_path)
     pts, s, L = resample_closed(pts0, ds)
     k = curvature(pts, ds, window_m)
@@ -204,6 +205,10 @@ def analyze(route_path, a_acc, a_dec, ay, v_max, params, ds=0.05, window_m=0.30,
     dl, dr = corridor(pts, walls)
     f, zones = zone_factors(pts, dl, dr, params)
     v_lim = np.minimum(v_max, np.sqrt(ay / np.maximum(np.abs(k), 1e-6))) * f
+    # 車の曲率上限 (TT-02 は 1/0.58 = 1.74)。超える区間は舵が足りないので這う速度に落とす
+    over = (np.abs(k) > kmax) if kmax > 0.0 else np.zeros(len(k), bool)
+    if over.any():
+        v_lim = np.where(over, np.minimum(v_lim, V_INFEASIBLE), v_lim)
     v = forward_backward(v_lim, ds, a_acc, a_dec, tau=tau)
     v_first = forward_backward(v_lim, ds, a_acc, a_dec, v0=v_start, tau=tau)
     t_lap = lap_time(v, ds)
@@ -231,6 +236,7 @@ def analyze(route_path, a_acc, a_dec, ay, v_max, params, ds=0.05, window_m=0.30,
                 first_lap_s=round(t_first, 2), three_laps_s=round(t_first + 2 * t_lap, 2),
                 v_mean=round(float(L / t_lap), 2), v_max_reached=round(float(v.max()), 2),
                 R_min_all=round(float(1.0 / np.abs(k).max()), 3), R_min_limiting=round(R_min_lim, 3),
+                k_max=round(float(np.abs(k).max()), 3), over_kmax_m=round(float(over.sum() * ds), 2),
                 corners=corners, limiting=[c['s'] for c in limiting],
                 _s=s, _v=v, _k=k, _zones=zones, _f=f, _w=dl + dr)
 
@@ -246,6 +252,7 @@ def main():
     ap.add_argument('--ds', type=float, default=0.05)
     ap.add_argument('--window', type=float, default=0.30, help='曲率の平滑化窓 [m]')
     ap.add_argument('--tau', type=float, default=0.0, help='縦の一次遅れ [s] (sim の accel_time_constant は 0.35)')
+    ap.add_argument('--kmax', type=float, default=0.0, help='車の曲率上限 [1/m] (TT-02 1.74・M-05 2.13)。超える区間は 0.4 m/s')
     ap.add_argument('--json', default='')
     ap.add_argument('--csv', default='', help='v(s) を書く (ルートが 1 本のとき)')
     ap.add_argument('--quiet', action='store_true')
@@ -262,12 +269,13 @@ def main():
 
     results = []
     for rp in a.route:
-        r = analyze(rp, a_acc, a_dec, ay, v_max, params, ds=a.ds, window_m=a.window, v_start=v_start, tau=a.tau)
+        r = analyze(rp, a_acc, a_dec, ay, v_max, params, ds=a.ds, window_m=a.window, v_start=v_start, tau=a.tau, kmax=a.kmax)
         results.append(r)
         if not a.quiet:
             print(f"\n=== {os.path.relpath(rp, WS)}  (a_y {ay} / a_acc {a_acc} / a_dec {a_dec} / v_max {v_max}) ===")
             print(f"  1 周 {r['L']} m  ラップ {r['lap_s']} s (平均 {r['v_mean']} m/s, 最高 {r['v_max_reached']} m/s)  "
                   f"発進含む 3 周 {r['three_laps_s']} s")
+            print(f"  κmax {r['k_max']} 1/m 上限超え {r['over_kmax_m']} m ／ " if a.kmax > 0 else '', end='')
             print(f"  R_min 全周 {r['R_min_all']} m ／ 律速区間 {r['R_min_limiting']} m  "
                   f"(損失の累積 80 % に入るコーナー s = {r['limiting']})")
             print(f"  {'s[m]':>6} {'(x,y)':>14} {'zone':>8} {'w':>5} {'R':>6} {'v_apex':>6} {'v_μ':>6} {'v_PP':>6} {'loss':>6}  律速")

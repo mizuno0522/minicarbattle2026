@@ -138,6 +138,7 @@ def solve_alpha(pts, n, w, lo, hi, lam, ds, prior=0.0, eps=1e-4):
     P = math.sqrt(prior) * np.eye(N)                # 元の線に留まる事前項 prior·α² (曲率の下がらない所を動かさない)
     A = np.vstack([A_k, math.sqrt(lam) * S, P])
     b = np.concatenate([b_k, np.zeros(N), np.zeros(N)])
+    hi = np.maximum(hi, lo + 1e-6)          # 箱が潰れた点 (余裕を上乗せしたとき) でも解けるように
     res = lsq_linear(A, b, bounds=(lo, hi), method='bvls', tol=1e-10, max_iter=3000)
     return res.x
 
@@ -189,6 +190,9 @@ def main():
     ap.add_argument('--prior', type=float, default=0.0, help='元の線に留まる重み [1/m²]')
     ap.add_argument('--preset', choices=sorted(sp.PRESETS), default='sim')
     ap.add_argument('--debug', action='store_true')
+    ap.add_argument('--kmax', type=float, default=0.0, help='車の曲率上限 [1/m]。超える点の重みを上げて押し下げる')
+    ap.add_argument('--kmax-w', type=float, default=20.0, help='上限超えの点の重み')
+    ap.add_argument('--clear-add', type=float, default=0.0, help='壁・板からの余裕の上乗せ [m] (TT-02 は半幅 +0.015)')
     a = ap.parse_args()
 
     with open(sp.PLANNING_YAML) as f:
@@ -196,6 +200,7 @@ def main():
     a_acc, a_dec = sp.PRESETS[a.preset]
     ay, v_max = float(params['ay_limit']), float(params['v_max'])
     segs, clear = build_obstacles()
+    clear = clear + a.clear_add
 
     pts0 = sp.load_route(a.route)
     pts, _, L0 = sp.resample_closed(pts0, a.ds)
@@ -210,6 +215,9 @@ def main():
         for _ in range(a.outer):
             n = normals(pts)
             lo, hi = bounds(pts, n, segs, clear, a.alpha_max)
+            if a.kmax > 0.0:
+                kk = np.abs(kappa_closed(pts))
+                w = np.where(kk > a.kmax, a.kmax_w * (kk / a.kmax) ** 2, 1.0) * (w / max(1e-9, w.mean()))
             alpha = solve_alpha(pts, n, w, lo, hi, a.lam, a.ds, a.prior)
             if a.debug:
                 room = hi - lo
@@ -224,14 +232,14 @@ def main():
 
     # 仕上げ: make_route と同じ平滑化・壁余裕の保証・0.06 m 刻み
     fin = mr.smooth(mr.resample([tuple(p) for p in pts], 0.06), iters=6, w=0.2)
-    fin, n_pushed, clr_before = mr.push_off_walls(fin)
+    fin, n_pushed, clr_before = mr.push_off_walls(fin, min_clear=mr.MIN_ROUTE_CLEAR + a.clear_add)
     fin = np.asarray(mr.resample(fin, 0.06))
     clr = mr.min_wall_clearance([tuple(p) for p in fin])
     write_route(a.route, a.out, fin)
-    r = sp.analyze(a.out, a_acc, a_dec, ay, v_max, params)
+    r = sp.analyze(a.out, a_acc, a_dec, ay, v_max, params, kmax=a.kmax)
     print(f'書き出し {a.out}: {len(fin)} 点 全長 {r["L"]} m  壁余裕 min {clr:.3f} m (押し戻し {n_pushed} 点, 前 {clr_before:.3f})  '
           f'滑り板の上 {on_plate_frac(fin) * 100:.1f} %')
-    print(f'  推定ラップ {r["lap_s"]} s (元 {t0:.2f})  R_min 全周 {r["R_min_all"]} / 律速 {r["R_min_limiting"]} m')
+    print(f'  推定ラップ {r["lap_s"]} s (元 {t0:.2f})  R_min 全周 {r["R_min_all"]} / 律速 {r["R_min_limiting"]} m  κmax {r["k_max"]} 上限超え {r["over_kmax_m"]} m')
     for c in sorted(r['corners'], key=lambda c: -c['t_loss_s'])[:6]:
         print(f'    s {c["s"]:6.2f} ({c["x"]:5.2f},{c["y"]:5.2f}) R {c["R"]:.3f} v {c["v_apex"]:.2f} loss {c["t_loss_s"]:.3f} {c["zone"]}')
 

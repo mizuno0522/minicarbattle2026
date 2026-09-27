@@ -38,13 +38,14 @@ def periodic_interp(theta, N):
 
 
 class Problem:
-    def __init__(self, base_pts, ds, params, a_acc, a_dec, ay, v_max, K, window_m):
+    def __init__(self, base_pts, ds, params, a_acc, a_dec, ay, v_max, K, window_m, kmax=0.0, clear_add=0.0):
         self.ds, self.a_acc, self.a_dec, self.ay, self.v_max, self.window = ds, a_acc, a_dec, ay, v_max, window_m
+        self.kmax = kmax
         self.pts, self.s, self.L = sp.resample_closed(base_pts, ds)
         self.N = len(self.pts)
         self.n = q.normals(self.pts)
         segs, clear = q.build_obstacles()
-        self.lo, self.hi = q.bounds(self.pts, self.n, segs, clear, 1.2)
+        self.lo, self.hi = q.bounds(self.pts, self.n, segs, clear + clear_add, 1.2)
         walls = np.asarray(course.WALLS_M, dtype=np.float64)
         dl, dr = sp.corridor(self.pts, walls)
         self.f, self.zones = sp.zone_factors(self.pts, dl, dr, params)
@@ -63,6 +64,8 @@ class Problem:
         # 路面係数は元の線の弧長比で写す (横に動いても区間はほぼ同じ)
         f = np.interp(np.linspace(0, 1, len(pts), endpoint=False), np.linspace(0, 1, self.N, endpoint=False), self.f)
         v_lim = np.minimum(self.v_max, np.sqrt(self.ay / np.maximum(np.abs(k), 1e-6))) * f
+        if self.kmax > 0.0:                       # 車の曲率上限を超える区間は這う速度 (線を押し下げる圧力になる)
+            v_lim = np.where(np.abs(k) > self.kmax, np.minimum(v_lim, sp.V_INFEASIBLE), v_lim)
         v = sp.forward_backward(v_lim, self.ds, self.a_acc, self.a_dec)
         return sp.lap_time(v, self.ds)
 
@@ -82,6 +85,9 @@ def main():
     ap.add_argument('--restarts', type=int, default=1, help='ランダム初期値からのやり直し回数 (非凸対策)')
     ap.add_argument('--method', choices=('lbfgs', 'powell'), default='powell')
     ap.add_argument('--init', default='', help='初期値にする route.yaml (元の線の法線へ射影して α にする)')
+    ap.add_argument('--kmax', type=float, default=0.0, help='車の曲率上限 [1/m] (TT-02 1.74)')
+    ap.add_argument('--clear-add', type=float, default=0.0, help='壁・板からの余裕の上乗せ [m]')
+    ap.add_argument('--slope-hold', type=float, default=None, help='②坂道の上下で線を固定する長さ [m] (既定 0.55。TT-02 の R 0.58 が入らないとき短くして試す)')
     a = ap.parse_args()
 
     with open(sp.PLANNING_YAML) as fh:
@@ -91,7 +97,9 @@ def main():
     v_max = a.vmax if a.vmax is not None else float(params['v_max'])
 
     base = sp.load_route(a.route)
-    P = Problem(base, a.ds, params, a_acc, a_dec, ay, v_max, a.knots, a.window)
+    if a.slope_hold is not None:
+        q.SLOPE_HOLD = a.slope_hold
+    P = Problem(base, a.ds, params, a_acc, a_dec, ay, v_max, a.knots, a.window, kmax=a.kmax, clear_add=a.clear_add)
     t_base = P.lap(np.zeros(a.knots))
     print(f'元の線 {os.path.relpath(a.route)}: 1 周 {P.L:.2f} m 推定ラップ {t_base:.3f} s  (N {P.N}, 節 {a.knots}, '
           f'箱の幅 中央値 {np.median(P.hi - P.lo):.2f} m)')
@@ -124,7 +132,7 @@ def main():
     print(f'最良 {best[0]:.3f} s (元 {t_base:.3f}, −{t_base - best[0]:.3f} s/周)  |α| 中央値 {np.median(np.abs(alpha)):.2f} max {np.abs(alpha).max():.2f}')
 
     fin = mr.smooth(mr.resample([tuple(p) for p in qpts], 0.06), iters=6, w=0.2)
-    fin, n_pushed, clr_before = mr.push_off_walls(fin)
+    fin, n_pushed, clr_before = mr.push_off_walls(fin, min_clear=mr.MIN_ROUTE_CLEAR + a.clear_add)
     fin = np.asarray(mr.resample(fin, 0.06))
     clr = mr.min_wall_clearance([tuple(p) for p in fin])
     q.write_route(a.route, a.out, fin)

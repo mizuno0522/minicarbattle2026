@@ -24,6 +24,8 @@ SIM_YAML = f'{WS}/src/minicar_sim/config/sim.yaml'
 SIM_BAK = f'{ov.SW}/sim.yaml.g0.bak'
 ROUTE = f'{WS}/src/minicar_planning/config/route.yaml'
 ROUTE_BAK = f'{ov.SW}/route.yaml.g0.bak'
+ROUTE_ATK = f'{WS}/src/minicar_planning/config/route_attack.yaml'
+ROUTE_ATK_BAK = f'{ov.SW}/route_attack.yaml.g0.bak'
 JOBS = f'{ov.SW}/g0_jobs.json'
 STOP = f'{ov.SW}/g0_stop'
 log = ov.log
@@ -31,6 +33,8 @@ log = ov.log
 def main():
     if not os.path.exists(ROUTE_BAK):
         shutil.copy(ROUTE, ROUTE_BAK)
+    if not os.path.exists(ROUTE_ATK_BAK):
+        shutil.copy(ROUTE_ATK, ROUTE_ATK_BAK)
     if not os.path.exists(ov.YAML_BAK):
         shutil.copy(ov.YAML, ov.YAML_BAK)
     if not os.path.exists(SIM_BAK):
@@ -50,6 +54,8 @@ def main():
             idle = 0
             j = todo[0]
             shutil.copy(j['route'] if j.get('route') else ROUTE_BAK, ROUTE)
+            # attack は route_file=route_attack.yaml を読むので、候補の線は両方に入れる (元は bak から戻す)
+            shutil.copy(j['route'] if j.get('route') else ROUTE_ATK_BAK, ROUTE_ATK)
             shutil.copy(ov.YAML_BAK, ov.YAML)
             if j.get('overrides'):
                 ov.apply_overrides(j['overrides'])
@@ -97,6 +103,7 @@ def main():
                     os.environ.pop(k, None)
     finally:
         shutil.copy(ROUTE_BAK, ROUTE)
+        shutil.copy(ROUTE_ATK_BAK, ROUTE_ATK)
         shutil.copy(ov.YAML_BAK, ov.YAML)
         shutil.copy(SIM_BAK, SIM_YAML)
         log('route.yaml / planning.yaml / sim.yaml を元に戻した')
