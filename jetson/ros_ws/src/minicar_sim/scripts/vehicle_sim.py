@@ -712,6 +712,10 @@ class VehicleSim(Node):
             drive_share = self.drive_load
         # 荷重が完全に抜ける/全部乗ることは無いので端をクランプする
         drive_share = max(0.10, min(0.90, drive_share))
+        if self.drive == 'all':
+            # 4WD は全輪が駆動輪 (ESC ブレーキも 4 輪に効く)。荷重移動は駆動力の総量を変えない。
+            # drive_load_share はこのとき前軸の静止荷重 = 重心位置としてだけ使う (壁の衝突の重心)。
+            drive_share = 1.0
 
         a_x_pure = mu_drive * g * drive_share
         util_x_drive = min(1.0, abs(self._a_x_prev) / max(1e-6, a_x_pure))

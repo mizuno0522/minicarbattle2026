@@ -36,6 +36,7 @@ FILES = {
     'route': f'{WS}/src/minicar_planning/config/route.yaml',
     'fusion': f'{WS}/src/minicar_fusion/config/fusion.yaml',
     'perception': f'{WS}/src/minicar_perception/config/perception.yaml',
+    'behavior': f'{WS}/src/minicar_behavior/config/behavior.yaml',
     # profile の差分 (main 7fe4483〜)。launch が最後に重ねるので、safe/attack の値は planning.yaml 等の上書きより勝つ
     'planning_safe': f'{WS}/src/minicar_planning/config/planning_safe.yaml',
     'planning_attack': f'{WS}/src/minicar_planning/config/planning_attack.yaml',

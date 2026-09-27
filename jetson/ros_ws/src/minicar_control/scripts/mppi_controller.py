@@ -49,7 +49,8 @@ class MppiController(ControllerBase):
                     'smooth_window', 'lp_cutoff_hz', 'lambda_temp',
                     'w_wall_hard', 'wall_hard_m',
                     'arc_step2_m', 'n_steps1', 'cost_decay',   # 二段の刻み・距離減衰 (G0 ③)
-                    'rollout_a_accel', 'rollout_a_decel')  # 予測内の加減速上限 (高速前提ではプラントに合わせる)
+                    'rollout_a_accel', 'rollout_a_decel',  # 予測内の加減速上限 (高速前提ではプラントに合わせる)
+                    'disc_radius_m', 'wall_floor_m')       # 車体の幾何 (シャシを替えるとき。既定は M-05)
 
 
     def __init__(self):
@@ -123,6 +124,8 @@ class MppiController(ControllerBase):
         #     sim/実車の掃引で yaml から上書きできるようにしてある) ---
         for k in self.TUNABLE_CORE:
             d(k, mppi_core.DEFAULT_PARAMS[k])
+        # 車体を覆う円の中心 (base_link から前方 [m])。既定は M-05 (0.0, 0.14, 0.28)
+        d('disc_centers_m', [float(v) for v in mppi_core.DEFAULT_PARAMS['disc_centers_m']])
         # 出力側の一次平滑 (0 で無効)。steer_out = a·prev + (1−a)·steer
         d('steer_ema_alpha', 0.0)
 
@@ -143,6 +146,7 @@ class MppiController(ControllerBase):
             v = g(k)
             self.core_params[k] = int(v) if isinstance(
                 mppi_core.DEFAULT_PARAMS[k], int) else float(v)
+        self.core_params['disc_centers_m'] = tuple(float(v) for v in g('disc_centers_m'))
         self.steer_ema = float(g('steer_ema_alpha'))
         self.steer_prev = None
         self.N = int(g('n_steps'))

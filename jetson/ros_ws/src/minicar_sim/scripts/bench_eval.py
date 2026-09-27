@@ -33,6 +33,12 @@ import argparse
 import json
 import math
 import os
+
+# 車体を覆う 3 ディスク (後軸から前方 [m]、半径 [m])。既定は M-05。シャシを替えて評価するときは
+# MINICAR_BODY_DISCS="r;o1,o2,o3" (例 TT-02: "0.11;0.0,0.13,0.26") で vehicle_sim の wall_disc_* と揃える
+_bd = os.environ.get('MINICAR_BODY_DISCS', '')
+BODY_R = float(_bd.split(';')[0]) if _bd else 0.095
+BODY_OFFSETS = tuple(float(v) for v in _bd.split(';')[1].split(',')) if _bd else (-0.05, 0.13, 0.30)
 import sys
 import time
 
@@ -216,7 +222,7 @@ class BenchEval(Node):
         # +0.30 m に半径 0.095 m の 3 ディスクを置き、外周から壁までの距離を取る。
         cx, cy = math.cos(yaw), math.sin(yaw)
         body = min(self.course.clearance(x + cx * d, y + cy * d)
-                   for d in (-0.05, 0.13, 0.30)) - 0.095
+                   for d in BODY_OFFSETS) - BODY_R
         if body < self.body_min:
             self.body_min_xy = (round(x, 2), round(y, 2))      # 余裕が最小になった場所 (後軸の位置)
         self.body_min = min(self.body_min, body)
