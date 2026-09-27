@@ -161,8 +161,9 @@ def generate_launch_description():
              name='lane_detector', output='screen',
              parameters=[perc_params, {'bev_file': 'bev_sim.yaml',
                                        'debug_view': True}],
+             # 対地速度はモードに依らず走行に使わない (race.launch と同じ)
              remappings=[('/lane_info', cam_topic('/lane_info')),
-                         ('/perception/ground_speed', cam_topic('/perception/ground_speed'))],
+                         ('/perception/ground_speed', '/camera_debug/perception/ground_speed')],
              condition=IfCondition(PythonExpression(
                  ["'", use_camera, "' == 'true' and '",
                   camera_lane, "' == 'drive'"]))),

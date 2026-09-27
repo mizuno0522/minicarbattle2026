@@ -41,8 +41,10 @@ def generate_launch_description():
         Node(package='minicar_perception', executable='lane_detector.py',
              name='lane_detector', output='screen',
              parameters=[params, {'debug_view': debug}],
+             # 対地速度はモードに依らず走行に使わない (トンネル内は画像が取れず、速いと位相相関が外れて
+             # ほぼ 0 を出す。速度は IMU・車輪・LiDAR から出す。ユーザー方針 2026-09-28)
              remappings=[('/lane_info', cam_topic('/lane_info')),
-                         ('/perception/ground_speed', cam_topic('/perception/ground_speed'))]),
+                         ('/perception/ground_speed', '/camera_debug/perception/ground_speed')]),
 
         Node(package='minicar_perception', executable='arrow_detector.py',
              name='arrow_detector', output='screen',
