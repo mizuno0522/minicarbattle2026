@@ -55,15 +55,19 @@ cleanup() {
   wait "${stop[@]}" 2>/dev/null
   # Unity は TERM で正常終了させる (録画中なら mp4 を閉じてから終わる)
   [ -n "${UNITY_PID:-}" ] && kill -TERM "$UNITY_PID" 2>/dev/null
+  ALL=(); for p in "${PIDS[@]}"; do ALL+=($(pstree -p "$p" 2>/dev/null | grep -oE "\([0-9]+\)" | tr -d "()")); done
   kill -INT "${PIDS[@]}" 2>/dev/null
   for _ in $(seq 20); do
     kill -0 "${PIDS[@]}" 2>/dev/null || break
     sleep 0.5
   done
-  kill -9 "${PIDS[@]}" 2>/dev/null
-  pkill -9 -f "[i]nstall/minicar" 2>/dev/null
-  pkill -9 -f "[d]efault_server_endpoint" 2>/dev/null
+  # 残った子 (ros2 launch / ros2 run の下のノード・endpoint) は、自分が起動したプロセスの子孫だけを止める。
+  # ★名前で pkill すると、後始末が遅れたときに次に起動したレースのノードまで止めてしまう (2026-09-27 に 2 回起きた)
+  for p in "${PIDS[@]}"; do kill_tree "$p"; done
+  for c in $(pgrep -P $$ 2>/dev/null); do kill_tree "$c"; done   # 裏で待っていたコマンドなど
+  [ ${#ALL[@]} -gt 0 ] && kill -9 "${ALL[@]}" 2>/dev/null
 }
+kill_tree() { local c; for c in $(pgrep -P "$1" 2>/dev/null); do kill_tree "$c"; done; kill -9 "$1" 2>/dev/null; }
 trap 'cleanup; exit 0' INT TERM
 
 if [ "$BLUE_HOST" = jetson ]; then
@@ -118,16 +122,21 @@ PIDS+=($UNITY_PID)
 echo "起動待ち..."
 if [ "$BLUE_HOST" = jetson ]; then
   echo "Jetson の車両スタック (ドメイン $BLUE_DOMAIN の /behavior/state) を待つ (最大 30 分)"
-  ROS_DOMAIN_ID=$BLUE_DOMAIN timeout 1800 bash -c 'until ros2 topic info /behavior/state 2>/dev/null | grep -q "Publisher count: [1-9]"; do sleep 2; done'
+  ROS_DOMAIN_ID=$BLUE_DOMAIN timeout 1800 bash -c 'until ros2 topic info /behavior/state 2>/dev/null | grep -q "Publisher count: [1-9]"; do sleep 2; done' &
+  wait $!
   # /run の購読者 (race_manager・BT・cmd_arbiter) がそろうまで待つ (揃う前の /run は受け取り損ねる)
-  ROS_DOMAIN_ID=$BLUE_DOMAIN timeout 60 bash -c 'until [ "$(ros2 topic info /run 2>/dev/null | sed -n "s/Subscription count: //p")" -ge 3 ] 2>/dev/null; do sleep 1; done'
+  ROS_DOMAIN_ID=$BLUE_DOMAIN timeout 60 bash -c 'until [ "$(ros2 topic info /run 2>/dev/null | sed -n "s/Subscription count: //p")" -ge 3 ] 2>/dev/null; do sleep 1; done' &
+  wait $!
 fi
 for d in $BLUE_DOMAIN $YELLOW_DOMAIN; do
-  ROS_DOMAIN_ID=$d timeout 90 bash -c 'until ros2 topic list 2>/dev/null | grep -q /behavior/state; do sleep 0.5; done'
-  ROS_DOMAIN_ID=$d timeout 20 ros2 topic echo --once /behavior/state >/dev/null 2>&1
+  ROS_DOMAIN_ID=$d timeout 90 bash -c 'until ros2 topic list 2>/dev/null | grep -q /behavior/state; do sleep 0.5; done' &
+  wait $!
+  ROS_DOMAIN_ID=$d timeout 20 ros2 topic echo --once /behavior/state >/dev/null 2>&1 &
+  wait $!
 done
 # 青は Unity のカメラ画像が流れ始めてから (arrow_detector 等が揃ってから) スタート
-ROS_DOMAIN_ID=$BLUE_DOMAIN timeout 30 ros2 topic echo --once /camera/image_raw --no-arr >/dev/null 2>&1
+ROS_DOMAIN_ID=$BLUE_DOMAIN timeout 30 ros2 topic echo --once /camera/image_raw --no-arr >/dev/null 2>&1 &
+wait $!
 sleep 2
 
 echo "スタート! (カウントダウン 5 秒)"

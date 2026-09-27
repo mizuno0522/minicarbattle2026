@@ -15,13 +15,16 @@ cleanup() {
   trap - INT TERM
   ROS_DOMAIN_ID=$D timeout 5 ros2 topic pub -1 /run std_msgs/Bool "data: false" >/dev/null 2>&1
   [ -n "${UNITY_PID:-}" ] && kill -TERM "$UNITY_PID" 2>/dev/null
+  ALL=(); for p in "${PIDS[@]}"; do ALL+=($(pstree -p "$p" 2>/dev/null | grep -oE "\([0-9]+\)" | tr -d "()")); done
   kill -INT "${PIDS[@]}" 2>/dev/null
   for _ in $(seq 20); do kill -0 "${PIDS[@]}" 2>/dev/null || break; sleep 0.5; done
-  kill -9 "${PIDS[@]}" 2>/dev/null
-  # ros2 launch / ros2 run の子 (vehicle_sim_race・ghost_replay・endpoint) が残ることがあるので名前で止める
-  pkill -9 -f "[i]nstall/minicar" 2>/dev/null
-  pkill -9 -f "[d]efault_server_endpoint" 2>/dev/null
+  # 残った子 (ros2 launch / ros2 run の下のノード・endpoint) は、自分が起動したプロセスの子孫だけを止める。
+  # ★名前で pkill すると、後始末が遅れたときに次に起動したレースのノードまで止めてしまう (2026-09-27 に 2 回起きた)
+  for p in "${PIDS[@]}"; do kill_tree "$p"; done
+  for c in $(pgrep -P $$ 2>/dev/null); do kill_tree "$c"; done   # 裏で待っていたコマンドなど
+  [ ${#ALL[@]} -gt 0 ] && kill -9 "${ALL[@]}" 2>/dev/null
 }
+kill_tree() { local c; for c in $(pgrep -P "$1" 2>/dev/null); do kill_tree "$c"; done; kill -9 "$1" 2>/dev/null; }
 trap 'cleanup; exit 0' INT TERM
 echo "青 (MPPI) の sim を PC で起動: ドメイン $D。相手はゴースト ($(basename $GHOST_CSV))"
 ROS_DOMAIN_ID=$D ros2 launch minicar_sim sim_host.launch.py race_physics:=true rviz:=false use_lidar:=true narrow_divider:=true arrow_dir:=center \
@@ -35,13 +38,17 @@ REC_ARGS=()
   -laps "$LAPS" "${REC_ARGS[@]}" ${UNITY_ARGS:-} -logFile "$LOG/race2_unity.log" &
 UNITY_PID=$!; PIDS+=($UNITY_PID)
 echo "Jetson の車両スタック (ドメイン $D の /behavior/state) を待つ (最大 30 分)"
-ROS_DOMAIN_ID=$D timeout 1800 bash -c 'until ros2 topic info /behavior/state 2>/dev/null | grep -q "Publisher count: [1-9]"; do sleep 2; done'
+ROS_DOMAIN_ID=$D timeout 1800 bash -c 'until ros2 topic info /behavior/state 2>/dev/null | grep -q "Publisher count: [1-9]"; do sleep 2; done' &
+wait $!
 echo "Jetson を検出"
 # /run の購読者 (race_manager・BT・cmd_arbiter) がそろうまで待つ。/behavior/state が出た直後はまだ揃っておらず、
 # /run を受け取り損ねて IDLE のまま止まったことがあった (2026-09-27)
-ROS_DOMAIN_ID=$D timeout 60 bash -c 'until [ "$(ros2 topic info /run 2>/dev/null | sed -n "s/Subscription count: //p")" -ge 3 ] 2>/dev/null; do sleep 1; done'
-ROS_DOMAIN_ID=$D timeout 20 ros2 topic echo --once /behavior/state >/dev/null 2>&1
-ROS_DOMAIN_ID=$D timeout 30 ros2 topic echo --once /camera/image_raw --no-arr >/dev/null 2>&1
+ROS_DOMAIN_ID=$D timeout 60 bash -c 'until [ "$(ros2 topic info /run 2>/dev/null | sed -n "s/Subscription count: //p")" -ge 3 ] 2>/dev/null; do sleep 1; done' &
+wait $!
+ROS_DOMAIN_ID=$D timeout 20 ros2 topic echo --once /behavior/state >/dev/null 2>&1 &
+wait $!
+ROS_DOMAIN_ID=$D timeout 30 ros2 topic echo --once /camera/image_raw --no-arr >/dev/null 2>&1 &
+wait $!
 sleep 2
 echo "スタート! (カウントダウン 5 秒)"
 python3 "$REPO/jetson/ros_ws/src/minicar_sim/scripts/race_start.py" $D
