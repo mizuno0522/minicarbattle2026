@@ -18,6 +18,9 @@ cleanup() {
   kill -INT "${PIDS[@]}" 2>/dev/null
   for _ in $(seq 20); do kill -0 "${PIDS[@]}" 2>/dev/null || break; sleep 0.5; done
   kill -9 "${PIDS[@]}" 2>/dev/null
+  # ros2 launch / ros2 run の子 (vehicle_sim_race・ghost_replay・endpoint) が残ることがあるので名前で止める
+  pkill -9 -f "[i]nstall/minicar" 2>/dev/null
+  pkill -9 -f "[d]efault_server_endpoint" 2>/dev/null
 }
 trap 'cleanup; exit 0' INT TERM
 echo "青 (MPPI) の sim を PC で起動: ドメイン $D。相手はゴースト ($(basename $GHOST_CSV))"
