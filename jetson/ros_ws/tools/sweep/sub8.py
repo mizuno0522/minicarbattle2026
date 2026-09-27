@@ -93,6 +93,27 @@ def apply(o):
             set_key(FILES[f], key, v)
 
 
+# コア分割 (tools/pin_cores.py・night2.py と同じ規則)。SUB8_PIN=1 で、起動 9 秒後 (走り出す前) に taskset を当てる
+PIN_RULES = (('mppi_controller', '5'), ('cmd_arbiter', '5'),
+             ('vehicle_sim', '3,4'), ('sim_viz', '3,4'), ('bench_eval', '3,4'))
+PIN_REST = '0-2'
+
+
+def _apply_pinning():
+    out = subprocess.run(['pgrep', '-af', 'python3'], capture_output=True, text=True).stdout
+    n = 0
+    for line in out.splitlines():
+        pid, _, cmd = line.partition(' ')
+        if 'ros_ws' not in cmd and '/opt/ros' not in cmd:
+            continue
+        if 'sub8' in cmd or 'benchmark' in cmd or 'ros2 launch' in cmd or 'ros2 topic' in cmd:
+            continue
+        cores = next((c for key, c in PIN_RULES if key in cmd), PIN_REST)
+        subprocess.run(['taskset', '-a', '-cp', cores, pid], capture_output=True)
+        n += 1
+    log(f'  コア割り当てを {n} プロセスに適用')
+
+
 def run(phase, label, scen, laps, i, o, trace=True, timeout=None):
     if (phase, label, scen, i) in ov.DONE:
         return None
@@ -102,6 +123,9 @@ def run(phase, label, scen, laps, i, o, trace=True, timeout=None):
     if trace:
         rec = subprocess.Popen(['python3', f'{WS}/tools/sweep/speed_trace.py', f'{TRACE_DIR}/trace_{tag}.csv'],
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if os.environ.get('SUB8_PIN') == '1':
+        import threading
+        threading.Timer(9.0, _apply_pinning).start()
     try:
         return ov.run(phase, label, scen, laps, i, o, timeout=timeout)
     finally:
