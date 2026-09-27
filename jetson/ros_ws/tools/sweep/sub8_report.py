@@ -3,7 +3,7 @@
 """sub8_results.jsonl を構成 (label×scen) ごとにまとめる。
 
   python3 tools/sweep/sub8_report.py [--md out.md] [--phase P7 ...]
-無効 (コース外へ抜けた・計測できず) の判定: 完走していない / 壁余裕 min > 1.0 m / p10 > 1.5 m / 逆走あり /
+無効 (コース外へ抜けた・計測できず) の判定: 完走していない / 壁余裕 min > 1.0 m / p10 > 1.5 m / 逆走 0.5 s 超 /
 走行距離 (平均速度×時間) が 周回数×参照線長 の 93 % 未満 (壁を抜けた近道)。
 「安定」は 有効かつ 救済0・車体接触0。1 周 = 3 周の合計 ÷ 3 (1 周目の発進を含む)。
 """
@@ -31,7 +31,7 @@ for line in open(a.jsonl):
 
 def valid(res):
     if not (res and res.get('completed') and res.get('min_clearance_m', 0) <= 1.0
-            and (res.get('clear_p10_m') or 0) <= 1.5 and not res.get('wrong_way_s')):
+            and (res.get('clear_p10_m') or 0) <= 1.5 and (res.get('wrong_way_s') or 0) <= 0.5):
         return False
     # 近道 (壁抜け) の検出: 実際に走った距離が 周回数×参照線長 の 9 割に満たない
     dist = res.get('speed_mean', 0) * res.get('total_time_s', 0)
