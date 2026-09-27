@@ -122,10 +122,10 @@ PIDS+=($UNITY_PID)
 echo "起動待ち..."
 if [ "$BLUE_HOST" = jetson ]; then
   echo "Jetson の車両スタック (ドメイン $BLUE_DOMAIN の /behavior/state) を待つ (最大 30 分)"
-  ROS_DOMAIN_ID=$BLUE_DOMAIN timeout 1800 bash -c 'until ros2 topic info /behavior/state 2>/dev/null | grep -q "Publisher count: [1-9]"; do sleep 2; done' &
+  ROS_DOMAIN_ID=$BLUE_DOMAIN timeout 1800 bash -c 'until ros2 topic info --no-daemon /behavior/state 2>/dev/null | grep -q "Publisher count: [1-9]"; do sleep 2; done' &
   wait $!
   # /run の購読者 (race_manager・BT・cmd_arbiter) がそろうまで待つ (揃う前の /run は受け取り損ねる)
-  ROS_DOMAIN_ID=$BLUE_DOMAIN timeout 60 bash -c 'until [ "$(ros2 topic info /run 2>/dev/null | sed -n "s/Subscription count: //p")" -ge 3 ] 2>/dev/null; do sleep 1; done' &
+  ROS_DOMAIN_ID=$BLUE_DOMAIN timeout 60 bash -c 'until [ "$(ros2 topic info --no-daemon /run 2>/dev/null | sed -n "s/Subscription count: //p")" -ge 3 ] 2>/dev/null; do sleep 1; done' &
   wait $!
 fi
 for d in $BLUE_DOMAIN $YELLOW_DOMAIN; do
@@ -142,6 +142,11 @@ sleep 2
 echo "スタート! (カウントダウン 5 秒)"
 # 2 台へ同時に /run (ドメインごとの ros2 topic pub だと到着が 2.7 秒ずれた)
 python3 "$REPO/jetson/ros_ws/src/minicar_sim/scripts/race_start.py" $BLUE_DOMAIN $YELLOW_DOMAIN
+# 1 回の /run は、DDS の接続が完全につながる前だと落ちる。Jetson 側だけ数回送り直す (PC 内の黄は同時送信で届く)
+if [ "$BLUE_HOST" = jetson ]; then
+  ROS_DOMAIN_ID=$BLUE_DOMAIN timeout 10 ros2 topic pub --times 6 --rate 2 /run std_msgs/Bool "data: true" >/dev/null 2>&1 &
+  wait $!
+fi
 
 echo "走行中 ($LAPS 周)。Unity の [L] で表示切替 (AI チャレンジ風 → RViz 風 → 追従)。Ctrl-C で終了"
 BLUE_RESULT="$LOG/race2_blue.log"
