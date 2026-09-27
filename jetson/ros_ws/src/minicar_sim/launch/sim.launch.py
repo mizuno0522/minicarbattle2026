@@ -33,6 +33,7 @@ from launch.substitutions import LaunchConfiguration
 HOST_ARGS = {
     'inject_stuck_at_s': '-1.0',
     'wall_collision': 'true',
+    'race_physics': 'false',
     'vehicle': 'm05',
     'spawn_opponent': 'false',
     'rviz': 'true',

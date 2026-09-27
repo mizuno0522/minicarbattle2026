@@ -9,10 +9,13 @@
 #   黄 (ドメイン 82): Pure Pursuit … カメラなし (LiDAR で走る)
 # race_relay.py が黄の姿勢を青のドメインへ転送し、Unity が 2 台とも描く。
 #
-# スタートは同じ中心線上に縦並び: 黄が青の YELLOW_AHEAD_M (既定 2.0m) 前。
-# 周回は各車が自分のスタートから数えるので、タイム比較は公平。
-# ★ ゴースト対戦: 相手の車は互いのセンサに写らず、接触もしない。
-#    純粋に「同じコースを同時に走ったらどちらが速いか」を見るもの。
+# スタートは規約のスタートライン (p.21/24: 2.56 / 4.36 / 6.16 m) から: 黄がライン 3、青がライン 2 (1.80 m 差)。
+#   入れ替えは BLUE_AHEAD_M=3.847 YELLOW_AHEAD_M=2.047。周回は各車が自分のスタートから数える。
+# 2026-09-27 から相手は実体として扱う (race_physics:=true = vehicle_sim_race.py):
+#   車どうしの衝突 (車体に収まる 4 円・剛体の衝撃を半分ずつ)、相手を LiDAR・超音波・ToF に写す (仕様の視野・遮蔽)、
+#   /opponent_info は LiDAR の検出から。2 台の位置は ~/.ros/log/race2_pose_81.csv / _82.csv。
+# 環境変数: BLUE_HOST=jetson (青のスタックを Jetson で)、BLUE_PROFILE / YELLOW_PROFILE (既定 safe)、PLAYER、RECORD。
+# 記録した相手と走るなら unity/race_ghost.sh (ゴースト)。
 # Ctrl-C で全部止まる。ログは ~/.ros/log/race2_*.log
 # (set -u は ROS の setup.bash が未定義変数を参照するので使わない)
 LAPS="${1:-3}"
@@ -29,7 +32,17 @@ source "$HOME/ros2_unity_ws/install/setup.bash"
 
 # 予選の条件: ⑤狭い道の中央仕切りあり (レギュレーション p.30-31「試走会/予選/決勝すべてで設置」)、
 # ⑥矢印は進行方向のみ
-COMMON="rviz:=false use_lidar:=true narrow_divider:=true arrow_dir:=center qualify_laps:=$LAPS unity_player:=none"
+# race_physics:=true = 2 台レース用の vehicle_sim_race.py (車どうしの衝突・相手を LiDAR/超音波/ToF に写す・
+# LiDAR 検出からの /opponent_info)。2026-09-27
+COMMON="rviz:=false use_lidar:=true narrow_divider:=true arrow_dir:=center qualify_laps:=$LAPS unity_player:=none race_physics:=true"
+# 青の車両スタックをどこで動かすか: pc (既定、1 台の PC で両方) / jetson (PC は青の sim_host だけ。Jetson で
+#   ROS_DOMAIN_ID=81 の vehicle_stack.launch.py use_camera:=true use_mppi:=true を起動する。DDS は有線に向けておく)
+BLUE_HOST="${BLUE_HOST:-pc}"
+# スタート位置 = 規約のスタートライン (p.21/24: 2.56 / 4.36 / 6.16 m、車の前端をそろえる)。青がライン 2、黄がライン 3
+BLUE_AHEAD_M="${BLUE_AHEAD_M:-2.047}"
+YELLOW_AHEAD_M="${YELLOW_AHEAD_M:-3.847}"
+# 2 台の位置と距離を CSV に (~/.ros/log/race2_pose_81.csv / _82.csv)
+export RACE_POSE_LOG="${RACE_POSE_LOG:-$LOG/race2_pose}"
 PIDS=()
 cleanup() {
   trap - INT TERM
@@ -53,20 +66,32 @@ cleanup() {
 }
 trap 'cleanup; exit 0' INT TERM
 
-echo "青 (MPPI) を起動: ドメイン $BLUE_DOMAIN"
-ROS_DOMAIN_ID=$BLUE_DOMAIN ros2 launch minicar_sim sim.launch.py $COMMON \
-  use_camera:=true camera_backend:=unity use_mppi:=true start_offset_m:=0.0 \
-  > "$LOG/race2_blue.log" 2>&1 &
+if [ "$BLUE_HOST" = jetson ]; then
+  echo "青 (MPPI) の sim を PC で起動: ドメイン $BLUE_DOMAIN (車両スタックは Jetson)"
+  ROS_DOMAIN_ID=$BLUE_DOMAIN ros2 launch minicar_sim sim_host.launch.py \
+    rviz:=false use_lidar:=true narrow_divider:=true arrow_dir:=center unity_player:=none race_physics:=true \
+    use_camera:=true camera_backend:=unity start_offset_m:=$BLUE_AHEAD_M \
+    > "$LOG/race2_blue.log" 2>&1 &
+else
+  echo "青 (MPPI) を起動: ドメイン $BLUE_DOMAIN"
+  ROS_DOMAIN_ID=$BLUE_DOMAIN ros2 launch minicar_sim sim.launch.py $COMMON profile:=${BLUE_PROFILE:-safe} \
+    use_camera:=true camera_backend:=unity use_mppi:=true start_offset_m:=$BLUE_AHEAD_M \
+    > "$LOG/race2_blue.log" 2>&1 &
+fi
 PIDS+=($!)
 
 echo "黄 (Pure Pursuit) を起動: ドメイン $YELLOW_DOMAIN"
 ROS_DOMAIN_ID=$YELLOW_DOMAIN ros2 launch minicar_sim sim.launch.py $COMMON \
-  use_camera:=false camera_backend:=unity use_mppi:=false start_offset_m:=${YELLOW_AHEAD_M:-2.0} \
+  profile:=${YELLOW_PROFILE:-safe} use_camera:=false camera_backend:=unity use_mppi:=false start_offset_m:=$YELLOW_AHEAD_M \
   > "$LOG/race2_yellow.log" 2>&1 &
 PIDS+=($!)
 
 python3 "$REPO/jetson/ros_ws/src/minicar_sim/scripts/race_relay.py" \
   --src-domain $YELLOW_DOMAIN --dst-domain $BLUE_DOMAIN > "$LOG/race2_relay.log" 2>&1 &
+PIDS+=($!)
+# 青の姿勢も黄のドメインへ (車どうしの衝突・検出は、両方の sim が相手の姿勢で判定する)
+python3 "$REPO/jetson/ros_ws/src/minicar_sim/scripts/race_relay.py" \
+  --src-domain $BLUE_DOMAIN --dst-domain $YELLOW_DOMAIN > "$LOG/race2_relay_b2y.log" 2>&1 &
 PIDS+=($!)
 # 黄の占有格子も転送して、Unity の全景に 2 台ぶん重ねる
 python3 "$REPO/jetson/ros_ws/src/minicar_sim/scripts/race_relay.py" \
@@ -84,13 +109,17 @@ PIDS+=($!)
 # UNITY_ARGS="-camghost" で車載カメラに相手の車を写さない (既定は写す)
 REC_ARGS=()
 [ -n "${RECORD:-}" ] && REC_ARGS=(-record "$RECORD" -recordfps "${RECORD_FPS:-30}" -recordwidth "${RECORD_WIDTH:-1280}" -recordfrom "${RECORD_FROM:-countdown}")
-"$REPO/unity/MinicarSim/Build/MinicarSim.x86_64" -rosip 127.0.0.1 \
+"${PLAYER:-$REPO/unity/MinicarSim/Build/MinicarSim.x86_64}" -rosip 127.0.0.1 \
   -ownlabel "BLUE (MPPI)" -rivallabel "YELLOW (PP)" -laps "$LAPS" "${REC_ARGS[@]}" ${UNITY_ARGS:-} \
   -logFile "$LOG/race2_unity.log" &
 UNITY_PID=$!
 PIDS+=($UNITY_PID)
 
 echo "起動待ち..."
+if [ "$BLUE_HOST" = jetson ]; then
+  echo "Jetson の車両スタック (ドメイン $BLUE_DOMAIN の /behavior/state) を待つ (最大 30 分)"
+  ROS_DOMAIN_ID=$BLUE_DOMAIN timeout 1800 bash -c 'until ros2 topic info /behavior/state 2>/dev/null | grep -q "Publisher count: [1-9]"; do sleep 2; done'
+fi
 for d in $BLUE_DOMAIN $YELLOW_DOMAIN; do
   ROS_DOMAIN_ID=$d timeout 90 bash -c 'until ros2 topic list 2>/dev/null | grep -q /behavior/state; do sleep 0.5; done'
   ROS_DOMAIN_ID=$d timeout 20 ros2 topic echo --once /behavior/state >/dev/null 2>&1
@@ -104,11 +133,18 @@ echo "スタート! (カウントダウン 5 秒)"
 python3 "$REPO/jetson/ros_ws/src/minicar_sim/scripts/race_start.py" $BLUE_DOMAIN $YELLOW_DOMAIN
 
 echo "走行中 ($LAPS 周)。Unity の [L] で表示切替 (AI チャレンジ風 → RViz 風 → 追従)。Ctrl-C で終了"
-until grep -q "予選終了" "$LOG/race2_blue.log" && grep -q "予選終了" "$LOG/race2_yellow.log"; do sleep 1; done
+BLUE_RESULT="$LOG/race2_blue.log"
+if [ "$BLUE_HOST" = jetson ]; then   # 青の race_manager は Jetson 側。/rosout から拾う
+  BLUE_RESULT="$LOG/race2_blue_jetson.log"; : > "$BLUE_RESULT"
+  ROS_DOMAIN_ID=$BLUE_DOMAIN ros2 topic echo /rosout rcl_interfaces/msg/Log --field msg 2>/dev/null \
+    | grep --line-buffered -E "LAP [0-9]+ 完了|予選終了" > "$BLUE_RESULT" &
+  PIDS+=($!)
+fi
+until grep -q "予選終了" "$BLUE_RESULT" && grep -q "予選終了" "$LOG/race2_yellow.log"; do sleep 1; done
 
 echo ""
 echo "=== 結果 ==="
-printf "青 (MPPI):         "; grep "予選終了" "$LOG/race2_blue.log" | sed 's/.*=== //; s/ ===//'
+printf "青 (MPPI):         "; grep "予選終了" "$BLUE_RESULT" | sed 's/.*=== //; s/ ===//'
 printf "黄 (Pure Pursuit): "; grep "予選終了" "$LOG/race2_yellow.log" | sed 's/.*=== //; s/ ===//'
 echo "(Ctrl-C で終了)"
 # wait は子が全部終わるまで戻らないので、シグナルを受けられるよう短く待ち続ける

@@ -63,6 +63,8 @@ def generate_launch_description():
                                   camera_backend, "' == 'unity'"])
 
     return LaunchDescription([
+        DeclareLaunchArgument('race_physics', default_value='false',
+                              description='true=2 台レース用の vehicle_sim_race.py (相手 /sim/rival_state との衝突・検出)'),
         DeclareLaunchArgument('vehicle', default_value='m05',
                               description='車両 m05|tt02 (config/vehicle_<vehicle>.yaml を重ねる)'),
         DeclareLaunchArgument('wall_collision', default_value='true',
@@ -112,7 +114,11 @@ def generate_launch_description():
                               description='true=②坂道ショートカット経由 (③ライトかく乱を通らない, 28.3m) / '
                                           'false=外周経路 (③を通る, 38.1m)'),
 
-        Node(package='minicar_sim', executable='vehicle_sim.py',
+        # race_physics:=true で 2 台レース用の派生版 (vehicle_sim_race.py: 車どうしの衝突・相手を測距センサに写す・
+        # LiDAR 検出からの /opponent_info)。既定は元の vehicle_sim.py (1 台構成・ベンチの挙動は変えない)
+        Node(package='minicar_sim',
+             executable=PythonExpression(["'vehicle_sim_race.py' if '", LaunchConfiguration('race_physics'),
+                                          "' == 'true' else 'vehicle_sim.py'"]),
              name='vehicle_sim', output='screen',
              parameters=[sim_params, sim_vehicle, {'inject_stuck_at_s': stuck_at,
                                       'wall_collision': wall_collision,

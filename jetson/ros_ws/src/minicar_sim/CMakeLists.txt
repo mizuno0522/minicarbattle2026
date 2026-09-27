@@ -13,6 +13,8 @@ find_package(minicar_msgs REQUIRED)
 
 install(PROGRAMS
   scripts/vehicle_sim.py
+  scripts/vehicle_sim_race.py
+  scripts/ghost_replay.py
   scripts/sim_viz.py
   scripts/course.py
   scripts/make_bev_sim.py

@@ -1,0 +1,47 @@
+# Unity 描画の実カメラ風の見た目 (course.json の realism)。export_unity_course.py が読む。
+# 値は jetracer_sim (vehicle_profile/jetracer_tt02.yaml の camera.realism) と同じ。9/12 の会場の実画像から:
+#   カーペット (textures/carpet.png)・壁の赤白・環境光・周辺減光・ぼけ・自動露出・ノイズ・観戦者・床の白テープ。
+# enable: false にすると従来の見た目 (単色・後処理なし) に戻る。--no-realism でも無効化できる。
+# posts (車体の柱) は JetRacer 固有なので空。
+enable: true
+supersample: 2
+vignette: 0.16
+blur_px: 0.8
+motion_px_per_rad_s: 2.0
+exposure_target: 125
+exposure_tau_s: 0.4
+gamma: 1.0
+noise: 0.02
+post_dark: 0.25
+posts: []
+carpet_tex: textures/carpet.png
+backdrop_tex: ''
+backdrop_radius_m: 9.0
+backdrop_height_m: 7.0
+ambient_gain: 1.8
+background_gray: -1
+backdrop_z0_m: -0.3
+spectators: 24
+spectator_seed: 1
+episode_light_range: 0.15
+episode_tint_range: 0.04
+episode_ambient_range: 0.15
+episode_spectators: true
+episode_tapes_max: 6
+tape_width_m: 0.05
+tape_angle_deg: 10
+tape_len_min_m: 0.6
+tape_len_max_m: 0.9
+start_line_prob: 0.0
+start_line_x: [2.56, 4.36, 6.16]
+start_line_y0: 0.5
+start_line_y1: 1.9
+wall_white_r: 226
+wall_white_g: 222
+wall_white_b: 212
+wall_red_r: 196
+wall_red_g: 38
+wall_red_b: 36
+carpet_r: 117
+carpet_g: 115
+carpet_b: 112

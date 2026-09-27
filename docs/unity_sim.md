@@ -63,6 +63,13 @@ ros2 launch minicar_sim sim.launch.py use_lidar:=true use_camera:=true camera_ba
 
 ## 描いているもの / 近似
 
+- **実カメラ風の見た目** (2026-09-27〜、jetracer_sim から移植): `config/unity_realism.yaml` → course.json の `realism`。
+  9/12 の会場の実画像から作ったカーペット・壁の赤白・環境光・周辺減光・ぼけ・自動露出・ノイズ・観戦者・床の白テープ・
+  駐車枠の P1/P2/P3 のラベル・スタートライン 1/2/3・ミニマップの参照線 (route.yaml)。`enable: false` か
+  `export_unity_course.py --no-realism` で従来の見た目に戻る。カメラの幾何 (320×240) と frame_id は M-05 のまま。
+  ★配信するカメラ画像の見た目も変わるので、カメラを使う設定 (camera_lane・矢印) は従来と結果が変わりうる。
+- 車体の見た目のロール・ピッチは実物並み (横 1 g で約 1.5°)。以前は 0.55°/(m/s²)・上限 6° で大きすぎた。
+
 | 対象 | 実装 | 出典・注意 |
 |---|---|---|
 | 壁 | 高さ 89mm・厚み 19mm の赤白板 (板ごとの色) | ★△3 p.34 では**床から 30mm 浮いて上端 120mm**。未反映 (vehicle_sim と同じ 0〜89mm) |
@@ -130,12 +137,30 @@ ros2 launch minicar_sim sim.launch.py use_lidar:=true use_camera:=true camera_ba
 - 青 = MPPI (ROS_DOMAIN_ID 81、Unity のカメラ画像を使う)、黄 = Pure Pursuit (ドメイン 82、カメラなし)。
   それぞれ vehicle_sim + 車両スタック一式を別ドメインで動かし、`race_relay.py` が黄の姿勢を
   青のドメインへ `/sim/rival_state` として転送する。
-- スタートは同じ中心線上に縦並び (黄が青の 2.0 m 前。`YELLOW_AHEAD_M` / 起動引数 `start_offset_m`)。
-  周回は各車が自分のスタートから累積ヨーと距離で数えるので、タイム比較は公平。
+- スタートは**規約のスタートライン**から (2026-09-27〜): 黄がライン 3、青がライン 2 (1.80 m 差、車の前端をそろえる)。
+  スタートラインは p.21 の図の位置 (2.56 / 4.36 / 6.16 m。p.24 の寸法の数値 250/180/180 cm は図と食い違うので、
+  スタート 2 = P2/P3 の境の柱のすぐ右を採った)。入れ替えは `BLUE_AHEAD_M=3.847 YELLOW_AHEAD_M=2.047`
+  (起動引数 `start_offset_m` = 中心線の弧長)。周回は各車が自分のスタートから累積ヨーと距離で数えるので、タイム比較は公平。
   横並び (`start_lateral_m`) はすぐ同じ走行線に合流して重なるのでやめた。
 - ゴール後は 2 台とも周回判定の位置付近で止まるので、そこでは重なることがある。
 - スタート合図は `race_start.py` が両ドメインへ同時に送る (別々の `ros2 topic pub` だと到着が 2.7 秒ずれた)。
-- **ゴースト対戦**: 相手の車は LiDAR・ToF・物理には存在せず、接触もしない。
+- **相手は実体** (2026-09-27〜。`race_physics:=true` = `vehicle_sim_race.py`。元の `vehicle_sim.py` は変えていない):
+  - 車どうしの衝突: 車体に収まる 4 円 (後軸から 0 / 0.07 / 0.14 / 0.21 m、半径 0.095) の剛体衝突。2 台は同じ質量として
+    各 sim が半分ずつ受け持つ。相手の姿勢は中継の遅れ (stamp との差) とヨーレートで先へ進めて判定する
+    (補わないと、後ろの車だけが接触を検知する)。衝撃は IMU の加速度に出る。
+  - 相手を LiDAR・超音波 (HC-SR04 ±15°)・ToF (VL53L1X ±13.5°) に写す: 壁より手前にあり、ビーム高さが車体
+    (0.015〜0.13 m) に入るとき。LiDAR は視野 270° (後方 90° は死角)。
+  - `/opponent_info` は LiDAR の検出から作る (相手に当たった光線 3 本以上で detected、3 スキャンで stable)。距離は表面まで、
+    接近速度は距離の変化率。真値の位置は使わない。環境変数 `RIVAL_OPPONENT_INFO=0` で出さない。
+  - `race_relay.py` は黄→青だけでなく青→黄にも姿勢を送る。2 台の位置と距離は `~/.ros/log/race2_pose_81.csv` / `_82.csv` (10 Hz)。
+- **青を Jetson で**: `BLUE_HOST=jetson ./unity/race2.sh` で、PC は青の sim_host (ドメイン 81) と黄の一式だけを立てる。
+  Jetson で `ROS_DOMAIN_ID=81` の `vehicle_stack.launch.py use_camera:=true use_mppi:=true` を起動すると、
+  それを検出してスタートする。DDS は有線に向けておく (この PC は cyclonedds の有線設定、Jetson は `sim_link_env.sh` で確認)。
+- **ゴースト** (`./unity/race_ghost.sh`): 記録した相手の走り (`race2_pose_<ドメイン>.csv` の自車列) を
+  `/sim/rival_state` として再生する (`ghost_replay.py`)。相手の走行スタックを動かさず、毎回同じ相手で比べられる。
+  既定は `unity/ghosts/yellow_pp_safe_line3.csv` (黄 PP・safe・ライン 3 から 38.70 s)。青が動き出した瞬間に再生を始める。
+- 黄の既定の profile は safe (`YELLOW_PROFILE`)。attack は MPPI 用の速度上限 (use_route_speed_cap) が PP に効かず、
+  コーナーに速いまま入って壁に当たった (2026-09-27: safe 3 本は壁接触 0、attack 5 本は 1〜6 回)。
 - 車載カメラ: 左パネルに青 (上・配信する `/camera/image_raw`) と黄 (下・表示専用) を並べる。
   **カメラには相手の車を写す** (前の車が見える)。★青の画像は青の制御スタックに入るので、
   「カメラには車が見えるが LiDAR には居ない」食い違いになる。センサ入力を揃えたいときは

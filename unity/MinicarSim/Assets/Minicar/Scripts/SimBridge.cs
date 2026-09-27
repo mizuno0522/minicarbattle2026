@@ -35,6 +35,14 @@ namespace Minicar
         ROSConnection m_Ros;
         Camera m_SensorCam, m_ViewCam, m_RivalCam;
         RenderTexture m_Rt, m_RivalRt;          // m_RivalRt は 2 台レースの相手の車載カメラ (表示専用・配信しない)
+        // 実カメラ風の後処理 (course.json の realism)。m_Rt は supersample 倍で描き、m_PostRt (出力解像度) に落とす
+        RenderTexture m_PostRt;
+        Material m_PostMat;
+        RealismData m_Real;
+        float m_Exposure = 1f;
+        double m_LastYaw = double.NaN, m_LastStamp = double.NaN;
+        float m_YawRateAbs;
+        RenderTexture SensorOutput => m_PostRt != null ? m_PostRt : m_Rt;
         CarModel m_OwnCar, m_Opponent, m_Rival;
         double[] m_RivalState;
         string m_OwnLabel, m_RivalLabel;
@@ -159,6 +167,8 @@ namespace Minicar
             // -laps N: N 周でゴール (結果画面を出す)。既定 3 = 予選 (3 周の合計タイム)。0 = 出さない
             m_Aic = new AicLayout(m_Course.Data, Arg("-route", "shortcut") == "long", int.Parse(Arg("-laps", "3")),
                                   m_OwnLabel, m_RivalLabel, m_OwnCar.Root, m_Rival.Root, new[] { kOwnCarLayer, kRivalLayer });
+            // 下段の「CAMERA」は表示用カメラではなく、実際に配信している画像 (後処理後・224×224) をそのまま見せる
+            m_Aic.SensorTexture = SensorOutput;
             // -aicview both (既定: 上 = 追従視点・下 = カメラ映像) | chase | camera
             string view = Arg("-aicview", "both");
             m_Aic.ViewMode = view == "chase" ? AicLayout.View.Chase : view == "camera" ? AicLayout.View.Onboard : AicLayout.View.Both;
@@ -175,6 +185,13 @@ namespace Minicar
             m_ShotInterval = float.Parse(Arg("-shotinterval", "2"), System.Globalization.CultureInfo.InvariantCulture);
             m_Ros.RegisterPublisher<ImageMsg>(kImageTopic);
             m_Ros.Subscribe<Float64MultiArrayMsg>(kStateTopic, OnState);
+            // エピソード seed (vehicle_sim が LATCHED で出す)。照明・床・観戦者を引き直す
+            m_Ros.Subscribe<UInt32Msg>("/sim/episode", msg => m_Course.ApplyEpisode(msg.data));
+            // 起動時の seed は引数 -seed で受ける (/sim/episode は LATCHED だが endpoint 経由の購読は
+            // 接続前の latched メッセージを受け取れないため)。走行中の引き直し (lockstep Reset) は上の購読で
+            if (uint.TryParse(Arg("-seed", ""), out uint seed0)) m_Course.ApplyEpisode(seed0);
+            // -seed が無い起動 (M-05 の sim_host) でも、realism が有効なら床テープ・照明を realism.spectator_seed で 1 回引く
+            else if (m_Course.Realism != null && m_Course.Realism.enable) m_Course.ApplyEpisode((uint)Mathf.Max(0, m_Course.Realism.spectator_seed));
             // 占有格子 (RViz の FusionGrid と同じもの)。全景に重ねる
             m_Ros.Subscribe<OccupancyGridMsg>("/fusion/local_map", msg => m_GridMsg[0] = msg);
             m_Ros.Subscribe<OccupancyGridMsg>("/sim/rival_local_map", msg => m_GridMsg[1] = msg);
@@ -226,30 +243,105 @@ namespace Minicar
             // ★LiDAR・物理には相手が居ない (ゴースト対戦) ので、青の制御に入る画像と
             //   測距が食い違う。-camghost を付けると相手も写さない (センサ入力を揃える)。
             bool ghost = Array.IndexOf(Environment.GetCommandLineArgs(), "-camghost") >= 0;
-            m_SensorCam = MakeSensorCamera(c, "SensorCamera", out m_Rt, kOwnCarLayer, ghost ? kRivalLayer : -1);
+            m_Real = m_Course.Realism ?? new RealismData();
+            m_SensorCam = MakeSensorCamera(c, "SensorCamera", out m_Rt, kOwnCarLayer, ghost ? kRivalLayer : -1,
+                                           m_Real.enable ? Mathf.Max(1, m_Real.supersample) : 1);
+            if (m_Real.enable)
+            {
+                var shaderMat = Resources.Load<Material>("Mat_SensorPost");
+                if (shaderMat == null) Debug.LogError("[SimBridge] Mat_SensorPost が無い (MinicarBuild.MakeMaterials)");
+                else
+                {
+                    m_PostMat = new Material(shaderMat);
+                    m_PostRt = new RenderTexture(c.width, c.height, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB) { name = "SensorPostRT" };
+                    ApplyRealismParams();
+                }
+            }
             m_RivalCam = MakeSensorCamera(c, "RivalSensorCamera", out m_RivalRt, kRivalLayer, ghost ? kOwnCarLayer : -1);
         }
 
-        Camera MakeSensorCamera(CameraData c, string name, out RenderTexture rt, int selfLayer, int hiddenLayer)
+        Camera MakeSensorCamera(CameraData c, string name, out RenderTexture rt, int selfLayer, int hiddenLayer, int ss = 1)
         {
-            rt = new RenderTexture(c.width, c.height, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB)
+            rt = new RenderTexture(c.width * ss, c.height * ss, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB)
             { name = name + "RT", antiAliasing = 1 };
             var go = new GameObject(name);
             var cam = go.AddComponent<Camera>();
-            // vehicle_sim と同じピンホール: 水平画角 fov → 焦点距離 f → 垂直画角
-            float f = (c.width * 0.5f) / Mathf.Tan(c.fov_deg * 0.5f * Mathf.Deg2Rad);
-            cam.fieldOfView = 2f * Mathf.Atan((c.height * 0.5f) / f) * Mathf.Rad2Deg;
-            cam.aspect = (float)c.width / c.height;
             cam.nearClipPlane = 0.02f;
             cam.farClipPlane = 30f;
+            ApplyIntrinsics(cam, c);
             cam.clearFlags = CameraClearFlags.SolidColor;
-            cam.backgroundColor = new Color32(110, 110, 110, 255);  // 会場の背景 (OpenCV 描画と同じ)
+            // 背景: realism.background_gray が負なら Unity 既定のスカイボックス (水色)、それ以外は単色
+            float bgv = (m_Real != null && m_Real.enable) ? m_Real.background_gray : 110f;
+            if (bgv < 0f) cam.clearFlags = CameraClearFlags.Skybox;
+            byte bg = (byte)Mathf.Clamp(bgv, 0, 255);
+            cam.backgroundColor = new Color32(bg, bg, bg, 255);     // 会場の背景 (既定は OpenCV 描画と同じ 110)
             int hide = (1 << selfLayer) | (1 << RvizLayout.OverviewOnlyLayer);
             if (hiddenLayer >= 0) hide |= 1 << hiddenLayer;
             cam.cullingMask = ~hide;
             cam.targetTexture = rt;
             cam.enabled = false;        // 描くのは配信タイミングだけ (Render を手で呼ぶ)
             return cam;
+        }
+
+        /// <summary>
+        /// センサカメラの投影を vehicle_profile のカメラ幾何に合わせる (vehicle_sim の OpenCV 描画と同じ)。
+        /// 歪みありのときは、歪みの逆写像が参照する範囲 render_tan_* をピンホールで描き (非対称・非正方の off-axis 透視)、
+        /// SensorPost が出力画素ごとに歪みを解いてサンプルする。古い course.json は fov_deg の正方ピンホール。
+        /// </summary>
+        public static void ApplyIntrinsics(Camera cam, CameraData c)
+        {
+            if (c.HasIntrinsics)
+            {
+                float n = cam.nearClipPlane;
+                // 正規化 y は下向き、Unity のビュー空間は上向きなので上下を入れ替える
+                cam.projectionMatrix = Matrix4x4.Frustum(
+                    c.render_tan_x0 * n, c.render_tan_x1 * n,
+                    -c.render_tan_y1 * n, -c.render_tan_y0 * n, n, cam.farClipPlane);
+                return;
+            }
+            // vehicle_sim と同じピンホール: 水平画角 fov → 焦点距離 f → 垂直画角
+            float f = (c.width * 0.5f) / Mathf.Tan(c.fov_deg * 0.5f * Mathf.Deg2Rad);
+            cam.fieldOfView = 2f * Mathf.Atan((c.height * 0.5f) / f) * Mathf.Rad2Deg;
+            cam.aspect = (float)c.width / c.height;
+        }
+
+        /// 歪み r(1 + k1 r² + k2 r⁴) が単調に増える最大の r² (cam_geom.r_max と同じ)。単調なら大きな値
+        static float MonotonicR2(float k1, float k2)
+        {
+            // d/dr = 1 + 3 k1 s + 5 k2 s² (s = r²) が 0 になる最小の正の s
+            const float kInf = 1e6f;
+            if (Mathf.Abs(k2) < 1e-12f) return k1 < 0f ? -1f / (3f * k1) : kInf;
+            float a = 5f * k2, b = 3f * k1, disc = b * b - 4f * a;
+            if (disc < 0f) return kInf;
+            float sq = Mathf.Sqrt(disc), s1 = (-b - sq) / (2f * a), s2 = (-b + sq) / (2f * a);
+            float best = kInf;
+            if (s1 > 0f) best = Mathf.Min(best, s1);
+            if (s2 > 0f) best = Mathf.Min(best, s2);
+            return best;
+        }
+
+        void ApplyRealismParams()
+        {
+            var r = m_Real;
+            int ss = Mathf.Max(1, r.supersample);
+            var c = m_Course.Data.camera;
+            if (c.HasIntrinsics)
+            {
+                m_PostMat.SetFloat("_Distort", 1f);
+                m_PostMat.SetVector("_Intr", new Vector4(c.fx, c.fy, c.cx, c.cy));
+                m_PostMat.SetVector("_Dist", new Vector4(c.k1, c.k2, MonotonicR2(c.k1, c.k2), 0f));
+                m_PostMat.SetVector("_Tan", new Vector4(c.render_tan_x0, c.render_tan_x1, c.render_tan_y0, c.render_tan_y1));
+                m_PostMat.SetVector("_OutSize", new Vector4(c.width, c.height, 0f, 0f));
+            }
+            else m_PostMat.SetFloat("_Distort", 0f);
+            m_PostMat.SetFloat("_Vignette", r.vignette);
+            m_PostMat.SetFloat("_BlurPx", r.blur_px * ss);
+            m_PostMat.SetFloat("_Gamma", r.gamma);
+            m_PostMat.SetFloat("_Noise", r.noise);
+            m_PostMat.SetFloat("_PostDark", r.post_dark);
+            var p = r.posts ?? new float[0];
+            m_PostMat.SetVector("_Post0", p.Length >= 3 ? new Vector4(p[0], p[1], p[2], 0.006f) : new Vector4(-1, -1, 2, 0.001f));
+            m_PostMat.SetVector("_Post1", p.Length >= 6 ? new Vector4(p[3], p[4], p[5], 0.006f) : new Vector4(-1, -1, 2, 0.001f));
         }
 
         void BuildViewCamera()
@@ -409,6 +501,15 @@ namespace Minicar
         {
             var cam = m_Course.Data.camera;
             double x = S(F.X), y = S(F.Y), yaw = S(F.Yaw);
+            double stamp = S(F.StampSec) + S(F.StampNsec) * 1e-9;
+            if (!double.IsNaN(m_LastStamp) && stamp - m_LastStamp > 1e-4 && stamp - m_LastStamp < 0.5)
+            {
+                double dy = yaw - m_LastYaw;
+                while (dy > Math.PI) dy -= 2 * Math.PI;
+                while (dy < -Math.PI) dy += 2 * Math.PI;
+                m_YawRateAbs = (float)Math.Abs(dy / (stamp - m_LastStamp));
+            }
+            m_LastYaw = yaw; m_LastStamp = stamp;
 
             // 車体 (表示) は UpdateVisuals が毎フレーム滑らかに置く。センサカメラはこの stamp の姿勢そのまま
             m_SensorCam.transform.SetPositionAndRotation(
@@ -464,8 +565,16 @@ namespace Minicar
                     RosFrame.YawPitch(m_RivalState[(int)F.Yaw], c.pitch_deg * Mathf.Deg2Rad));
                 m_RivalCam.Render();
             }
+            if (m_PostMat != null)
+            {
+                int ss = Mathf.Max(1, m_Real.supersample);
+                m_PostMat.SetFloat("_Exposure", m_Exposure);
+                m_PostMat.SetFloat("_Seed", (float)(Time.unscaledTimeAsDouble % 97.0));
+                m_PostMat.SetFloat("_MotionPx", m_Real.motion_px_per_rad_s * m_YawRateAbs * ss);
+                Graphics.Blit(m_Rt, m_PostRt, m_PostMat);
+            }
             m_ReadbackBusy = true;
-            AsyncGPUReadback.Request(m_Rt, 0, TextureFormat.RGB24, req => OnReadback(req, stamp));
+            AsyncGPUReadback.Request(SensorOutput, 0, TextureFormat.RGB24, req => OnReadback(req, stamp));
         }
 
         void OnReadback(AsyncGPUReadbackRequest req, TimeMsg stamp)
@@ -487,6 +596,16 @@ namespace Minicar
                     m_Out[oo + 2] = src[so];
                 }
             }
+            if (m_PostMat != null && m_Real.exposure_target > 0f)
+            {
+                // 自動露出の模擬: 平均輝度が目標に近づくよう一次遅れでゲインを動かす (暗幕付近で全体が持ち上がる)
+                long sum = 0; int n = outH * w * 3;
+                for (int i = 0; i < n; i += 9) sum += m_Out[i];
+                float mean = sum / (float)(n / 9);
+                float want = m_Exposure * m_Real.exposure_target / Mathf.Max(8f, mean);
+                float a = Mathf.Clamp01((1f / Mathf.Max(1f, c.rate_hz)) / Mathf.Max(0.05f, m_Real.exposure_tau_s));
+                m_Exposure = Mathf.Clamp(m_Exposure + (want - m_Exposure) * a, 0.4f, 3.0f);
+            }
             var msg = new ImageMsg(new HeaderMsg(stamp, "camera"), (uint)outH, (uint)w, "bgr8", 0, (uint)(w * 3), m_Out);
             m_Ros.Publish(kImageTopic, msg);
             m_Published++;
@@ -506,19 +625,20 @@ namespace Minicar
             }
             if (m_RvizMode && !m_FullSensorView)
             {
-                var cams = new List<(Texture, string)> { (m_Rt, m_RivalState != null ? $"{m_OwnLabel}  /camera/image_raw" : "CameraView  /camera/image_raw") };
+                var cams = new List<(Texture, string)> { (SensorOutput, m_RivalState != null ? $"{m_OwnLabel}  /camera/image_raw" : "CameraView  /camera/image_raw") };
                 if (m_RivalState != null) cams.Add((m_RivalRt, $"{m_RivalLabel}  camera (view only)"));
                 m_Rviz.OnGUI(cams, Mathf.Clamp(m_Course.Data.camera.crop_top_frac, 0f, 0.6f));
             }
             else if (m_FullSensorView)
             {
-                GUI.DrawTexture(new Rect(0, 0, Screen.width, Screen.height), m_Rt, ScaleMode.ScaleToFit, false);
+                GUI.DrawTexture(new Rect(0, 0, Screen.width, Screen.height), SensorOutput, ScaleMode.ScaleToFit, false);
             }
             else if (m_Layout == Layout.Chase)
             {
-                float s = Mathf.Max(1f, Mathf.Floor(Screen.height * 0.45f / m_Rt.height));
-                var r = new Rect(10, Screen.height - m_Rt.height * s - 10, m_Rt.width * s, m_Rt.height * s);
-                GUI.DrawTexture(r, m_Rt, ScaleMode.StretchToFill, false);
+                var so = SensorOutput;
+                float s = Mathf.Max(1f, Mathf.Floor(Screen.height * 0.45f / so.height));
+                var r = new Rect(10, Screen.height - so.height * s - 10, so.width * s, so.height * s);
+                GUI.DrawTexture(r, so, ScaleMode.StretchToFill, false);
             }
             string state = m_State == null ? "waiting /sim/render_state" : $"sim t={S(F.SimTime):F1}s";
             GUI.Label(new Rect(Screen.width - 520, 10, 510, 22),
@@ -540,6 +660,7 @@ namespace Minicar
         void OnDestroy()
         {
             if (m_Rt != null) m_Rt.Release();
+            if (m_PostRt != null) m_PostRt.Release();
             if (m_RivalRt != null) m_RivalRt.Release();
         }
     }

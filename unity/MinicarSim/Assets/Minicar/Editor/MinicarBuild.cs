@@ -48,6 +48,10 @@ namespace Minicar.EditorTools
             Save(new Material(Shader.Find("Unlit/Texture")), "Mat_Unlit");
             // 頂点色で塗る (走行軌跡・凡例バー)。Sprites/Default は両面・ライティングなし
             Save(new Material(Shader.Find("Sprites/Default")), "Mat_VertexColor");
+            // 車載カメラの後処理 (Assets/Minicar/Shaders/SensorPost.shader)。course.json の realism.enable で使う
+            var post = Shader.Find("Minicar/SensorPost");
+            if (post == null) Debug.LogError("[MinicarBuild] Minicar/SensorPost shader not found");
+            else Save(new Material(post), "Mat_SensorPost");
         }
 
         static void Save(Material m, string name)

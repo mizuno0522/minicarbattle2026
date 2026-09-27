@@ -1,0 +1,50 @@
+#!/bin/bash
+# 青 (MPPI・Jetson) 対 ゴースト (記録した黄の走りの再生) の 2 台レース。PC 側。
+#   ./unity/race_ghost.sh [周回数]            # 既定のゴースト: unity/ghosts/yellow_pp_safe_line3.csv
+#   GHOST_CSV=<race2_pose_82.csv など> RECORD=~/Videos/x.mp4 ./unity/race_ghost.sh 3
+# ゴースト = race2.sh が記録した相手の走り (race2_pose_<ドメイン>.csv の自車列) を /sim/rival_state として再生する。
+# 毎回同じ相手なので、MPPI の修正を同じ条件で比べられる。相手の走行スタックは動かさない。
+# 青の sim はドメイン 81 (race_physics:=true)。Jetson の vehicle_stack (ROS_DOMAIN_ID=81) を待ってスタート。DDS は有線に向けておく。
+LAPS="${1:-3}"; D=81; REPO="$(cd "$(dirname "$0")/.." && pwd)"; LOG=$HOME/.ros/log; mkdir -p "$LOG"
+export PYTHONNOUSERSITE=1
+export RACE_POSE_LOG="${RACE_POSE_LOG:-$LOG/race2_pose}"
+source /opt/ros/humble/setup.bash; source "$REPO/jetson/ros_ws/install/setup.bash"; source "$HOME/ros2_unity_ws/install/setup.bash"
+GHOST_CSV="${GHOST_CSV:-$REPO/unity/ghosts/yellow_pp_safe_line3.csv}"
+PIDS=()
+cleanup() {
+  trap - INT TERM
+  ROS_DOMAIN_ID=$D timeout 5 ros2 topic pub -1 /run std_msgs/Bool "data: false" >/dev/null 2>&1
+  [ -n "${UNITY_PID:-}" ] && kill -TERM "$UNITY_PID" 2>/dev/null
+  kill -INT "${PIDS[@]}" 2>/dev/null
+  for _ in $(seq 20); do kill -0 "${PIDS[@]}" 2>/dev/null || break; sleep 0.5; done
+  kill -9 "${PIDS[@]}" 2>/dev/null
+}
+trap 'cleanup; exit 0' INT TERM
+echo "青 (MPPI) の sim を PC で起動: ドメイン $D。相手はゴースト ($(basename $GHOST_CSV))"
+ROS_DOMAIN_ID=$D ros2 launch minicar_sim sim_host.launch.py race_physics:=true rviz:=false use_lidar:=true narrow_divider:=true arrow_dir:=center \
+  unity_player:=none use_camera:=true camera_backend:=unity start_offset_m:=${BLUE_AHEAD_M:-2.047} > "$LOG/race2_blue.log" 2>&1 &
+PIDS+=($!)
+ROS_DOMAIN_ID=$D ros2 run minicar_sim ghost_replay.py "$GHOST_CSV" > "$LOG/race2_ghost.log" 2>&1 &
+PIDS+=($!)
+REC_ARGS=()
+[ -n "${RECORD:-}" ] && REC_ARGS=(-record "$RECORD" -recordfps 30 -recordwidth "${RECORD_WIDTH:-1280}" -recordfrom countdown)
+"${PLAYER:-$REPO/unity/MinicarSim/Build/MinicarSim.x86_64}" -rosip 127.0.0.1 -ownlabel "BLUE (MPPI)" -rivallabel "GHOST (PP)" \
+  -laps "$LAPS" "${REC_ARGS[@]}" ${UNITY_ARGS:-} -logFile "$LOG/race2_unity.log" &
+UNITY_PID=$!; PIDS+=($UNITY_PID)
+echo "Jetson の車両スタック (ドメイン $D の /behavior/state) を待つ (最大 30 分)"
+ROS_DOMAIN_ID=$D timeout 1800 bash -c 'until ros2 topic info /behavior/state 2>/dev/null | grep -q "Publisher count: [1-9]"; do sleep 2; done'
+echo "Jetson を検出"
+ROS_DOMAIN_ID=$D timeout 20 ros2 topic echo --once /behavior/state >/dev/null 2>&1
+ROS_DOMAIN_ID=$D timeout 30 ros2 topic echo --once /camera/image_raw --no-arr >/dev/null 2>&1
+sleep 2
+echo "スタート! (カウントダウン 5 秒)"
+python3 "$REPO/jetson/ros_ws/src/minicar_sim/scripts/race_start.py" $D
+ROS_DOMAIN_ID=$D ros2 topic echo /rosout rcl_interfaces/msg/Log --field msg 2>/dev/null | grep --line-buffered -E "LAP [0-9]+ 完了|予選終了" > "$LOG/race2_blue_jetson.log" &
+PIDS+=($!)
+echo "走行中 ($LAPS 周)"
+until grep -q "予選終了" "$LOG/race2_blue_jetson.log"; do sleep 1; done
+echo ""; echo "=== 結果 ==="
+printf "青 (MPPI): "; grep "予選終了" "$LOG/race2_blue_jetson.log" | sed 's/.*=== //; s/ ===//'
+echo "(記録のゴースト: 黄 PP safe 38.70 s)"
+while kill -0 "$UNITY_PID" 2>/dev/null; do sleep 1; done
+cleanup
