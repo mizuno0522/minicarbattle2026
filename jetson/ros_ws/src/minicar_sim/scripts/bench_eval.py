@@ -54,7 +54,7 @@ QUALIFY_PENALTY_S = 5.0     # 予選: 手動復帰 1 回につき +5 秒
 
 class BenchEval(Node):
 
-    def __init__(self, target_laps, warmup, divider, shortcut=True):
+    def __init__(self, target_laps, warmup, divider, shortcut=True, route_file='route.yaml'):
         super().__init__('bench_eval')
         # ★ 経路で全長が違う (ショートカット 28.27m / 外周 38.07m)。
         #   ここを間違えると周回数の数え方がずれ、外周が 26% 速く見える。
@@ -69,7 +69,7 @@ class BenchEval(Node):
         try:
             import yaml
             from ament_index_python.packages import get_package_share_directory
-            rp = os.path.join(get_package_share_directory('minicar_planning'), 'config', 'route.yaml')
+            rp = os.path.join(get_package_share_directory('minicar_planning'), 'config', route_file)
             with open(rp) as f:
                 self.lap_len = float(yaml.safe_load(f)['shortcut' if shortcut else 'outer']['total_length_m'])
             self.lap_len_src = 'route.yaml'
@@ -344,10 +344,11 @@ def main():
     ap.add_argument('--no-shortcut', action='store_true',
                     help='②坂道ショートカットを使わない外周経路 (全長が違う)')
     ap.add_argument('--out', default='/tmp/bench_run.json')
+    ap.add_argument('--route-file', default='route.yaml', help='周回計数に使う参照線 (profile:=attack なら route_attack.yaml)')
     a = ap.parse_args()
 
     rclpy.init()
-    n = BenchEval(a.laps, a.warmup, not a.no_divider, not a.no_shortcut)
+    n = BenchEval(a.laps, a.warmup, not a.no_divider, not a.no_shortcut, route_file=a.route_file)
     t_end = time.monotonic() + a.timeout
     while rclpy.ok() and time.monotonic() < t_end:
         rclpy.spin_once(n, timeout_sec=0.1)

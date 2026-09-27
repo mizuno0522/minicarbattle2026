@@ -1,12 +1,23 @@
 # Q-attack プロファイル (設計記録 v2.19「予選構成の二本立て」)。
 # planning.yaml の上に重ねる差分。Q-safe の planning.yaml には触らない。
-# 切替は起動引数 profile:=safe|attack (sim.launch.py / race.launch.py)。
+# 切替は起動引数 profile:=safe|attack (sim.launch.py / race.launch.py)。control_/fusion_<profile>.yaml も同時に重なる。
 #
-# 2026-09-26 採用 (現在地 #52): 二段の刻み 0.10 × 10 + 0.30 × 5 = 先読み 2.5 m (N 15・計算量同じ)。
-#   現行速度の sim A/B (交互 nocam 4 本ずつ): 3 周 −0.8 s (4 組とも)、cte p95・壁余裕・車体外周は同等、
-#   LiDAR なし −0.7 s で車体外周 0.16 → 0.20 m、耐久 60 周 救済0・接触0。舵ジッタ +5 %。
-#   ハーネス (高速前提) でも cte p95 0.153 → 0.079 (rollout の加減速をプラントに合わせた条件)。
+# 2026-09-26 採用 (現在地 #52・#53): 二段の刻み 0.10 × 10 + 0.30 × 5 = 先読み 2.5 m (N 15・計算量同じ)。
+#   現行速度の sim A/B で 3 周 −0.8 s (4 組とも)、段 2 の一式 76 本 救済0・接触0。
+# 2026-09-27 採用 (現在地 #56): Jetson 側の縦方向の一式 D′ (docs/sub8_2026-09-26_report.md、config_D.md)。
+#   sim で 12.68 → 10.8 s/周 (交互 12 本 救済0・接触0)。★decel 6.0 と a_y 7.2 は sim の μ 0.85 前提 ──
+#   実車へは 10/10 の a_dec 実測 (5.00 m 全開制動) で置き換えてから。
+local_planner:
+  ros__parameters:
+    decel: 6.0                      # 2.5 → 6.0 (D′ 最大の効き)
 mppi_controller:
   ros__parameters:
-    arc_step2_m: 0.30
+    arc_step2_m: 0.30               # 二段の刻み (#52)
     n_steps1: 10
+    decel: 6.0                      # 2.5 → 6.0 (D′)
+    speed_lead_s: 0.35              # 縦の一次遅れ τ の補償 (D′)
+    use_route_speed_cap: true       # 場所ごとの速度上限を使う (D′)
+route_guide:
+  ros__parameters:
+    route_file: route_attack.yaml   # 最初のヘアピン〜坂道手前だけ引き直した線 (D′ の route_loc_hp1)
+    speed_zones: '9.0,4.4,10.0,5.5,1.7'   # ④の北西の角を 1.7 m/s (D′)

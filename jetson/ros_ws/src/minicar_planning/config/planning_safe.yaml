@@ -1,7 +1,17 @@
 # Q-safe プロファイル (設計記録 v2.19「予選構成の二本立て」)。
-# planning.yaml の上に重ねる差分。安全側は「何も変えない」を明示する。
+# planning.yaml の上に重ねる差分。安全側は「何も変えない」を明示する (値は planning.yaml と同じ)。
 # 切替は起動引数 profile:=safe|attack (sim.launch.py / race.launch.py)。
+local_planner:
+  ros__parameters:
+    decel: 2.5
 mppi_controller:
   ros__parameters:
     arc_step2_m: 0.0      # 二段の刻みなし (先読み 0.10 × 15 = 1.5 m)
     n_steps1: 0
+    decel: 2.5
+    speed_lead_s: 0.0
+    use_route_speed_cap: false
+route_guide:
+  ros__parameters:
+    route_file: route.yaml
+    speed_zones: ''

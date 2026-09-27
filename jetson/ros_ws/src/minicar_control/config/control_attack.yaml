@@ -1,0 +1,7 @@
+# Q-attack プロファイル (control 側の差分。control.yaml の上に重ねる。切替は profile:=attack)。
+# 2026-09-27 (現在地 #56、Jetson 側の D′): 直線で 2.55 m/s に頭打ちだったスロットル上限を外し、
+# 制動時に速度 PI の積分をリセットして 1 周目のヘアピンで止まりきれない崩れを塞ぐ (代償 約 0.1 s)。
+cmd_arbiter:
+  ros__parameters:
+    max_throttle: 1.0               # 0.85 → 1.0
+    speed_i_reset_on_brake: true

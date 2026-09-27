@@ -1,0 +1,5 @@
+# Q-safe プロファイル (control 側。何も変えないことを明示。値は control.yaml / コードの既定と同じ)。
+cmd_arbiter:
+  ros__parameters:
+    max_throttle: 0.85
+    speed_i_reset_on_brake: false

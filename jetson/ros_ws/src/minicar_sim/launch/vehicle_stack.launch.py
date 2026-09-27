@@ -66,6 +66,11 @@ def generate_launch_description():
     profile_params = PathJoinSubstitution([
         get_package_share_directory('minicar_planning'), 'config',
         ['planning_', LaunchConfiguration('profile'), '.yaml']])
+    control_profile_params = PathJoinSubstitution([
+        ctrl_pkg, 'config', ['control_', LaunchConfiguration('profile'), '.yaml']])
+    fusion_profile_params = PathJoinSubstitution([
+        get_package_share_directory('minicar_fusion'), 'config',
+        ['fusion_', LaunchConfiguration('profile'), '.yaml']])
     fusion_params = os.path.join(
         get_package_share_directory('minicar_fusion'), 'config', 'fusion.yaml')
 
@@ -144,7 +149,7 @@ def generate_launch_description():
         # fusion:=false で両方止め、反応制御だけの構成に戻せる (A/B 用)。
         Node(package='minicar_fusion', executable='sensor_fusion.py',
              name='sensor_fusion', output='screen',
-             parameters=[fusion_params],
+             parameters=[fusion_params, fusion_profile_params],
              condition=IfCondition(use_fusion)),
         # 大域走路 (ルート) の参照。分岐でどちらへ行くか / 逆走していないかは
         # ローカルな見えだけでは決まらないので、コース図から起こしたルートと
@@ -187,7 +192,7 @@ def generate_launch_description():
 
         # 制御は本物
         Node(package='minicar_control', executable='cmd_arbiter.py',
-             name='cmd_arbiter', output='screen', parameters=[ctrl_params]),
+             name='cmd_arbiter', output='screen', parameters=[ctrl_params, control_profile_params]),
         Node(package='minicar_control', executable='lane_follow_controller.py',
              name='lane_follow_controller', output='screen', parameters=[ctrl_params]),
         Node(package='minicar_control', executable='wall_follow_controller.py',

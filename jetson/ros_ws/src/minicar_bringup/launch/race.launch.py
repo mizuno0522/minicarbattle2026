@@ -146,7 +146,8 @@ def generate_launch_description():
         # 測距 (LiDAR/ToF/超音波) + カメラ + IMU を融合して、姿勢・自己位置と
         # ローカル占有格子を作る。スキャンマッチングは LiDAR がある時だけ。
         include(fus, 'fusion.launch.py',
-                {'use_scan_matching': use_lidar},
+                {'use_scan_matching': use_lidar,
+                 'profile': LaunchConfiguration('profile')},
                 condition=IfCondition(use_fusion)),
 
         # 大域走路の参照 + その格子の上で経路を引くローカルプランナ。

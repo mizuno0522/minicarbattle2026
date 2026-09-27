@@ -1,0 +1,5 @@
+# Q-attack プロファイル (fusion 側の差分。fusion.yaml の上に重ねる。切替は profile:=attack)。
+# 2026-09-27 (現在地 #56、Jetson 側の D′): 鮮度係数 data_health が正常時でも 0.93 で全区間 7 % 遅かったのに猶予を与える。
+sensor_fusion:
+  ros__parameters:
+    health_age_grace_s: 0.10

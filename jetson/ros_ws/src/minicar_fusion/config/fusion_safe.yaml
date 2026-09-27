@@ -1,0 +1,4 @@
+# Q-safe プロファイル (fusion 側。何も変えないことを明示)。
+sensor_fusion:
+  ros__parameters:
+    health_age_grace_s: 0.0

@@ -105,6 +105,8 @@ def run_one(name, args, laps, timeout, tag):
             cmd.append('--no-divider')
         if args.get('use_shortcut', 'true') == 'false':
             cmd.append('--no-shortcut')
+        if args.get('profile', 'safe') == 'attack':      # 周回計数は profile の参照線の実長で
+            cmd += ['--route-file', 'route_attack.yaml']
         subprocess.run(cmd, capture_output=True, timeout=timeout + 90)
     except subprocess.TimeoutExpired:
         pass

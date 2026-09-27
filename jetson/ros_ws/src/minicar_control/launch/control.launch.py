@@ -37,6 +37,7 @@ def _nodes(context):
     prof = context.launch_configurations.get('profile', 'safe').strip() or 'safe'
     profile_params = os.path.join(
         get_package_share_directory('minicar_planning'), 'config', f'planning_{prof}.yaml')
+    ctrl_profile = os.path.join(pkg, 'config', f'control_{prof}.yaml')
 
     use_parking = LaunchConfiguration('use_parking')
     use_opponent = LaunchConfiguration('use_opponent')
@@ -48,7 +49,7 @@ def _nodes(context):
 
     return [
         Node(package='minicar_control', executable='cmd_arbiter.py',
-             name='cmd_arbiter', output='screen', parameters=[params, arb_over]),
+             name='cmd_arbiter', output='screen', parameters=[params, ctrl_profile, arb_over]),
 
         Node(package='minicar_control', executable='lane_follow_controller.py',
              name='lane_follow_controller', output='screen',

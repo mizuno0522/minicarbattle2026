@@ -11,7 +11,7 @@ import os
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
@@ -30,9 +30,13 @@ def generate_launch_description():
                               description='LiDAR と既知の壁地図で自己位置を補正する '
                                           '(LiDAR 非搭載時は false)'),
 
+        DeclareLaunchArgument('profile', default_value='safe',
+                              description='予選構成 safe|attack (fusion_<profile>.yaml を重ねる)'),
         Node(package='minicar_fusion', executable='sensor_fusion.py',
              name='sensor_fusion', output='screen',
              parameters=[params,
+                         PathJoinSubstitution([pkg, 'config',
+                                               ['fusion_', LaunchConfiguration('profile'), '.yaml']]),
                          {'use_scan_matching': ParameterValue(
                              use_scan_matching, value_type=bool)}]),
     ])
