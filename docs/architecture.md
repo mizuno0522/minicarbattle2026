@@ -116,6 +116,7 @@ BTが `/active_controller` に名前を publish し、
 | `/imu/vibration_rms` | `Float32` | z軸加速度の高周波RMS (でこぼこ道検出) |
 | `/imu/lateral_accel` | `Float32` | 横加速度 (スリップ判定の補助) |
 | `/odom` `/distance` | `Odometry` / `Float64` | デッドレコニング |
+| `/fusion/odom` `/fusion/distance` | `Odometry` / `Float64` | ✎ 走行系が読む自己位置・走行距離 (LiDAR スキャンマッチ補正、空転を除いた速度の積分) |
 | `/lap_count` `/lap_progress` | `Int32` / `Float32` | 周回 |
 
 ### 知覚層
@@ -203,26 +204,35 @@ BTが `/active_controller` に名前を publish し、
   縮退の不変量 + 陽性対照)、`tools/mppi_cost_decomp.py` (コスト分解)、
   `tools/bench_mppi.py` ((K,N) 掃引の solve 時間)。
 
-### 対地速度とスリップ率 (④ 低μ路)
+### 速度・スリップ率・自己位置 (✎ 2026-09-28 改訂)
 
 ```
-camera → lane_detector ─BEV位相相関→ /perception/ground_speed ┐
-                                                              ├→ surface_estimator
-Arduino RPM → arduino_bridge → /vehicle_status.wheel_speed ───┘
-                                                              ↓
-                                        slip = (v_wheel - v_ground) / v_wheel
-                                                              ↓
-                            ┌─────────────────────────────────┴──────────────┐
-                            ↓                                                ↓
-              cmd_arbiter (トラクション制御)              odometry_node (距離補正)
+/imu/data_raw (前後・横加速度) ─┐
+/imu/yaw_rate ──────────────────┤
+/sensors/wheel_distance ────────┼→ sensor_fusion の速度観測器 → /fusion/state.speed_mps・slip_ratio
+LiDAR スキャンマッチ (壁地図) ──┘        │                          ├→ cmd_arbiter (速度 PI の帰還・TC は surface 経由)
+                                          │                          └→ surface_estimator (滑り率 → 低μ路・TC)
+                                          └→ /fusion/odom (位置は LiDAR 補正込み)・/fusion/distance
+                                               ├→ route_guide・mppi・BT (位置・速度・スタック判定)
+                                               └→ lap_counter・zone_estimator (走行距離)
 ```
 
-BEVは地面の正射投影なので、連続フレーム間の縦方向シフトが
-そのまま対地移動距離になる。追加のセンサなしでスリップ率が取れる。
+- **速度はカメラを使わない。** IMU の前後加速度で予測し、車輪速は予測に近いときだけ採用する
+  (空転・滑走中の車輪速は捨てる)。旋回中 (|ヨーレート| > 0.6 rad/s) は 速度 = 横加速度 / ヨーレート で補正し、
+  スキャンマッチの進行方向の補正量でも直す。前後加速度は ±8 m/s² で頭打ち (衝突の衝撃を積まない)。
+- **滑り率** = 1 − 融合速度 / 車輪速。トラクション制御 (cmd_arbiter) と低μ路の判定 (surface_estimator) の入力。
+  全開加速の空転は路面に依らず起きるので、低μ路の判定はスロットル 0.9 以下のときだけ (`slip_latch_max_throttle`)。
+- **坂道の判定** (加速度計のピッチ) は、前後の加減速が 0.8 m/s² を超える間は保留する (加速を傾きと取り違える)。
+- **自己位置**: `/odom` (odometry_node) は車輪距離＋IMU の推測航法で、空転で多く数える。走行系は
+  `/fusion/odom` (LiDAR スキャンマッチで補正、sim で誤差 p95 約 0.25 m) を読む。`/distance` ではなく `/fusion/distance`。
+- **カメラの対地速度** (lane_detector の BEV 位相相関) は走行に使わない (`/camera_debug/perception/ground_speed`)。
+  トンネル内は画像が取れず、速いと 1 フレームのずれが測れる範囲を超えてほぼ 0 を出す。
+- **カメラの役目**: 予選はデバッグ録画だけ (`camera_for_driving:=false`、race.launch が mode:=qualify で設定。
+  検出器の出力は `/camera_debug/`)。決勝で走行に入るのは `/arrow_sign`・`/opponent_info`・`/parking_target` だけ。
 
-トンネル内など画像が使えない場面では、
-旋回中の「車輪速から期待される横加速度 v·ω」と
-IMU実測の横加速度の比から間接的に推定する (信頼度0.45)。
+以前 (〜9/27) は sim が真値の `/odom`・対地速度・ピッチを車両スタックに渡していたので、上の穴はどれも sim では見えていなかった。
+sim は `truth_topics:=false` (既定) で真値を `/sim/odom_truth`・`/sim/distance_truth` (採点・表示専用) にだけ出し、
+車両スタック側は実機と同じ imu_filter_node・odometry_node で推定する。
 
 ### 区間推定 (zone_estimator)
 
