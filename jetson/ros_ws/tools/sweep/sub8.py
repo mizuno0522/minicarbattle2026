@@ -4,7 +4,9 @@
 
   python3 tools/sweep/sub8.py X <label> [scen] [reps] file:section.key=val ...
 
-  file は planning / control / sim / fusion / perception、参照線の差し替えは route:file=<yaml>。例: sim:vehicle_sim.max_speed_mps=5.0
+  file は planning / control / sim / fusion / perception と profile の差分 (planning_attack など)。
+  ★ profile:=safe (既定) では *_safe.yaml が最後に重なり、planning.yaml 等への上書きを打ち消す。
+  参照線の差し替えは route:file=<yaml>。例: sim:vehicle_sim.max_speed_mps=5.0
   run ごとに 3 つの yaml をバックアップから戻してから上書きし、最後に必ず戻す。
   各 run で地上真値の速度トレースを scratchpad/sub8/trace_<tag>.csv に残す。
 結果は scratchpad/sweep/sub8_results.jsonl。済みの (phase,label,scen,i) は飛ばす。
@@ -34,6 +36,13 @@ FILES = {
     'route': f'{WS}/src/minicar_planning/config/route.yaml',
     'fusion': f'{WS}/src/minicar_fusion/config/fusion.yaml',
     'perception': f'{WS}/src/minicar_perception/config/perception.yaml',
+    # profile の差分 (main 7fe4483〜)。launch が最後に重ねるので、safe/attack の値は planning.yaml 等の上書きより勝つ
+    'planning_safe': f'{WS}/src/minicar_planning/config/planning_safe.yaml',
+    'planning_attack': f'{WS}/src/minicar_planning/config/planning_attack.yaml',
+    'control_safe': f'{WS}/src/minicar_control/config/control_safe.yaml',
+    'control_attack': f'{WS}/src/minicar_control/config/control_attack.yaml',
+    'fusion_safe': f'{WS}/src/minicar_fusion/config/fusion_safe.yaml',
+    'fusion_attack': f'{WS}/src/minicar_fusion/config/fusion_attack.yaml',
 }
 BAK = {k: f'{ov.SW}/{os.path.basename(p)}.sub8.bak' for k, p in FILES.items()}
 DIV = dict(use_lidar='true', narrow_divider='true', arrow_dir='center')
