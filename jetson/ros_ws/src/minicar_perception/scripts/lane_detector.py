@@ -77,6 +77,11 @@ class LaneDetector(Node):
         self.declare_parameter('dark_brightness_threshold', 45.0)
         self.declare_parameter('debug_view', False)
         self.declare_parameter('process_rate_hz', 20.0)
+        # 対地速度 (位相相関) の採否。床に模様が無い・画面外の黒い領域が入ると、動かない模様に
+        # 相関してシフト 0 (= 止まっている) を返すので、そういうフレームでは出さない
+        self.declare_parameter('gs_min_texture', 4.0)       # ROI の輝度の標準偏差 (床の模様の強さ) の下限
+        self.declare_parameter('gs_max_shift_frac', 0.33)   # 1 フレームのシフトの上限 (ROI の高さに対する比)
+        self.declare_parameter('gs_min_response', 0.05)     # 相関の山の高さの下限
 
         p = self.get_parameter
         self.lookahead = float(p('lookahead_m').value)
@@ -95,11 +100,16 @@ class LaneDetector(Node):
         self.use_clahe = bool(p('use_clahe').value)
         self.dark_th = float(p('dark_brightness_threshold').value)
         self.debug_view = bool(p('debug_view').value)
+        self.gs_min_tex = float(p('gs_min_texture').value)
+        self.gs_max_frac = float(p('gs_max_shift_frac').value)
+        self.gs_min_resp = float(p('gs_min_response').value)
 
         share = get_package_share_directory('minicar_perception')
         self.bev = load_bev(share, p('bev_file').value,
                             near_x_m=float(p('bev_near_x_m').value),
                             logger=self.get_logger())
+
+        self.gs_roi, self.gs_window = self._ground_speed_roi()
 
         self.bridge = CvBridge()
         self.clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8))
@@ -356,37 +366,59 @@ class LaneDetector(Node):
     # =================================================================
     # 対地速度 (BEV の位相相関)
     # =================================================================
+    def _ground_speed_roi(self):
+        """位相相関に使う帯 (車体前方の中央) を、BEV の有効域 (カメラの画面内) に収める。
+        画面外は黒い固定の領域で、その境目は車が動いても動かないので、入るとシフト 0 に引き寄せられる。"""
+        ones = np.full((self.bev.src_h, self.bev.src_w), 255, np.uint8)
+        valid = self.bev.warp(ones) > 250
+        h, w = valid.shape
+        y0, y1, x0, x1 = int(h * 0.35), int(h * 0.92), int(w * 0.25), int(w * 0.75)
+        while y1 - y0 > 16 and not valid[y1 - 1, x0:x1].all():
+            y1 -= 1                                       # 下端 (車の直前) から画面外を削る
+        while x1 - x0 > 16 and not valid[y0:y1, x0:x1].all():
+            x0 += 1; x1 -= 1
+        if not valid[y0:y1, x0:x1].all():
+            self.get_logger().warn('対地速度: 画面内に収まる帯が取れない。対地速度は出さない')
+            return None, None
+        self.get_logger().info(f'対地速度の帯: 行 {y0}-{y1}・列 {x0}-{x1} (BEV {w}x{h})')
+        return (y0, y1, x0, x1), cv2.createHanningWindow((x1 - x0, y1 - y0), cv2.CV_32F)
+
     def _estimate_ground_speed(self, bev, header):
         """
         BEV は地面を正射投影した画像なので、連続フレーム間の縦方向シフト量が
         そのまま対地移動距離になる。車輪速との差が低μ路のスリップ率になる。
+        床に模様が無い・相関が弱い・シフトが大きすぎるフレームでは出さない (0 を出すと
+        「止まっている」と読まれ、融合の速度と滑り率を壊す)。
         """
+        if self.gs_roi is None:
+            return
         gray = cv2.cvtColor(bev, cv2.COLOR_BGR2GRAY)
-        # 車体前方の帯だけを使う (画面端は歪みと変換外領域が多い)
-        h, w = gray.shape
-        roi = gray[int(h * 0.35):int(h * 0.92), int(w * 0.25):int(w * 0.75)]
-        roi = np.float32(roi)
+        y0, y1, x0, x1 = self.gs_roi
+        roi = np.float32(gray[y0:y1, x0:x1])
 
         t = header.stamp.sec + header.stamp.nanosec * 1e-9
-
-        if self.prev_gray is not None and self.prev_gray.shape == roi.shape:
-            dt = t - self.prev_stamp
-            if 1e-3 < dt < 0.5:
-                try:
-                    # 横シフトは旋回で生じるので使わない。縦シフトのみ見る。
-                    (_, dy), resp = cv2.phaseCorrelate(self.prev_gray, roi)
-                except cv2.error:
-                    dy = 0.0
-                    resp = 0.0
-                # 前進すると地面模様は画像下方向 (+v) へ流れる
-                if resp > 0.05:
-                    speed = (dy / self.bev.ppm) / dt
-                    m = Float32()
-                    m.data = float(speed)
-                    self.pub_speed.publish(m)
-
+        prev, prev_t = self.prev_gray, self.prev_stamp
         self.prev_gray = roi
         self.prev_stamp = t
+        if prev is None or prev.shape != roi.shape:
+            return
+        dt = t - prev_t
+        if not 1e-3 < dt < 0.5:
+            return
+        # 床の模様が弱い (一様な床・暗いトンネル) と、相関の山は雑音か固定の模様で決まる
+        if float(np.std(roi)) < self.gs_min_tex or float(np.std(prev)) < self.gs_min_tex:
+            return
+        try:
+            # 横シフトは旋回で生じるので使わない。縦シフトのみ見る。
+            (_, dy), resp = cv2.phaseCorrelate(prev, roi, self.gs_window)
+        except cv2.error:
+            return
+        if resp < self.gs_min_resp or abs(dy) > self.gs_max_frac * (y1 - y0):
+            return
+        # 前進すると地面模様は画像下方向 (+v) へ流れる
+        m = Float32()
+        m.data = float((dy / self.bev.ppm) / dt)
+        self.pub_speed.publish(m)
 
     # =================================================================
     def _publish_debug(self, bev, free, centers, header):
