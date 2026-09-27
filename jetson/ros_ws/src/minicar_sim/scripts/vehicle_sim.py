@@ -511,6 +511,7 @@ class VehicleSim(Node):
         self.pub_bright = self.create_publisher(Float32, '/camera/brightness', 10)
         self.pub_gs = self.create_publisher(Float32, '/perception/ground_speed', 10)
         self.pub_opp = self.create_publisher(OpponentInfo, '/opponent_info', 10)
+        self.pub_opp_pose = self.create_publisher(Float64MultiArray, '/sim/opponent_pose', 10)
 
         self.tf = TransformBroadcaster(self)
 
@@ -856,7 +857,30 @@ class VehicleSim(Node):
         dmin = d[rows, i]
         nx, ny = ex[rows, i], ey[rows, i]
         nrm = np.where(dmin < 1e-9, 1.0, dmin)
-        return dmin, nx / nrm, ny / nrm
+        return dmin, nx / nrm, ny / nrm, i
+
+    def _crossed_fix(self, px, py, dist, nx, ny, idx):
+        """円の中心が壁の線を越えていたら、法線を元の側へ向け直す。
+
+        最寄り点からの法線は、中心が線を越えた瞬間に向こう側を向く。そのまま
+        押し戻すと壁の向こうへ押し出され、壁を通り抜けた (9/27 夜、トンネル
+        出口とスタート付近の下の壁)。前のステップの中心が線のどちら側に
+        いたかで向きを決め、越えていたら食い込みを 半径 + 距離 とする。
+        """
+        prev = getattr(self, '_disc_prev', None)
+        pen = self.wall_r - dist
+        if prev is None or len(prev) != len(px):
+            return pen, nx, ny
+        w = self.segs
+        for k in range(len(px)):
+            x0, y0, x1, y1 = w[idx[k]]
+            ex, ey = x1 - x0, y1 - y0
+            cur = ex * (py[k] - y0) - ey * (px[k] - x0)
+            old = ex * (prev[k][1] - y0) - ey * (prev[k][0] - x0)
+            if cur * old < 0.0 and dist[k] < self.wall_r:
+                nx[k], ny[k] = -nx[k], -ny[k]
+                pen[k] = self.wall_r + dist[k]
+        return pen, nx, ny
 
     def _resolve_wall_contact(self, dt):
         """
@@ -878,11 +902,12 @@ class VehicleSim(Node):
         offs = self.wall_offsets
         px = [self.x + c * d for d in offs]
         py = [self.y + s * d for d in offs]
-        dist, nx, ny = self._nearest_walls(px, py)
-        pen = self.wall_r - dist
+        dist, nx, ny, idx = self._nearest_walls(px, py)
+        pen, nx, ny = self._crossed_fix(px, py, dist, nx, ny, idx)
         if not np.any(pen > 0.0):
             if self._wall_contact:
                 self._wall_contact = False
+            self._disc_prev = list(zip(px, py))
             return
 
         k_i = max(1e-6, (self.veh_len ** 2 + (2.0 * self.half_w) ** 2) / 12.0)
@@ -928,10 +953,11 @@ class VehicleSim(Node):
             # 押し戻した後の食い込みを取り直す
             px = [self.x + c * d for d in offs]
             py = [self.y + s * d for d in offs]
-            dist, nx, ny = self._nearest_walls(px, py)
-            pen = self.wall_r - dist
+            dist, nx, ny, idx = self._nearest_walls(px, py)
+            pen, nx, ny = self._crossed_fix(px, py, dist, nx, ny, idx)
             if not np.any(pen > 1e-4):
                 break
+        self._disc_prev = list(zip(px, py))
 
         # 重心速度 → 後軸 (base_link) の速度に戻す
         vbx, vby = vcx + w * rcy, vcy - w * rcx
@@ -1064,6 +1090,10 @@ class VehicleSim(Node):
         ly = dx * math.sin(-self.yaw) + dy * math.cos(-self.yaw)
 
         self._opp_world = (ox, oy, math.atan2(ty, tx))
+        # 検証用: 相手の真の位置と、自車との中心間距離 [x, y, yaw, 距離]
+        m = Float64MultiArray()
+        m.data = [float(ox), float(oy), float(self._opp_world[2]), float(math.hypot(dx, dy))]
+        self.pub_opp_pose.publish(m)
         self._opp_rel = {
             'gap': gap, 'lx': lx, 'ly': ly,
             'ahead': gap > 0.0 and lx > 0.0,
@@ -1829,6 +1859,19 @@ class VehicleSim(Node):
                                self.yaw + self.lidar_angles, self.lidar_max)
         if not self._sees_wall['lidar']:          # スキャン面が板の帯の外
             ranges = np.full_like(ranges, self.lidar_max)
+        # 仮想他車の車体 (M-05 0.40 × 0.19 m の四角形) も LiDAR に写す。
+        # 以前は前方超音波にしか反映しておらず、LiDAR だけの障害物検出を試せなかった
+        opp_w = getattr(self, '_opp_world', None) if self.spawn_opp else None
+        if opp_w is not None:
+            ox, oy, oyaw = opp_w
+            co, so = math.cos(oyaw), math.sin(oyaw)
+            corners = [(ox + a * co - b * so, oy + a * so + b * co)
+                       for a, b in ((0.20, 0.095), (0.20, -0.095),
+                                    (-0.20, -0.095), (-0.20, 0.095))]
+            box = [(*corners[k], *corners[(k + 1) % 4]) for k in range(4)]
+            r_opp = raycast_multi(np.asarray(box), sx, sy, self.yaw + self.lidar_angles,
+                                  self.lidar_max)
+            ranges = np.minimum(ranges, r_opp)
 
         # --- /scan (可視化・将来のフルスキャン利用向け) ---
         noisy = ranges + self.rng.normal(0.0, self.noise, size=ranges.shape)
