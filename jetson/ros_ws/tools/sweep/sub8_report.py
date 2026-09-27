@@ -38,8 +38,8 @@ def valid(res):
     return dist >= 0.93 * res.get('laps', 3) * res.get('lap_len_m', 28.3)
 
 
-rows = ['| phase | 構成 | シナリオ | 本数 | 有効 | 安定 | 1周 中央値 [最小〜最大] s | 車体接触 | 壁余裕 min | cte p95 | 負荷 max |',
-        '|---|---|---|---|---|---|---|---|---|---|---|']
+rows = ['| phase | 構成 | シナリオ | 本数 | 有効 | 安定 | 1周 中央値 [最小〜最大] s | 車体接触 | 壁衝突 | 衝突検知 | 壁余裕 min | cte p95 | solve p95 | 負荷 max |',
+        '|---|---|---|---|---|---|---|---|---|---|---|---|---|---|']
 for (ph, lab, scen), rs in groups.items():
     res = [r['result'] for r in rs]
     ok = [x for x in res if valid(x)]
@@ -50,7 +50,10 @@ for (ph, lab, scen), rs in groups.items():
     mn = min((x['min_clearance_m'] for x in ok), default=float('nan'))
     e95 = st.median([x['ref_err_p95'] for x in ok if x.get('ref_err_p95') is not None]) if ok else float('nan')
     ld = max(r['loadavg_start'][0] for r in rs)
-    rows.append(f'| {ph} | {lab} | {scen.replace("qualify_", "")} | {len(rs)} | {len(ok)} | {len(stable)} | {lt} | {bc} | {mn:.3f} | {e95:.3f} | {ld:.1f} |')
+    wh = sum((x or {}).get('wall_hits', 0) or 0 for x in res)
+    col = sum(sum(1 for e in (r.get('stuck') or []) if e.get('kind') == 'collision') for r in rs)
+    sp = st.median([x['mppi_solve_p95_ms'] for x in ok if x.get('mppi_solve_p95_ms') is not None]) if ok else float('nan')
+    rows.append(f'| {ph} | {lab} | {scen.replace("qualify_", "")} | {len(rs)} | {len(ok)} | {len(stable)} | {lt} | {bc} | {wh} | {col} | {mn:.3f} | {e95:.3f} | {sp:.1f} | {ld:.1f} |')
 out = '\n'.join(rows)
 print(out)
 if a.md:
