@@ -14,7 +14,7 @@ from py_trees.common import Status
 
 from minicar_msgs.msg import RaceStatus, ArrowSign, DriveCommand
 
-from controller_names import CTRL_RECOVERY, CTRL_PARKING, CTRL_NONE
+from controller_names import CTRL_RECOVERY, CTRL_PARKING, CTRL_NONE, CTRL_MPPI
 
 
 # =====================================================================
@@ -77,6 +77,13 @@ class IsOpponentAhead(Condition):
             return False
         opp = self.ctx.opponent
         return opp is not None and opp.distance_m <= self.max_distance_m
+
+
+class IsFinishCooldown(Condition):
+    """走行中にゴールした直後で、まだ減速し終えていないか。"""
+
+    def check(self):
+        return self.ctx.finish_cooldown
 
 
 class IsZone(Condition):
@@ -237,6 +244,23 @@ class SetGateDirection(py_trees.behaviour.Behaviour):
 
         self.ctx.set_gate_direction(value)
         return Status.SUCCESS
+
+
+class FinishCoolDown(py_trees.behaviour.Behaviour):
+    """
+    ゴール後、MPPI で端へ寄せながら減速する。止まったら上の条件が外れ、
+    NotRunning の StopVehicle (ディスアーム) に移る。
+    """
+
+    def __init__(self, name, ctx):
+        super().__init__(name)
+        self.ctx = ctx
+
+    def update(self):
+        self.ctx.set_controller(CTRL_MPPI)
+        self.ctx.set_finish_cooldown(self.ctx.finish_side)
+        self.ctx.publish_state('FINISH_COOLDOWN')
+        return Status.RUNNING
 
 
 class IsParkingDone(Condition):

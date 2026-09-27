@@ -159,6 +159,12 @@ class FakeContext:
         self.plan_on_ticks = 3
         self.plan_off_ticks = 6
 
+        # ゴール後の減速 (use_mppi のときだけ枝がある)
+        self._finish_cooldown = False
+        self.finish_side = 0
+        self.mppi_usable = True
+        self.finish_request = None
+
         self.active_controller = ''
         self.gate_direction = 0
         self.state_label = ''
@@ -172,6 +178,11 @@ class FakeContext:
     @property
     def zone_id(self):
         return self._zone
+
+    @property
+    def finish_cooldown(self):
+        # 本体と同じく /run が false なら減速はしない
+        return self.run and self._finish_cooldown
 
     @property
     def race_phase(self):
@@ -208,6 +219,7 @@ class FakeContext:
     def begin_tick(self):
         self.active_controller = ''
         self.gate_direction = 0
+        self.finish_request = None
         self.drive_cmds = []
         self._update_plan_gate()
 
@@ -235,6 +247,9 @@ class FakeContext:
     def set_gate_direction(self, d):
         self.gate_direction = int(d)
 
+    def set_finish_cooldown(self, side):
+        self.finish_request = int(side)
+
     def publish_drive(self, cmd):
         self.drive_cmds.append(cmd)
 
@@ -250,11 +265,12 @@ class FakeContext:
 # テストシナリオ
 # =====================================================================
 def scenario(name, setup, expect_controller=None, expect_state=None,
-             expect_gate=None, expect_disarm=None, ticks=1, verbose=False):
+             expect_gate=None, expect_disarm=None, ticks=1, verbose=False,
+             params=None, expect_finish=None):
     ctx = FakeContext()
     setup(ctx)
 
-    root = build_tree(ctx)
+    root = build_tree(ctx, params)
     tree = py_trees.trees.BehaviourTree(root)
     tree.setup(timeout=1.0)
 
@@ -275,6 +291,8 @@ def scenario(name, setup, expect_controller=None, expect_state=None,
         errors.append(f"state: 期待={expect_state!r} 実際={ctx.state_label!r}")
     if expect_gate is not None and ctx.gate_direction != expect_gate:
         errors.append(f"gate: 期待={expect_gate} 実際={ctx.gate_direction}")
+    if expect_finish is not None and ctx.finish_request != expect_finish:
+        errors.append(f"finish: 期待={expect_finish!r} 実際={ctx.finish_request!r}")
     if expect_disarm is not None:
         got = any(c.disarm for c in ctx.drive_cmds)
         if got != expect_disarm:
@@ -315,6 +333,8 @@ def main():
                 elif k == 'fusion_sources':
                     ctx._fusion_sources = int(v)
                     ctx.fusion = types.SimpleNamespace(range_sources=int(v))
+                elif k == 'finish_cooldown':
+                    ctx._finish_cooldown = bool(v)
                 elif k == 'lane_valid':
                     ctx._lane_valid = v
                     ctx.lane = types.SimpleNamespace(
@@ -335,6 +355,33 @@ def main():
         "レース終了 → 停止 + ディスアーム",
         s(phase=RaceStatus.PHASE_FINISHED), expect_state='IDLE',
         expect_disarm=True, verbose=verbose))
+
+    # --- ゴール後の減速 (use_mppi) ---
+    mppi = {'use_mppi': True}
+    results.append(scenario(
+        "ゴール直後 (use_mppi) → MPPI で端へ寄せて減速、ディスアームしない",
+        s(phase=RaceStatus.PHASE_FINISHED, finish_cooldown=True),
+        expect_controller='mppi', expect_state='FINISH_COOLDOWN',
+        expect_finish=0, expect_disarm=False, params=mppi, verbose=verbose))
+
+    results.append(scenario(
+        "ゴール後の減速が終わった → 停止 + ディスアーム",
+        s(phase=RaceStatus.PHASE_FINISHED, finish_cooldown=False),
+        expect_state='IDLE', expect_finish=None, expect_disarm=True,
+        params=mppi, verbose=verbose))
+
+    results.append(scenario(
+        "ゴール直後でも MPPI が不健全 → 従来どおり即停止",
+        s(phase=RaceStatus.PHASE_FINISHED, finish_cooldown=True,
+          mppi_usable=False),
+        expect_state='IDLE', expect_finish=None, expect_disarm=True,
+        params=mppi, verbose=verbose))
+
+    results.append(scenario(
+        "ゴール直後でも /run が false → 即停止",
+        s(phase=RaceStatus.PHASE_FINISHED, finish_cooldown=True, run=False),
+        expect_state='IDLE', expect_disarm=True, params=mppi,
+        verbose=verbose))
 
     # --- スタック脱出が通常走行より優先されること ---
     results.append(scenario(

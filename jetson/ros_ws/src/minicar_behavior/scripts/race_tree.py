@@ -17,6 +17,7 @@
 ツリー構造:
 
   RaceRoot (Selector)
+   ├─ 0. FinishCoolDown    ゴール直後 (use_mppi のみ) → 端へ寄せて減速、止まったら 1 へ
    ├─ 1. NotRunning        /run が false または走行終了 → 停止 + ディスアーム
    ├─ 2. StuckRecovery     スタック検出 → 自動脱出 (⑨ペナルティ回避)
    ├─ 3. ParkingChallenge  決勝3分経過 → 駐車 (⑧ +2周)
@@ -41,9 +42,9 @@ from minicar_msgs.msg import ZoneState
 from bt_behaviors import (IsRunning, IsStuck, IsParkingPhase, IsParkingDone,
                           IsZone, IsLaneValid, HasArrowDirection, IsFinal,
                           IsOpponentAhead, IsPlanValid, IsFusionHealthy,
-                          IsMppiHealthy,
+                          IsMppiHealthy, IsFinishCooldown,
                           ActivateController, SetGateDirection,
-                          RunRecovery, RunParking, StopVehicle)
+                          RunRecovery, RunParking, StopVehicle, FinishCoolDown)
 from controller_names import (CTRL_LANE_FOLLOW, CTRL_WALL_FOLLOW,
                               CTRL_OVERTAKE, CTRL_PATH_FOLLOW, CTRL_MPPI)
 
@@ -275,7 +276,21 @@ def build_tree(ctx, params=None):
 
     race_drive = _sel("RaceDrive", drive_branches)
 
-    root = _sel("RaceRoot", [
+    # -----------------------------------------------------------------
+    # 0. ゴール後の減速 (use_mppi のみ)
+    #    その場で止めると後続車に追突される (9/27 の 2 台レースで実際に起きた)。
+    #    MPPI で端へ寄せながら減速し、止まったら NotRunning でディスアームする。
+    #    MPPI が不健全なら従来どおり即停止 (Pure Pursuit は端への寄せを知らない)。
+    # -----------------------------------------------------------------
+    top = []
+    if bool(params.get('use_mppi', False)):
+        top.append(_seq("FinishCoolDown", [
+            IsFinishCooldown("IsFinishCooldown", ctx),
+            IsMppiHealthy("IsMppiHealthyFinish", ctx),
+            FinishCoolDown("RunFinishCoolDown", ctx),
+        ]))
+
+    root = _sel("RaceRoot", top + [
         not_running,
         stuck_recovery,
         parking,

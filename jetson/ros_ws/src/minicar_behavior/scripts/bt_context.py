@@ -81,6 +81,13 @@ class BTContext:
         d('plan_min_clearance_m', 0.10)
         d('plan_on_ticks', 3)
         d('plan_off_ticks', 6)
+        # --- ゴール後の減速と端への寄せ ---
+        # 走行中にゴールしたら、その場で止めずに MPPI で端へ寄せながら減速し、
+        # 止まってからディスアームする (止まった車に後続車が追突した: 9/27)。
+        d('finish_side', 0)                 # +1 左 / -1 右 / 0 自動 (MPPI が決める)
+        d('finish_stop_speed', 0.12)        # [m/s] これ未満になったら停止・ディスアーム
+        d('finish_min_s', 0.5)              # 減速を始めてからこれ以上は続ける
+        d('finish_max_s', 5.0)              # これを超えたら速度に関係なく停止
 
         g = node.get_parameter
         self.stuck_speed_th = float(g('stuck_speed_threshold').value)
@@ -107,6 +114,12 @@ class BTContext:
         self._racing_since = None
         self._ever_moved = False
         self._started_prev = False
+        self.finish_side = int(g('finish_side').value)
+        self.finish_stop_speed = float(g('finish_stop_speed').value)
+        self.finish_min_s = float(g('finish_min_s').value)
+        self.finish_max_s = float(g('finish_max_s').value)
+        self._finished_at = None         # 走行中にゴールした時刻 (monotonic)
+        self._finish_done = False        # 減速が終わった (以後は停止のまま)
         self.plan_min_clearance = float(g('plan_min_clearance_m').value)
         self.plan_on_ticks = int(g('plan_on_ticks').value)
         self.plan_off_ticks = int(g('plan_off_ticks').value)
@@ -163,6 +176,7 @@ class BTContext:
         self.pub_recovery_started = node.create_publisher(
             Bool, '/behavior/recovery_started', 10)
         self.pub_stuck = node.create_publisher(Bool, '/behavior/stuck', 10)
+        self.pub_finish = node.create_publisher(Float32, '/behavior/finish_cooldown', 10)
 
         # ---------------- Subscriber ----------------
         node.create_subscription(Bool, '/run', self._cb_run, 10)
@@ -201,6 +215,7 @@ class BTContext:
         # 途中の枝の値が一瞬だけ流れてしまう。
         self.active_controller = ''
         self.gate_direction = 0
+        self.finish_request = None       # このティックでゴール後モードを要求した側
 
     # =================================================================
     # コールバック
@@ -261,6 +276,15 @@ class BTContext:
         self.zone = msg
 
     def _cb_race(self, msg):
+        prev = self.race.phase if self.race is not None else RaceStatus.PHASE_IDLE
+        if msg.phase == RaceStatus.PHASE_FINISHED:
+            # 走行中からのゴールだけ。駐車チャレンジの後は既に止まっている
+            if prev == RaceStatus.PHASE_RACING and self._finished_at is None:
+                self._finished_at = time.monotonic()
+                self._finish_done = False
+        else:
+            self._finished_at = None
+            self._finish_done = False
         self.race = msg
 
     def _cb_parking(self, msg):
@@ -374,6 +398,19 @@ class BTContext:
         if time.monotonic() - self.opponent_time > self.data_timeout:
             return False
         return bool(self.opponent.stable_detected)
+
+    @property
+    def finish_cooldown(self):
+        """ゴール後の減速中か。止まるか時間切れで終わり、以後は False のまま。"""
+        if not self.run or self._finished_at is None or self._finish_done:
+            return False
+        dt = time.monotonic() - self._finished_at
+        if dt > self.finish_max_s or (dt > self.finish_min_s
+                                      and abs(self.speed) < self.finish_stop_speed):
+            self._finish_done = True
+            self.log.info(f"ゴール後の減速を終了 ({dt:.1f} s, v={self.speed:.2f} m/s) → 停止")
+            return False
+        return True
 
     @property
     def is_final(self):
@@ -527,6 +564,7 @@ class BTContext:
         """ティック開始時に出力をリセットし、経路計画の採否を更新する。"""
         self.active_controller = ''
         self.gate_direction = 0
+        self.finish_request = None
         self._update_plan_gate()
 
     def _update_plan_gate(self):
@@ -555,12 +593,22 @@ class BTContext:
         g.data = int(self.gate_direction)
         self.pub_gate.publish(g)
 
+        # ゴール後モードは要求があるティックだけ出す (途絶で MPPI は通常に戻る)
+        if self.finish_request is not None:
+            f = Float32()
+            f.data = float(self.finish_request)
+            self.pub_finish.publish(f)
+
     def set_controller(self, name):
         self.active_controller = name
 
     def set_gate_direction(self, direction):
         """+1: 左へ寄せる / -1: 右へ寄せる / 0: なし"""
         self.gate_direction = int(direction)
+
+    def set_finish_cooldown(self, side):
+        """ゴール後モードを MPPI に要求する。+1 左 / -1 右 / 0 自動。"""
+        self.finish_request = int(side)
 
     def publish_drive(self, cmd: DriveCommand):
         cmd.header.stamp = self.node.get_clock().now().to_msg()

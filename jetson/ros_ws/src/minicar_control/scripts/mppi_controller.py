@@ -13,6 +13,9 @@ publish だけを持つ薄い殻で、以下を行う:
     他車項は恒等的に 0 (コードパスの差はゼロ: M5)
   - 判断層の意図 (/behavior/gate_direction, /overtake/offset) を
     横オフセット 1 本として渡す (権限分離: 判断層は「行くな」しか言えない)
+  - ゴール後 (/behavior/finish_cooldown が来ている間) は、横オフセットを
+    コースの端側に取り、速度上限を一定の減速で 0 まで下げる。
+    その場で急停止すると後続車に追突される (9/27 の 2 台レースで実際に起きた)
   - 自己診断 (/mppi/healthy): solve p95 超過・N_eff 異常・入力欠落で
     False を publish し、BT が path_follow (Pure Pursuit) へ縮退させる
 
@@ -112,6 +115,10 @@ class MppiController(ControllerBase):
         # --- 意図 (判断層からの横オフセット) ---
         d('gate_offset_m', 0.16)
         d('offset_timeout_s', 0.5)
+        # --- ゴール後の減速と端への寄せ (/behavior/finish_cooldown) ---
+        d('finish_offset_m', 0.35)     # 参照線から端側へ寄せる量 (壁項の下限はそのまま効く)
+        d('finish_decel_mps2', 1.5)    # 速度上限を下げる減速度 (急ブレーキにしない)
+        d('finish_turn_rad', 0.3)      # 前方 2 m でこれ以上曲がるなら、そのカーブの外側へ寄せる
         # --- 入力の鮮度と自己診断 ---
         d('map_timeout_s', 0.5)
         d('ref_timeout_s', 0.5)
@@ -174,6 +181,9 @@ class MppiController(ControllerBase):
         self.v_start = float(g('v_start'))
         self.gate_off = float(g('gate_offset_m'))
         self.offset_timeout = float(g('offset_timeout_s'))
+        self.finish_off = float(g('finish_offset_m'))
+        self.finish_decel = float(g('finish_decel_mps2'))
+        self.finish_turn = float(g('finish_turn_rad'))
         self.map_timeout = float(g('map_timeout_s'))
         self.ref_timeout = float(g('ref_timeout_s'))
         self.p95_limit = float(g('solve_p95_limit_ms'))
@@ -197,6 +207,10 @@ class MppiController(ControllerBase):
         self.gate_dir = 0
         self.overtake_offset = 0.0
         self.t_overtake = 0.0
+        self.finish_req = 0            # BT が要求した寄せる側 (+1 左 / -1 右 / 0 自動)
+        self.t_finish = -1e9           # /behavior/finish_cooldown の最終受信時刻
+        self.finish = None             # ゴール後モード中: dict(side, v0, t0)
+        self.v_cmd_prev = 0.0          # 直前に出した速度指令 (ゴール後の減速の出発点)
         self.u_nom = None
         self.speed_est = 0.0
         self.steer_est = 0.0           # 実舵角の推定 (指令の一次遅れ模型)
@@ -222,6 +236,8 @@ class MppiController(ControllerBase):
                                  self.cb_gate, 10)
         self.create_subscription(Float32, '/overtake/offset',
                                  self.cb_overtake, 10)
+        self.create_subscription(Float32, '/behavior/finish_cooldown',
+                                 self.cb_finish, 10)
 
         self.pub_health = self.create_publisher(Bool, '/mppi/healthy', 10)
         self.pub_diag = self.create_publisher(Float32MultiArray,
@@ -305,6 +321,10 @@ class MppiController(ControllerBase):
         self.overtake_offset = float(msg.data)
         self.t_overtake = self._now()
 
+    def cb_finish(self, msg: Float32):
+        self.finish_req = int(round(msg.data))
+        self.t_finish = self._now()
+
     def on_activate(self):
         self.activate_time = self.get_clock().now()
         self.u_nom = None
@@ -319,6 +339,12 @@ class MppiController(ControllerBase):
         ref = [tuple(p) for p in self.ref]
         v_tgt = self._speed_targets(ref)
         offset, corridor = self._intent(now)
+        v_fin = self._finish_cap(now)
+        if v_fin is not None:
+            # 地平はソルバが解ける速さ (v_min) より下げない。実際の指令は下で v_fin に絞る
+            v_tgt = np.minimum(v_tgt, max(v_fin, self.v_min))
+            offset = self.finish['side'] * self.finish_off
+            corridor = mppi_core.DEFAULT_PARAMS['corridor_half_m'] + abs(offset)
         rivals = self._rivals(now)
 
         params = dict(self.core_params)
@@ -367,7 +393,11 @@ class MppiController(ControllerBase):
             if t < self.start_ramp:
                 v = min(v, self.v_start
                         + max(0.0, v - self.v_start) * (t / self.start_ramp))
-        v = max(self.v_min, v)
+        if v_fin is not None:
+            v = min(v, v_fin)          # ゴール後は 0 まで下げてよい (v_min の下限を外す)
+        else:
+            v = max(self.v_min, v)
+        self.v_cmd_prev = v
         steer = float(res.steer_rad)
         if self.steer_ema > 0.0:
             if self.steer_prev is None:
@@ -485,6 +515,53 @@ class MppiController(ControllerBase):
             health = max(0.0, min(1.0, self.fusion.data_health))
             f *= max(self.health_floor, health)
         return f
+
+    def _finish_cap(self, now):
+        """ゴール後モードの速度上限 [m/s]。モード外なら None。
+
+        入った瞬間に寄せる側と速度を固定する (途中で左右が入れ替わると蛇行する)。
+        """
+        if (now - self.t_finish) >= self.offset_timeout:
+            self.finish = None
+            return None
+        if self.finish is None:
+            side = self.finish_req if self.finish_req != 0 else self._finish_side()
+            # 出発点は推定速度と直前の指令の大きい方。推定だけだと、ゴールの瞬間に
+            # 推定が実速度より低く出た (9/27: 推定 0.15、実速度 2.9) とき上限が
+            # 一気に 0 になり、約 5 m/s² の急ブレーキになった
+            v0 = max(self.speed_est, self.v_cmd_prev, 0.0)
+            self.finish = dict(side=side, v0=v0, t0=now)
+            self.get_logger().info(
+                f"ゴール後: {'左' if side > 0 else '右'}の端へ寄せて減速 "
+                f"(v0={v0:.2f} m/s [推定 {self.speed_est:.2f} / 指令 {self.v_cmd_prev:.2f}], "
+                f"{self.finish_decel:.1f} m/s²)")
+        f = self.finish
+        return max(0.0, f['v0'] - self.finish_decel * (now - f['t0']))
+
+    def _finish_side(self):
+        """寄せる側を自動で決める (+1 左 / -1 右)。
+
+        前方 2 m で曲がっているなら、そのカーブの外側 (後続車はイン側を抜ける)。
+        ほぼ直線なら、車体座標の局所地図で寄せた先に余地が大きい側。
+        """
+        p = np.asarray(self.ref)
+        seg = np.diff(p, axis=0)
+        L = np.hypot(seg[:, 0], seg[:, 1])
+        arc = np.cumsum(L)
+        j = max(1, int(np.searchsorted(arc, 2.0)))
+        ang = np.unwrap(np.arctan2(seg[:j + 1, 1], seg[:j + 1, 0]))
+        turn = float(ang[-1] - ang[0])
+        if abs(turn) >= self.finish_turn:
+            return -1 if turn > 0 else 1
+        # 0.8 m 先の参照点から左右に寄せた点の空き
+        i = min(len(p) - 2, int(np.searchsorted(arc, 0.8)))
+        tx, ty = seg[i] / max(1e-6, L[i])
+        room = {}
+        for side in (1, -1):
+            x = p[i + 1, 0] - side * ty * self.finish_off
+            y = p[i + 1, 1] + side * tx * self.finish_off
+            room[side] = float(mppi_core.sdf_lookup(self.sdf, x, y))
+        return 1 if room[1] >= room[-1] else -1
 
     def _intent(self, now):
         """判断層の意図 → 横オフセット 1 本 + コリドー帯の拡張。"""
