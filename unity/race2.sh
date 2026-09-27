@@ -72,6 +72,8 @@ trap 'cleanup; exit 0' INT TERM
 
 if [ "$BLUE_HOST" = jetson ]; then
   echo "青 (MPPI) の sim を PC で起動: ドメイン $BLUE_DOMAIN (車両スタックは Jetson)"
+  # Jetson の青スタックは自車位置を推定するので、初期位置 (sim_host と同じ start_offset_m) を Jetson 側でも渡す
+  echo "  Jetson 側の引数: start_offset_m:=$BLUE_AHEAD_M start_lateral_m:=0.0 (sim_host と同じ値)"
   ROS_DOMAIN_ID=$BLUE_DOMAIN ros2 launch minicar_sim sim_host.launch.py \
     rviz:=false use_lidar:=true narrow_divider:=true arrow_dir:=center unity_player:=none race_physics:=true \
     use_camera:=true camera_backend:=unity start_offset_m:=$BLUE_AHEAD_M \
