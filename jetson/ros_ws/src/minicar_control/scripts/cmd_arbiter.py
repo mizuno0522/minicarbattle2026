@@ -39,6 +39,17 @@ class CmdArbiter(Node):
 
         # --- 速度制御 ---
         self.declare_parameter('speed_kp', 0.35)
+        # 減速側 (目標 < 実速度) の P ゲイン。負値で speed_kp と同じ (従来どおり)。
+        # FF (目標×ff_gain) が大きく P が弱いと、計画した制動がスロットルに出ず
+        # ヘアピン入口でふくらむ (sim 2026-09-26: 計画 6 m/s² に対し 1〜2 m/s²)。
+        self.declare_parameter('speed_kp_brake', -1.0)
+        # 減速側 P ゲインを効かせるのは、誤差がこの不感帯 [m/s] を超えたぶんだけ (0 で従来の掛け方)。
+        # MPPI の指令は ±0.1 m/s 揺れるので、不感帯なしだと直線でも細かく減速して遅くなる。
+        self.declare_parameter('speed_brake_deadband', 0.0)
+        # 誤差が不感帯を超えて負 (減速したい) のとき、積分項の正の溜まりを捨てる。
+        # 最高速に張り付く直線で積分が上限まで巻き上がり、ヘアピン手前でスロットルが
+        # 1.0 から下がらず制動が遅れていた (sim 2026-09-26)。false で従来どおり。
+        self.declare_parameter('speed_i_reset_on_brake', False)
         self.declare_parameter('speed_ki', 0.55)
         self.declare_parameter('speed_i_limit', 0.35)
         self.declare_parameter('throttle_ff_gain', 0.45)   # throttle = speed * gain
@@ -80,6 +91,10 @@ class CmdArbiter(Node):
         self.rate = float(p('rate_hz').value)
         self.cmd_timeout = float(p('cmd_timeout_s').value)
         self.kp = float(p('speed_kp').value)
+        _kpb = float(p('speed_kp_brake').value)
+        self.kp_brake = self.kp if _kpb < 0.0 else _kpb
+        self.brake_db = float(p('speed_brake_deadband').value)
+        self.i_reset_brake = bool(p('speed_i_reset_on_brake').value)
         self.ki = float(p('speed_ki').value)
         self.i_limit = float(p('speed_i_limit').value)
         self.ff_gain = float(p('throttle_ff_gain').value)
@@ -264,7 +279,15 @@ class CmdArbiter(Node):
         self.speed_i += err * dt
         self.speed_i = max(-self.i_limit, min(self.i_limit, self.speed_i))
 
-        thr = ff + self.kp * err + self.ki * self.speed_i
+        if self.i_reset_brake and err < -max(self.brake_db, 0.05):
+            self.speed_i = min(self.speed_i, 0.0)
+        if self.brake_db > 0.0:
+            # P は常に kp、不感帯を超えた減速側だけ kp_brake との差を上乗せ
+            thr = (ff + self.kp * err + (self.kp_brake - self.kp) * min(0.0, err + self.brake_db)
+                   + self.ki * self.speed_i)
+        else:
+            kp = self.kp_brake if err < 0.0 else self.kp
+            thr = ff + kp * err + self.ki * self.speed_i
 
         # 停止指令のときは積分項ごとゼロにする (クリープ防止)
         if abs(target) < 1e-3:
