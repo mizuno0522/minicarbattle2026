@@ -115,7 +115,7 @@ def generate_launch_description():
                                           'false=外周経路 (③を通る, 38.1m)'),
 
         # race_physics:=true で 2 台レース用の派生版 (vehicle_sim_race.py: 車どうしの衝突・相手を測距センサに写す・
-        # LiDAR 検出からの /opponent_info)。既定は元の vehicle_sim.py (1 台構成・ベンチの挙動は変えない)
+        # LiDAR 検出からの /opponent_info は RIVAL_OPPONENT_INFO=1 のときだけ)。既定は元の vehicle_sim.py (1 台構成・ベンチの挙動は変えない)
         Node(package='minicar_sim',
              executable=PythonExpression(["'vehicle_sim_race.py' if '", LaunchConfiguration('race_physics'),
                                           "' == 'true' else 'vehicle_sim.py'"]),

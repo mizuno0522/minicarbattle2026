@@ -150,8 +150,10 @@ ros2 launch minicar_sim sim.launch.py use_lidar:=true use_camera:=true camera_ba
     (補わないと、後ろの車だけが接触を検知する)。衝撃は IMU の加速度に出る。
   - 相手を LiDAR・超音波 (HC-SR04 ±15°)・ToF (VL53L1X ±13.5°) に写す: 壁より手前にあり、ビーム高さが車体
     (0.015〜0.13 m) に入るとき。LiDAR は視野 270° (後方 90° は死角)。
-  - `/opponent_info` は LiDAR の検出から作る (相手に当たった光線 3 本以上で detected、3 スキャンで stable)。距離は表面まで、
-    接近速度は距離の変化率。真値の位置は使わない。環境変数 `RIVAL_OPPONENT_INFO=0` で出さない。
+  - `/opponent_info` は **既定では sim から出さない** (2026-09-28)。実機では Jetson の検出ノードが `/scan` から作るので、
+    sim が出すと sim だけの近道になる。環境変数 `RIVAL_OPPONENT_INFO=1` のときだけ、LiDAR の検出から作る
+    (相手に当たった光線 3 本以上で detected、3 スキャンで stable。距離は表面まで、接近速度は距離の変化率、
+    自車速は `/odom` (車両側の推定) から。真値の位置・速度は使わない)。
   - `race_relay.py` は黄→青だけでなく青→黄にも姿勢を送る。2 台の位置と距離は `~/.ros/log/race2_pose_81.csv` / `_82.csv` (10 Hz)。
 - **青を Jetson で**: `BLUE_HOST=jetson ./unity/race2.sh` で、PC は青の sim_host (ドメイン 81) と黄の一式だけを立てる。
   Jetson で `ROS_DOMAIN_ID=81` の `vehicle_stack.launch.py use_camera:=true use_mppi:=true` を起動すると、

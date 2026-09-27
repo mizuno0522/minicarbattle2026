@@ -13,7 +13,7 @@
 #   入れ替えは BLUE_AHEAD_M=3.847 YELLOW_AHEAD_M=2.047。周回は各車が自分のスタートから数える。
 # 2026-09-27 から相手は実体として扱う (race_physics:=true = vehicle_sim_race.py):
 #   車どうしの衝突 (車体に収まる 4 円・剛体の衝撃を半分ずつ)、相手を LiDAR・超音波・ToF に写す (仕様の視野・遮蔽)、
-#   /opponent_info は LiDAR の検出から。2 台の位置は ~/.ros/log/race2_pose_81.csv / _82.csv。
+#   /opponent_info は sim からは出さない (RIVAL_OPPONENT_INFO=1 のときだけ LiDAR の検出から)。2 台の位置は ~/.ros/log/race2_pose_81.csv / _82.csv。
 # 環境変数: BLUE_HOST=jetson (青のスタックを Jetson で)、BLUE_PROFILE / YELLOW_PROFILE (既定 safe)、PLAYER、RECORD。
 # 記録した相手と走るなら unity/race_ghost.sh (ゴースト)。
 # Ctrl-C で全部止まる。ログは ~/.ros/log/race2_*.log
@@ -33,7 +33,7 @@ source "$HOME/ros2_unity_ws/install/setup.bash"
 # 予選の条件: ⑤狭い道の中央仕切りあり (レギュレーション p.30-31「試走会/予選/決勝すべてで設置」)、
 # ⑥矢印は進行方向のみ
 # race_physics:=true = 2 台レース用の vehicle_sim_race.py (車どうしの衝突・相手を LiDAR/超音波/ToF に写す・
-# LiDAR 検出からの /opponent_info)。2026-09-27
+# LiDAR 検出からの /opponent_info は RIVAL_OPPONENT_INFO=1 のときだけ)。2026-09-27
 COMMON="rviz:=false use_lidar:=true narrow_divider:=true arrow_dir:=center qualify_laps:=$LAPS unity_player:=none race_physics:=true"
 # 青の車両スタックをどこで動かすか: pc (既定、1 台の PC で両方) / jetson (PC は青の sim_host だけ。Jetson で
 #   ROS_DOMAIN_ID=81 の vehicle_stack.launch.py use_camera:=true use_mppi:=true を起動する。DDS は有線に向けておく)

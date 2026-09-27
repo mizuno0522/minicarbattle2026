@@ -15,7 +15,9 @@ race_relay が /sim/rival_state (相手の /sim/render_state) として届ける
 足したもの (2026-09-27):
   - 車どうしの衝突 (車体に収まる 4 円、剛体の衝撃を半分ずつ。中継の遅れとヨーレートを補った相手の予測)
   - 相手の車体を LiDAR・超音波 (HC-SR04 ±15°)・ToF (VL53L1X ±13.5°) に写す (壁より手前で、ビーム高さが車体に入るとき)
-  - /opponent_info を LiDAR の検出 (相手に当たった光線) から作る (真値の位置は使わない)
+  - /opponent_info を LiDAR の検出 (相手に当たった光線) から作る (真値の位置は使わない)。
+    2026-09-28 から既定では出さない: 実機では Jetson の検出ノードが /scan から作るので、sim だけの近道になる。
+    RIVAL_OPPONENT_INFO=1 のときだけ出す (自車速は /odom = 車両側の推定から。sim の真値は使わない)
   - 2 台の位置と距離を CSV に (環境変数 RACE_POSE_LOG)
 """
 import importlib.util
@@ -44,8 +46,9 @@ class VehicleSimCC(base.VehicleSim):
         self.declare_parameter('car_mu', 0.3)
         self.declare_parameter('rival_timeout_s', 0.3)
         self.declare_parameter('rival_lidar', True)          # 相手の車体を LiDAR に写す
-        # 相手を /opponent_info (真値) として出す。環境変数 RIVAL_OPPONENT_INFO=0 で切る (LiDAR だけで避けるかを見るとき)
-        self.declare_parameter('rival_opponent_info', os.environ.get('RIVAL_OPPONENT_INFO', '1') != '0')
+        # 相手を LiDAR の検出として /opponent_info に出す。既定は出さない (実機では Jetson の検出ノードが /scan から作る。
+        # sim が出すと sim だけの近道になる)。環境変数 RIVAL_OPPONENT_INFO=1 で出す
+        self.declare_parameter('rival_opponent_info', os.environ.get('RIVAL_OPPONENT_INFO', '0') == '1')
         # 相手の車体の高さの範囲 [m]。LiDAR (lidar_height_m) や超音波・ToF (sonar/tof_height_m) のビームが
         # この範囲に入っていれば相手が写る (壁と同じ考え方)
         self.declare_parameter('rival_body_bottom_m', 0.015)
@@ -103,8 +106,16 @@ class VehicleSimCC(base.VehicleSim):
         self._car_contact = False
         self._car_hits = 0
         self.create_subscription(Float64MultiArray, '/sim/rival_state', self._cb_rival, 10)
+        # 相手の対地速度 (自車速 - 接近速度) の自車速は、実機の検出器と同じく /odom (車両側の推定) から取る
+        self._odom_v = 0.0
+        if self.rival_opp_info:
+            from nav_msgs.msg import Odometry
+            self.create_subscription(Odometry, '/odom', self._cb_odom_v, 10)
         self.get_logger().info('車どうしの衝突: 有効 (相手の姿勢 = /sim/rival_state)' if self.car_col else '車どうしの衝突: 無効')
         self.get_logger().info(f'相手を LiDAR・超音波・ToF に写す: {self._rival_vis} / /opponent_info (LiDAR の検出から): {self.rival_opp_info}')
+
+    def _cb_odom_v(self, m):
+        self._odom_v = m.twist.twist.linear.x
 
     def _cb_rival(self, m):
         d = m.data
@@ -242,7 +253,7 @@ class VehicleSimCC(base.VehicleSim):
         m.gap_left_m = float(max(0.0, (half - ly) - width / 2.0))
         m.gap_right_m = float(max(0.0, (half + ly) - width / 2.0))
         m.closing_speed_mps = float(self._det_closing)
-        m.rel_speed_mps = float(self.v - self._det_closing)
+        m.rel_speed_mps = float(self._odom_v - self._det_closing)   # 真値の自車速 self.v は使わない
         if ly > 0.06:
             m.rel_position = OpponentInfo.RELPOS_LEFT
         elif ly < -0.06:
