@@ -17,6 +17,13 @@ from launch_ros.actions import Node
 def _nodes(context):
     pkg = get_package_share_directory('minicar_planning')
     params = os.path.join(pkg, 'config', 'planning.yaml')
+    # 予選構成と車両の切替 (2026-09-27): planning_<profile>.yaml → vehicle_<vehicle>.yaml の順に重ねる
+    # (control.launch.py の path_follow / mppi と同じ並び。これまで実車の route_guide /
+    #  local_planner には profile が届いていなかった)
+    prof = context.launch_configurations.get('profile', 'safe').strip() or 'safe'
+    veh = context.launch_configurations.get('vehicle', 'm05').strip() or 'm05'
+    profile_params = os.path.join(pkg, 'config', f'planning_{prof}.yaml')
+    vehicle_params = os.path.join(pkg, 'config', f'vehicle_{veh}.yaml')
 
     route_name = LaunchConfiguration('route_name')
 
@@ -28,16 +35,16 @@ def _nodes(context):
     return [
         Node(package='minicar_planning', executable='route_guide.py',
              name='route_guide', output='screen',
-             parameters=[params, {'route_name': route_name}]),
+             parameters=[params, profile_params, vehicle_params, {'route_name': route_name}]),
 
         Node(package='minicar_planning', executable='local_planner.py',
              name='local_planner', output='screen',
-             parameters=[params, v_over]),
+             parameters=[params, profile_params, vehicle_params, v_over]),
 
         # 判断層: 幅ゲート (決勝のみ着手)。横オフセット 1 本を MPPI へ渡す。
         Node(package='minicar_planning', executable='overtake_gate.py',
              name='overtake_gate', output='screen',
-             parameters=[params]),
+             parameters=[params, profile_params, vehicle_params]),
     ]
 
 
@@ -45,6 +52,10 @@ def generate_launch_description():
     return LaunchDescription([
         # ②坂道ショートカット経由 (28.3m) か外周 (38.1m) か。
         # 経路を変えたら minicar_localization の lap_length_m も合わせること。
+        DeclareLaunchArgument('profile', default_value='safe',
+                              description='予選構成 safe|attack (config/planning_<profile>.yaml を重ねる)'),
+        DeclareLaunchArgument('vehicle', default_value='m05',
+                              description='車両 m05|tt02 (config/vehicle_<vehicle>.yaml を重ねる)'),
         DeclareLaunchArgument('route_name', default_value='shortcut',
                               description='shortcut=②坂道ショートカット経由 / outer=外周'),
         DeclareLaunchArgument('v_max', default_value='',

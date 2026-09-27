@@ -7,19 +7,21 @@ from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.conditions import IfCondition
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 
 
 def generate_launch_description():
     pkg = get_package_share_directory('minicar_perception')
     params = os.path.join(pkg, 'config', 'perception.yaml')
+    vehicle_params = PathJoinSubstitution([pkg, 'config', ['vehicle_', LaunchConfiguration('vehicle'), '.yaml']])
 
     debug = LaunchConfiguration('debug_view')
     use_parking = LaunchConfiguration('use_parking')
     use_opponent = LaunchConfiguration('use_opponent')
 
     return LaunchDescription([
+        DeclareLaunchArgument('vehicle', default_value='m05', description='車両 m05|tt02'),
         DeclareLaunchArgument('debug_view', default_value='false',
                               description='デバッグ画像を publish する'),
         DeclareLaunchArgument('use_parking', default_value='true',
@@ -41,12 +43,12 @@ def generate_launch_description():
 
         Node(package='minicar_perception', executable='zone_estimator.py',
              name='zone_estimator', output='screen',
-             parameters=[params]),
+             parameters=[params, vehicle_params]),
 
         Node(package='minicar_perception', executable='parking_detector.py',
              name='parking_detector', output='screen',
              condition=IfCondition(use_parking),
-             parameters=[params, {'debug_view': debug}]),
+             parameters=[params, vehicle_params, {'debug_view': debug}]),
 
         Node(package='minicar_perception', executable='opponent_detector.py',
              name='opponent_detector', output='screen',

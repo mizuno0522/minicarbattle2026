@@ -6,7 +6,7 @@ import os
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
@@ -20,6 +20,7 @@ def generate_launch_description():
     use_planner = LaunchConfiguration('use_planner')
 
     return LaunchDescription([
+        DeclareLaunchArgument('vehicle', default_value='m05', description='車両 m05|tt02'),
         DeclareLaunchArgument('mode', default_value='qualify',
                               description='qualify | final'),
         DeclareLaunchArgument('start_lane', default_value='1',
@@ -49,6 +50,7 @@ def _bt_node(context):
     """
     pkg = get_package_share_directory('minicar_behavior')
     params = os.path.join(pkg, 'config', 'behavior.yaml')
+    vehicle_params = PathJoinSubstitution([pkg, 'config', ['vehicle_', LaunchConfiguration('vehicle'), '.yaml']])
     use_planner = LaunchConfiguration('use_planner')
 
     raw = context.launch_configurations.get('use_mppi', '').strip().lower()
@@ -61,6 +63,6 @@ def _bt_node(context):
     return [
         Node(package='minicar_behavior', executable='behavior_tree_node.py',
              name='behavior_tree_node', output='screen',
-             parameters=[params, {'use_planner': ParameterValue(
+             parameters=[params, vehicle_params, {'use_planner': ParameterValue(
                  use_planner, value_type=bool)}, over]),
     ]

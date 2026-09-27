@@ -1,0 +1,4 @@
+# 車両の切替 (2026-09-27)。vehicle:=m05|tt02 で vehicle_<vehicle>.yaml を profile の後に重ねる。
+behavior_tree_node:
+  ros__parameters:
+    plan_min_clearance_m: 0.13    # 半幅 0.11 + 0.02

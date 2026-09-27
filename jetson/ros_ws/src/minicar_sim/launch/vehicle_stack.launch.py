@@ -68,6 +68,11 @@ def generate_launch_description():
         ['planning_', LaunchConfiguration('profile'), '.yaml']])
     control_profile_params = PathJoinSubstitution([
         ctrl_pkg, 'config', ['control_', LaunchConfiguration('profile'), '.yaml']])
+    # 車両の切替 (2026-09-27): vehicle:=m05|tt02 → 各 config/vehicle_<vehicle>.yaml を profile の後に重ねる
+    veh = LaunchConfiguration('vehicle')
+    plan_vehicle = PathJoinSubstitution([os.path.dirname(plan_params), ['vehicle_', veh, '.yaml']])
+    ctrl_vehicle = PathJoinSubstitution([os.path.dirname(ctrl_params), ['vehicle_', veh, '.yaml']])
+    perc_vehicle = PathJoinSubstitution([os.path.dirname(perc_params), ['vehicle_', veh, '.yaml']])
     fusion_profile_params = PathJoinSubstitution([
         get_package_share_directory('minicar_fusion'), 'config',
         ['fusion_', LaunchConfiguration('profile'), '.yaml']])
@@ -90,6 +95,8 @@ def generate_launch_description():
 
     return LaunchDescription([
         DeclareLaunchArgument('mode', default_value='qualify'),
+        DeclareLaunchArgument('vehicle', default_value='m05',
+                              description='車両 m05|tt02 (config/vehicle_<vehicle>.yaml を profile の後に重ねる)'),
         DeclareLaunchArgument('profile', default_value='safe',
                               description='予選構成 safe|attack (config/planning_<profile>.yaml を重ねる)'),
         DeclareLaunchArgument('use_mppi', default_value='',
@@ -156,7 +163,7 @@ def generate_launch_description():
         # 推測航法の自己位置から「この先どちらへ進むべきか」を配信する。
         Node(package='minicar_planning', executable='route_guide.py',
              name='route_guide', output='screen',
-             parameters=[plan_params, profile_params,
+             parameters=[plan_params, profile_params, plan_vehicle,
                          {'route_name': ParameterValue(
                              PythonExpression(
                                  ["'shortcut' if '", use_shortcut,
@@ -165,30 +172,30 @@ def generate_launch_description():
              condition=IfCondition(use_fusion)),
         Node(package='minicar_planning', executable='local_planner.py',
              name='local_planner', output='screen',
-             parameters=[plan_params, profile_params],
+             parameters=[plan_params, profile_params, plan_vehicle],
              condition=IfCondition(use_fusion)),
         Node(package='minicar_control', executable='path_follow_controller.py',
              name='path_follow_controller', output='screen',
-             parameters=[plan_params, profile_params],
+             parameters=[plan_params, profile_params, plan_vehicle],
              condition=IfCondition(use_fusion)),
         # 弧長刻み MPPI (台帳 v2 の唯一の追従器)。behavior.yaml の use_mppi が
         # true のとき BT がこれを選び、不健全時は path_follow に縮退する。
         Node(package='minicar_control', executable='mppi_controller.py',
              name='mppi_controller', output='screen',
-             parameters=[plan_params, profile_params],
+             parameters=[plan_params, profile_params, plan_vehicle],
              condition=IfCondition(use_fusion)),
         # 判断層: 幅ゲート。決勝 (MODE_FINAL) のみ着手し、横オフセット 1 本を
         # /overtake/offset で MPPI へ渡す。
         Node(package='minicar_planning', executable='overtake_gate.py',
              name='overtake_gate', output='screen',
-             parameters=[plan_params, profile_params],
+             parameters=[plan_params, profile_params, plan_vehicle],
              condition=IfCondition(use_fusion)),
 
         # 推定ロジックは本物を動かす
         Node(package='minicar_perception', executable='surface_estimator.py',
              name='surface_estimator', output='screen', parameters=[perc_params]),
         Node(package='minicar_perception', executable='zone_estimator.py',
-             name='zone_estimator', output='screen', parameters=[perc_params]),
+             name='zone_estimator', output='screen', parameters=[perc_params, perc_vehicle]),
 
         # 制御は本物
         Node(package='minicar_control', executable='cmd_arbiter.py',
@@ -200,7 +207,7 @@ def generate_launch_description():
         Node(package='minicar_control', executable='recovery_controller.py',
              name='recovery_controller', output='screen', parameters=[ctrl_params]),
         Node(package='minicar_control', executable='overtake_controller.py',
-             name='overtake_controller', output='screen', parameters=[ctrl_params]),
+             name='overtake_controller', output='screen', parameters=[ctrl_params, ctrl_vehicle]),
 
         # 周回カウンタも本物。ただし 1 周長はシミュレータのコースに合わせる
         # (既定=ショートカット経路 28.3m。use_shortcut:=false なら 38.1m なので
@@ -229,6 +236,8 @@ def _bt_node(context):
     """
     beh_params = os.path.join(
         get_package_share_directory('minicar_behavior'), 'config', 'behavior.yaml')
+    beh_vehicle = os.path.join(os.path.dirname(beh_params),
+                               f"vehicle_{context.launch_configurations.get('vehicle', 'm05').strip() or 'm05'}.yaml")
     raw = context.launch_configurations.get('use_mppi', '').strip().lower()
     over = {}
     if raw:
@@ -238,5 +247,5 @@ def _bt_node(context):
     return [
         Node(package='minicar_behavior', executable='behavior_tree_node.py',
              name='behavior_tree_node', output='screen',
-             parameters=[beh_params, over]),
+             parameters=[beh_params, over, beh_vehicle]),
     ]

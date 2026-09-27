@@ -33,6 +33,7 @@ from launch.substitutions import LaunchConfiguration
 HOST_ARGS = {
     'inject_stuck_at_s': '-1.0',
     'wall_collision': 'true',
+    'vehicle': 'm05',
     'spawn_opponent': 'false',
     'rviz': 'true',
     'rviz_config': 'sim.rviz',
@@ -51,6 +52,7 @@ VEHICLE_ARGS = {
     'mode': 'qualify',
     'use_mppi': '',
     'profile': 'safe',
+    'vehicle': 'm05',
     'qualify_laps': '3',
     'use_camera': 'false',
     'fusion': 'true',

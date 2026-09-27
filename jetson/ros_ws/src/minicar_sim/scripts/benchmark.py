@@ -107,7 +107,10 @@ def run_one(name, args, laps, timeout, tag):
             cmd.append('--no-shortcut')
         if args.get('profile', 'safe') == 'attack':      # 周回計数は profile の参照線の実長で
             cmd += ['--route-file', 'route_attack.yaml']
-        subprocess.run(cmd, capture_output=True, timeout=timeout + 90)
+        env = dict(os.environ)
+        if args.get('vehicle', 'm05') == 'tt02':         # 車体の輪郭 (body_clear) を TT-02 の寸法で
+            env['MINICAR_BODY_DISCS'] = '0.11;0.0,0.13,0.26'   # vehicle_tt02.yaml の wall_disc_* と同じ
+        subprocess.run(cmd, capture_output=True, timeout=timeout + 90, env=env)
     except subprocess.TimeoutExpired:
         pass
     finally:

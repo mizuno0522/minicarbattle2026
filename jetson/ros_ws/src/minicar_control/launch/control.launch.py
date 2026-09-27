@@ -38,6 +38,9 @@ def _nodes(context):
     profile_params = os.path.join(
         get_package_share_directory('minicar_planning'), 'config', f'planning_{prof}.yaml')
     ctrl_profile = os.path.join(pkg, 'config', f'control_{prof}.yaml')
+    veh = context.launch_configurations.get('vehicle', 'm05').strip() or 'm05'
+    plan_vehicle = os.path.join(os.path.dirname(plan_params), f'vehicle_{veh}.yaml')
+    ctrl_vehicle = os.path.join(pkg, 'config', f'vehicle_{veh}.yaml')
 
     use_parking = LaunchConfiguration('use_parking')
     use_opponent = LaunchConfiguration('use_opponent')
@@ -62,21 +65,21 @@ def _nodes(context):
         # (プランナと同じ幾何・速度の定義を共有するため)。
         Node(package='minicar_control', executable='path_follow_controller.py',
              name='path_follow_controller', output='screen',
-             condition=IfCondition(use_planner), parameters=[plan_params, profile_params]),
+             condition=IfCondition(use_planner), parameters=[plan_params, profile_params, plan_vehicle]),
 
         # 弧長刻み MPPI (台帳 v2 の唯一の追従器)。behavior.yaml の use_mppi が
         # true のとき BT がこれを選び、不健全時は path_follow に縮退する。
         # パラメータは path_follow と同じく planning.yaml 側。
         Node(package='minicar_control', executable='mppi_controller.py',
              name='mppi_controller', output='screen',
-             condition=IfCondition(use_planner), parameters=[plan_params, profile_params, v_over]),
+             condition=IfCondition(use_planner), parameters=[plan_params, profile_params, plan_vehicle, v_over]),
 
         Node(package='minicar_control', executable='recovery_controller.py',
              name='recovery_controller', output='screen', parameters=[params]),
 
         Node(package='minicar_control', executable='overtake_controller.py',
              name='overtake_controller', output='screen',
-             condition=IfCondition(use_opponent), parameters=[params]),
+             condition=IfCondition(use_opponent), parameters=[params, ctrl_vehicle]),
 
         Node(package='minicar_control', executable='parking_controller.py',
              name='parking_controller', output='screen',
@@ -92,6 +95,7 @@ def generate_launch_description():
         DeclareLaunchArgument('use_planner', default_value='true',
                               description='ローカルプランナの経路を追従する '
                                           'path_follow_controller を起動する'),
+        DeclareLaunchArgument('vehicle', default_value='m05', description='車両 m05|tt02'),
         DeclareLaunchArgument('profile', default_value='safe',
                               description='予選構成 safe|attack (planning_<profile>.yaml を重ねる)'),
         DeclareLaunchArgument('v_max', default_value='',

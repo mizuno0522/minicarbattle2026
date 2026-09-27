@@ -31,7 +31,7 @@ from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, ExecuteProcess
 from launch.conditions import IfCondition
-from launch.substitutions import LaunchConfiguration, PythonExpression
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, PythonExpression
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
@@ -43,6 +43,7 @@ def generate_launch_description():
 
     stuck_at = LaunchConfiguration('inject_stuck_at_s')
     wall_collision = LaunchConfiguration('wall_collision')
+    sim_vehicle = PathJoinSubstitution([os.path.dirname(sim_params), ['vehicle_', LaunchConfiguration('vehicle'), '.yaml']])
     spawn_opponent = LaunchConfiguration('spawn_opponent')
     use_rviz = LaunchConfiguration('rviz')
     use_viz = LaunchConfiguration('viz')
@@ -62,6 +63,8 @@ def generate_launch_description():
                                   camera_backend, "' == 'unity'"])
 
     return LaunchDescription([
+        DeclareLaunchArgument('vehicle', default_value='m05',
+                              description='車両 m05|tt02 (config/vehicle_<vehicle>.yaml を重ねる)'),
         DeclareLaunchArgument('wall_collision', default_value='true',
                               description='壁を剛体として扱う (false=従来: 壁は運動に作用しない)'),
         DeclareLaunchArgument('inject_stuck_at_s', default_value='-1.0',
@@ -111,7 +114,7 @@ def generate_launch_description():
 
         Node(package='minicar_sim', executable='vehicle_sim.py',
              name='vehicle_sim', output='screen',
-             parameters=[sim_params, {'inject_stuck_at_s': stuck_at,
+             parameters=[sim_params, sim_vehicle, {'inject_stuck_at_s': stuck_at,
                                       'wall_collision': wall_collision,
                                       'spawn_opponent': spawn_opponent,
                                       'use_shortcut': use_shortcut,
@@ -134,7 +137,7 @@ def generate_launch_description():
         # 別に立ち上げている場合でも出せる。
         Node(package='minicar_sim', executable='sim_viz.py',
              name='sim_viz', output='screen',
-             parameters=[sim_params, {'use_shortcut': use_shortcut,
+             parameters=[sim_params, sim_vehicle, {'use_shortcut': use_shortcut,
                                       'narrow_divider': narrow_divider}],
              condition=IfCondition(PythonExpression(
                  ["'", use_rviz, "' == 'true' or '", use_viz, "' == 'true'"]))),

@@ -1,0 +1,4 @@
+# 車両の切替 (2026-09-27)。vehicle:=m05|tt02 で vehicle_<vehicle>.yaml を profile の後に重ねる。
+overtake_controller:
+  ros__parameters:
+    vehicle_width_m: 0.22

@@ -1,0 +1,16 @@
+# 車両の切替 (2026-09-27)。vehicle:=m05|tt02 で vehicle_<vehicle>.yaml を profile の後に重ねる。
+# タミヤ TT-02 (4WD・WB 257 mm・長さ 0.47・幅 0.22)。シャシの差だけを見るため質量・モーター力・μ・
+# cog・yaw_split_k (vehicle_length_m) は sim.yaml のまま。値は tools/sweep/sub8_q42.sh の TT= と一致させる。
+vehicle_sim:
+  ros__parameters:
+    wheelbase_m: 0.257
+    drivetrain: all               # 4WD: 4 輪で加速・制動
+    drive_load_share: 0.50        # ★4WD では前後の配分は摩擦円の分配に使う。実測して合わせる
+    vehicle_half_width_m: 0.11
+    wall_disc_radius_m: 0.11
+    wall_disc_offsets_m: [0.0, 0.13, 0.26]   # 後軸基準 (Jetson 側 sub8_q42 の TT= と同じ)
+sim_viz:
+  ros__parameters:
+    vehicle_length_m: 0.47
+    vehicle_width_m: 0.22
+    wheelbase_m: 0.257

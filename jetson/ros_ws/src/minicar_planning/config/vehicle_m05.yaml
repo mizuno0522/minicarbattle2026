@@ -1,0 +1,4 @@
+# 車両の切替 (2026-09-27)。vehicle:=m05|tt02 で vehicle_<vehicle>.yaml を profile の後に重ねる。
+# M-05 = 基本の yaml そのもの。ここには値を置かない (理由は planning_safe.yaml と同じ)。
+local_planner:
+  ros__parameters: {}

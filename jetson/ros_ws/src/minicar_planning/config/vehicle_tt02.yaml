@@ -1,0 +1,16 @@
+# 車両の切替 (2026-09-27)。vehicle:=m05|tt02 で vehicle_<vehicle>.yaml を profile の後に重ねる。
+# タミヤ TT-02 (4WD・WB 257 mm・幅 0.22 m)。798513e で M-05 に変える前の値。
+local_planner:
+  ros__parameters:
+    max_curvature_1pm: 1.7        # 最小回転半径 0.58 m (0.257/tan(0.42))
+    min_clearance_m: 0.1548       # 半幅 0.11 + 余裕 0.045
+path_follow_controller:
+  ros__parameters:
+    wheelbase_m: 0.257
+mppi_controller:
+  ros__parameters:
+    wheelbase_m: 0.257
+    k_vehicle_1pm: 1.74           # 車の曲率上限 = 1/0.58
+    disc_radius_m: 0.11           # 自車半幅 = ディスク半径
+    disc_centers_m: [0.0, 0.13, 0.26]
+    wall_floor_m: 0.14

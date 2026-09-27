@@ -118,6 +118,8 @@ def generate_launch_description():
         DeclareLaunchArgument('use_mppi', default_value='',
                               description='追従器 (true=MPPI / false=Pure Pursuit)。'
                                           '空なら behavior.yaml の値'),
+        DeclareLaunchArgument('vehicle', default_value='m05',
+                              description='車両 m05|tt02 (各 config/vehicle_<vehicle>.yaml を重ねる)'),
         DeclareLaunchArgument('profile', default_value='safe',
                               description='予選構成 safe|attack。Q-safe の yaml は触らず planning_<profile>.yaml を重ねる'),
         DeclareLaunchArgument('v_max', default_value='',
@@ -140,7 +142,8 @@ def generate_launch_description():
                 condition=IfCondition(use_lidar)),
 
         include(loc, 'localization.launch.py'),
-        include(perc, 'perception.launch.py', {'debug_view': debug_view,
+        include(perc, 'perception.launch.py', {'vehicle': LaunchConfiguration('vehicle'),
+                                              'debug_view': debug_view,
                                                'use_parking': use_parking}),
 
         # 測距 (LiDAR/ToF/超音波) + カメラ + IMU を融合して、姿勢・自己位置と
@@ -151,15 +154,19 @@ def generate_launch_description():
                 condition=IfCondition(use_fusion)),
 
         # 大域走路の参照 + その格子の上で経路を引くローカルプランナ。
-        include(plan, 'planning.launch.py', {'route_name': route_name,
+        include(plan, 'planning.launch.py', {'profile': LaunchConfiguration('profile'),
+                                            'vehicle': LaunchConfiguration('vehicle'),
+                                            'route_name': route_name,
                                              'v_max': v_max},
                 condition=IfCondition(use_fusion)),
 
         include(ctrl, 'control.launch.py', {'use_parking': use_parking,
                                             'use_planner': use_fusion,
                                             'v_max': v_max,
-                                            'profile': LaunchConfiguration('profile')}),
-        include(beh, 'behavior.launch.py', {'mode': mode,
+                                            'profile': LaunchConfiguration('profile'),
+                                            'vehicle': LaunchConfiguration('vehicle')}),
+        include(beh, 'behavior.launch.py', {'vehicle': LaunchConfiguration('vehicle'),
+                                            'mode': mode,
                                             'start_lane': start_lane,
                                             'use_planner': use_fusion,
                                             'use_mppi': use_mppi}),
