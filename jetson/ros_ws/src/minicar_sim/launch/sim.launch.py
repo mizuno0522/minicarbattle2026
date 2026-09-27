@@ -48,6 +48,7 @@ HOST_ARGS = {
     'camera_backend': 'opencv',
     'start_lateral_m': '0.0',
     'start_offset_m': '0.0',
+    'truth_topics': 'false',
 }
 VEHICLE_ARGS = {
     'mode': 'qualify',
@@ -59,6 +60,10 @@ VEHICLE_ARGS = {
     'fusion': 'true',
     'camera_lane': 'off',
     'use_shortcut': 'true',
+    # 自己位置は実機と同じく車載センサから推定する (odometry_node の初期位置 = スタート位置)
+    'truth_topics': 'false',
+    'start_offset_m': '0.0',
+    'start_lateral_m': '0.0',
 }
 
 

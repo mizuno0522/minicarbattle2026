@@ -51,6 +51,8 @@ ov.SCEN.update({
     'qualify_tof': dict(DIV, use_lidar='false', use_camera='true'),
     'final_gate': dict(DIV, use_camera='true', arrow_dir='random'),      # night2.py と同じ
 })
+# 障害物の試験 (Jetson 1 台構成): コース中心を一定速度で走る仮想他車。LiDAR にだけ写す
+ov.SCEN['qualify_opp'] = dict(DIV, use_camera='false', spawn_opponent='true')
 for _k in list(ov.SCEN):                 # 二段の刻み (profile:=attack、planning_attack.yaml を上乗せ)
     ov.SCEN[_k + '_atk'] = dict(ov.SCEN[_k], profile='attack')
 log = ov.log

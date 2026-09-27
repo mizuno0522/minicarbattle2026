@@ -149,7 +149,7 @@ class SimViz(Node):
         self.create_subscription(Range, '/sensors/sonar_rear', self.cb_snr, sensor_qos)
         self.create_subscription(String, '/behavior/state', self.cb_state, 10)
         self.create_subscription(Int32, '/lap_count', self.cb_lap, 10)
-        self.create_subscription(Odometry, '/odom', self.cb_odom, 10)
+        self.create_subscription(Odometry, '/sim/odom_truth', self.cb_odom, 10)   # 表示は真値 (車両スタックの /odom は推定値)
         self.create_subscription(DriveCommand, '/actuator_cmd', self.cb_cmd, 10)
         self.create_subscription(Bool, '/odom/reset', self.cb_reset, LATCHED)
 

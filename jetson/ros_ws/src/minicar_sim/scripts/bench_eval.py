@@ -133,7 +133,7 @@ class BenchEval(Node):
 
         self.create_subscription(DriveCommand, '/actuator_cmd', self.cb_cmd, 20)
         self.create_subscription(Float32, '/sim/time', self.cb_simtime, 20)
-        self.create_subscription(Odometry, '/odom', self.cb_odom, 20)
+        self.create_subscription(Odometry, '/sim/odom_truth', self.cb_odom, 20)   # 採点は真値 (車両スタックの /odom は推定値)
         self.create_subscription(PlanStatus, '/route/status', self.cb_route, 20)
         self.create_subscription(PlanStatus, '/plan/status', self.cb_plan, 20)
         self.create_subscription(FusionState, '/fusion/state', self.cb_fusion, 20)

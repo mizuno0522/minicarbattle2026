@@ -114,6 +114,14 @@ def generate_launch_description():
                                           'compare=/lane_info_cam に出して真値と比較 / '
                                           'drive=/lane_info を明け渡して画像処理で走る / '
                                           'off=起動しない (既定)'),
+        DeclareLaunchArgument('truth_topics', default_value='false',
+                              description='false=実機と同じく imu_filter_node・odometry_node で自己位置を推定する '
+                                          '(sim_host の truth_topics と揃えること)'),
+        DeclareLaunchArgument('start_offset_m', default_value='0.0',
+                              description='スタート位置 (コース中心線の弧長)。odometry_node の初期位置になる'),
+        DeclareLaunchArgument('start_lateral_m', default_value='0.0',
+                              description='スタート位置の横ずれ (左が正)'),
+        OpaqueFunction(function=_localization),
         DeclareLaunchArgument('use_shortcut', default_value='true',
                               description='true=②坂道ショートカット経由 (③ライトかく乱を通らない, 28.3m) / '
                                           'false=外周経路 (③を通る, 38.1m)'),
@@ -227,6 +235,44 @@ def generate_launch_description():
                                           qualify_laps, value_type=int)}]),
         OpaqueFunction(function=_bt_node),
     ])
+
+
+def _localization(context):
+    """実機と同じ自己位置の経路: /imu/data_raw → imu_filter_node → /imu/yaw 等、
+    車輪距離＋IMU → odometry_node → /odom・/distance・TF。
+
+    初期位置はスタート位置 (実機でも車はスタートラインの決まった位置に置く) で、
+    走行中の真値は使わない。sim の真値は /sim/odom_truth (採点・表示専用)。
+    """
+    if LaunchConfiguration('truth_topics').perform(context).lower() == 'true':
+        return []                     # 従来どおり vehicle_sim が真値を出す
+    import sys
+    from ament_index_python.packages import get_package_prefix
+    sys.path.insert(0, os.path.join(get_package_prefix('minicar_sim'), 'lib', 'minicar_sim'))
+    import course as course_mod
+    shortcut = LaunchConfiguration('use_shortcut').perform(context).lower() == 'true'
+    c = course_mod.default_course(use_shortcut=shortcut)
+    cen, cum = c.center, c.cum_len
+    s0 = float(LaunchConfiguration('start_offset_m').perform(context)) % c.total_length
+    i = 0
+    while i < len(cum) - 2 and cum[i + 1] <= s0:
+        i += 1
+    f = (s0 - cum[i]) / max(1e-9, cum[i + 1] - cum[i])
+    x = float(cen[i][0] + f * (cen[i + 1][0] - cen[i][0]))
+    y = float(cen[i][1] + f * (cen[i + 1][1] - cen[i][1]))
+    yaw = math.atan2(cen[i + 1][1] - cen[i][1], cen[i + 1][0] - cen[i][0])
+    lat = float(LaunchConfiguration('start_lateral_m').perform(context))
+    x -= lat * math.sin(yaw)
+    y += lat * math.cos(yaw)
+    loc_params = os.path.join(get_package_share_directory('minicar_localization'),
+                              'config', 'localization.yaml')
+    return [
+        Node(package='minicar_localization', executable='imu_filter_node.py',
+             name='imu_filter_node', output='screen', parameters=[loc_params]),
+        Node(package='minicar_localization', executable='odometry_node.py',
+             name='odometry_node', output='screen',
+             parameters=[loc_params, {'start_x': x, 'start_y': y, 'start_yaw': yaw}]),
+    ]
 
 
 def _bt_node(context):

@@ -30,7 +30,7 @@ from rclpy.node import Node
 from std_msgs.msg import Float32
 from nav_msgs.msg import Odometry
 
-from minicar_msgs.msg import SurfaceState, VehicleStatus, DriveCommand
+from minicar_msgs.msg import SurfaceState, VehicleStatus, DriveCommand, FusionState
 
 
 class SurfaceEstimator(Node):
@@ -102,6 +102,10 @@ class SurfaceEstimator(Node):
         # --- Subscriber ---
         self.create_subscription(VehicleStatus, '/vehicle_status', self.cb_status, 10)
         self.create_subscription(Float32, '/perception/ground_speed', self.cb_gs, 10)
+        # 画像の対地速度が無いときは、sensor_fusion の観測器 (IMU ＋ 車輪 ＋ LiDAR) の滑り率を使う
+        self.fusion_slip = None
+        self.fusion_slip_time = None
+        self.create_subscription(FusionState, '/fusion/state', self.cb_fusion, 10)
         self.create_subscription(Float32, '/imu/vibration_rms', self.cb_vib, 10)
         self.create_subscription(Float32, '/imu/pitch', self.cb_pitch, 20)
         self.create_subscription(Float32, '/imu/lateral_accel', self.cb_lat, 20)
@@ -117,6 +121,10 @@ class SurfaceEstimator(Node):
     # -----------------------------------------------------------------
     def cb_status(self, msg: VehicleStatus):
         self.wheel_speed = msg.wheel_speed_mps
+
+    def cb_fusion(self, msg: FusionState):
+        self.fusion_slip = float(msg.slip_ratio)
+        self.fusion_slip_time = self.get_clock().now()
 
     def cb_gs(self, msg: Float32):
         self.ground_speed = msg.data
@@ -163,7 +171,14 @@ class SurfaceEstimator(Node):
             slip = (vw - vg) / vw
             return float(max(0.0, min(1.0, slip))), 0.9
 
-        # --- 画像が使えない場合の代替 (トンネル内など) ---
+        # --- 画像が使えない場合: sensor_fusion の観測器の滑り率 ---
+        # 以前は sim が真値の対地速度を出していたので、画像が無い構成でもトラクション制御が
+        # 効いていた。真値を外すと attack で車輪が空転し続けた (2026-09-28)
+        if self.fusion_slip_time is not None and \
+                (self.get_clock().now() - self.fusion_slip_time).nanoseconds * 1e-9 < self.gs_timeout:
+            return float(max(0.0, min(1.0, self.fusion_slip))), 0.7
+
+        # --- それも無い場合の代替 ---
         # 旋回中に車輪速から期待される横加速度 a = v * omega と
         # IMU 実測の横加速度を比べる。空転していると実測のほうが小さくなる。
         if abs(self.yaw_rate) > 0.35 and vw > 0.4:

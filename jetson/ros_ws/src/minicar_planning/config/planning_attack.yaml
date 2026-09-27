@@ -15,8 +15,9 @@ mppi_controller:
     arc_step2_m: 0.30               # 二段の刻み (#52)
     n_steps1: 10
     decel: 6.0                      # 2.5 → 6.0 (D′)
-    speed_lead_s: 0.35              # 縦の一次遅れ τ の補償 (D′)
+    speed_lead_s: 0.15              # 縦の一次遅れ τ の補償 (D′ は 0.35。9/27 夜に融合速度の 1/20 誤りを直したので 0.15 に: 1 台構成で 11.88 → 11.3 s/周)
     use_route_speed_cap: true       # 場所ごとの速度上限を使う (D′)
+    avoid_pass_speed_frac: 0.6      # 9/27 夜 ゴースト A v6・v7: 同じ速さの相手に回り込むと並べないまま直線が終わり、戻りで仕切り・ヘアピン奥の壁に当たった。止まった車・明らかに遅い車だけ抜く
 route_guide:
   ros__parameters:
     route_file: route_attack.yaml   # 最初のヘアピン〜坂道手前だけ引き直した線 (D′ の route_loc_hp1)

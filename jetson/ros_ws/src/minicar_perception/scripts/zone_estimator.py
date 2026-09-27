@@ -144,7 +144,7 @@ class ZoneEstimator(Node):
         self.create_subscription(ArrowSign, '/arrow_sign', self.cb_arrow, 10)
         self.create_subscription(RaceStatus, '/race_status', self.cb_race, 10)
         self.create_subscription(Float32, '/lap_progress', self.cb_progress, 10)
-        self.create_subscription(Float64, '/distance', self.cb_distance, 10)
+        self.create_subscription(Float64, '/fusion/distance', self.cb_distance, 10)   # 融合の走行距離 (空転を除く)
 
         self.pub = self.create_publisher(ZoneState, '/zone_state', 10)
         self.pub_exposure = self.create_publisher(String, '/camera/exposure_profile', 10)

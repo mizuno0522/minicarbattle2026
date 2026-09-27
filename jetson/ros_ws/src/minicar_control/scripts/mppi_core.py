@@ -583,3 +583,140 @@ def solve(state, ref_xy, sdf, params=None, u_nom=None, rivals=None,
             weights=w, u=u,
         )
     return res
+
+
+# ---------------------------------------------------------------------
+# 参照線上の障害物 (測距で見えた「壁につながっていない小さな塊」)
+# ---------------------------------------------------------------------
+OBS_DEFAULTS = dict(
+    max_size_m=0.70,       # 塊の外接矩形の長辺がこれ以下 (壁は長くつながる)
+    join_m=0.15,           # この距離以内の点は同じ塊とみなす (まばらな壁の点をつなぐ)
+    min_cells=2,
+    path_lat_m=0.35,       # 参照線からこの横距離以内の塊だけ
+    s_min_m=0.15,          # 参照線の弧長でこの範囲
+    s_max_m=2.6,
+    block_lat_m=0.22,      # 塊の端が参照線からこの横距離以内なら「進路をふさぐ」
+    assume_len_m=0.40,     # 奥行きが見えない塊は、この長さがあるとみなす (車体長)
+    pass_gap_m=0.33,       # 横をすり抜けるのに要る空き (車幅 0.19 + 余裕 2×0.07)
+    gap_search_m=0.9,
+    core_lat_m=None,       # 指定すると参照線からこの横距離以内の点だけを使う (⑤狭い道)
+)
+
+
+def _ref_frame(ref):
+    """参照線の点・弧長・単位接線 (車体座標)。"""
+    p = np.asarray(ref, dtype=np.float64)
+    seg = np.diff(p, axis=0)
+    L = np.hypot(seg[:, 0], seg[:, 1])
+    arc = np.concatenate([[0.0], np.cumsum(L)])
+    t = np.vstack([seg, seg[-1:]]) / np.maximum(1e-6, np.concatenate([L, L[-1:]]))[:, None]
+    return p, arc, t
+
+
+def path_obstacles(sensed, occ, x0, y0, res, ref, params=None):
+    """
+    局所格子から「参照線の近くにある、壁につながっていない小さな塊」を取り出す。
+
+    sensed : (nx, ny) bool 測距で見えた障害物 (LocalGrid の OCC=100)
+    occ    : (nx, ny) bool 障害物すべて (壁・進入回避領域・超音波を含む)
+    返り値 : [dict(s, lat, lat_lo, lat_hi, x, y, yaw, half_len, radius,
+                   blocking, gap_left, gap_right)]  s の昇順
+
+    壁は格子の中で長くつながるので外接矩形の大きさで落とす。格子の縁に
+    触れる塊は、壁の一部が覗いているだけかもしれないので落とす。
+    """
+    import cv2
+    q = dict(OBS_DEFAULTS)
+    if params:
+        q.update(params)
+    if sensed is None or not np.any(sensed):
+        return []
+    nx, ny = sensed.shape
+    if q['core_lat_m'] is not None:
+        # ⑤狭い道 (内法 0.68 m) では相手と両側の壁の隙間が 0.25 m しかなく、太らせると
+        # 壁とつながって「長い塊 = 壁」として落ちる (9/27 夜 ゴースト A: ⑤の中で 107 周期
+        # 検出 0 件 → 0.7 m で気づいて急減速し仕切りを擦った)。壁は中央から約 0.34 m に
+        # あるので、中央の帯の点だけを残してから塊にする
+        si, sj = np.nonzero(sensed)
+        px_ = x0 + (si + 0.5) * res
+        py_ = y0 + (sj + 0.5) * res
+        pr, _, tg = _ref_frame(ref)
+        d2 = (px_[:, None] - pr[None, :, 0]) ** 2 + (py_[:, None] - pr[None, :, 1]) ** 2
+        nr = np.argmin(d2, axis=1)
+        lat_c = -(px_ - pr[nr, 0]) * tg[nr, 1] + (py_ - pr[nr, 1]) * tg[nr, 0]
+        keep = np.abs(lat_c) < q['core_lat_m']
+        sensed = np.zeros_like(sensed, dtype=bool)
+        sensed[si[keep], sj[keep]] = True
+        if not np.any(sensed):
+            return []
+    # 壁をかすめる角度では LiDAR の点が 0.3 m おきにまばらになり、1 点ずつが
+    # 「小さな塊」に見える (上の直線で実測)。太らせてからつなぎ、壁は長い塊にする
+    r = int(round(q['join_m'] / res))
+    joined = cv2.dilate(sensed.astype(np.uint8),
+                        np.ones((2 * r + 1, 2 * r + 1), np.uint8)) if r > 0 \
+        else sensed.astype(np.uint8)
+    n, lab, stats, _ = cv2.connectedComponentsWithStats(joined, connectivity=8)
+    lab = np.where(sensed, lab, 0)
+    p, arc, tang = _ref_frame(ref)
+    out = []
+    for k in range(1, n):
+        # stats は画像座標: LEFT=列 (y 方向 j)、TOP=行 (x 方向 i)
+        j0, i0, w, h, area = stats[k]
+        if int(np.count_nonzero(lab == k)) < q['min_cells']:
+            continue
+        if max(w, h) * res > q['max_size_m'] + 2 * q['join_m']:
+            continue
+        if i0 <= 0 or j0 <= 0 or i0 + h >= nx or j0 + w >= ny:
+            continue
+        ii, jj = np.nonzero(lab == k)
+        cx = x0 + (ii + 0.5) * res
+        cy = y0 + (jj + 0.5) * res
+        # 各セルを参照線へ投影 (最近点)
+        d2 = (cx[:, None] - p[None, :, 0]) ** 2 + (cy[:, None] - p[None, :, 1]) ** 2
+        near = np.argmin(d2, axis=1)
+        tx, ty = tang[near, 0], tang[near, 1]
+        rx, ry = cx - p[near, 0], cy - p[near, 1]
+        s = arc[near] + rx * tx + ry * ty
+        lat = -rx * ty + ry * tx                    # 左が正
+        if np.min(np.abs(lat)) > q['path_lat_m']:
+            continue
+        s_lo, s_hi = float(np.min(s)), float(np.max(s))
+        if s_hi < q['s_min_m'] or s_lo > q['s_max_m']:
+            continue
+        lat_lo, lat_hi = float(np.min(lat)) - 0.5 * res, float(np.max(lat)) + 0.5 * res
+        # 見えているのは手前の面だけのことが多い。奥行きを車体長ぶん補う
+        s_hi = max(s_hi, s_lo + q['assume_len_m'])
+        s_mid = 0.5 * (s_lo + s_hi)
+        lat_mid = 0.5 * (lat_lo + lat_hi)
+        m = int(min(len(arc) - 1, np.searchsorted(arc, s_mid)))
+        yaw = math.atan2(tang[m, 1], tang[m, 0])
+        bx = p[m, 0] - lat_mid * tang[m, 1]
+        by = p[m, 1] + lat_mid * tang[m, 0]
+        radius = max(0.05, 0.5 * (lat_hi - lat_lo))
+        half_len = max(0.0, 0.5 * (s_hi - s_lo) - radius)
+        blocking = (lat_lo < q['block_lat_m']) and (lat_hi > -q['block_lat_m'])
+        # 横の空き: 塊の左右の端から外へ、他の障害物 (壁など) に当たるまで
+        own = np.zeros_like(occ, dtype=bool)
+        own[ii, jj] = True
+        gaps = {}
+        for side, edge in ((1, lat_hi), (-1, lat_lo)):
+            g = 0.0
+            step = res * 0.5
+            while g < q['gap_search_m']:
+                l = edge + side * (g + step)
+                gx = bx + (l - lat_mid) * -tang[m, 1]
+                gy = by + (l - lat_mid) * tang[m, 0]
+                gi = int((gx - x0) / res)
+                gj = int((gy - y0) / res)
+                if gi < 0 or gi >= nx or gj < 0 or gj >= ny:
+                    break
+                if occ[gi, gj] and not own[gi, gj]:
+                    break
+                g += step
+            gaps[side] = g
+        out.append(dict(s=s_lo, lat=lat_mid, lat_lo=lat_lo, lat_hi=lat_hi,
+                        x=bx, y=by, yaw=yaw, half_len=half_len, radius=radius,
+                        blocking=bool(blocking),
+                        gap_left=gaps[1], gap_right=gaps[-1]))
+    out.sort(key=lambda o: o['s'])
+    return out

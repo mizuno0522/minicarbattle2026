@@ -83,23 +83,31 @@ def _plan_leaf(name, ctx, params, label):
     同じ枝の中で path_follow (Pure Pursuit) に縮退する。どの区間の枝も
     この 1 か所を通るので、追従器の選択は常に 1 点で決まる。
     """
+    fusion_ok = IsFusionHealthy(f"IsFusionHealthy{name}", ctx,
+                                min_sources=int(params.get('plan_min_sources', 1)))
     if bool(params.get('use_mppi', False)):
-        follower = _sel(f"{name}Follower", [
-            _seq(f"{name}Mppi", [
-                IsMppiHealthy(f"IsMppiHealthy{name}", ctx),
-                ActivateController(f"Drive{name}Mppi", ctx, CTRL_MPPI, label),
+        # MPPI は local_planner の /plan を使わない (参照線と局所格子だけで解き、
+        # 障害物も自分で避ける)。/plan の有効性で MPPI を外すと、前に他車が
+        # いて /plan がふさがった瞬間に反応制御へ落ち、他車や壁に当たっていた
+        # (9/27 夜、1 台構成の障害物試験)。/plan は縮退先の Pure Pursuit だけの条件
+        return _seq(name, [
+            fusion_ok,
+            _sel(f"{name}Follower", [
+                _seq(f"{name}Mppi", [
+                    IsMppiHealthy(f"IsMppiHealthy{name}", ctx),
+                    ActivateController(f"Drive{name}Mppi", ctx, CTRL_MPPI, label),
+                ]),
+                _seq(f"{name}PP", [
+                    IsPlanValid(f"IsPlanValid{name}", ctx),
+                    ActivateController(f"Drive{name}PP", ctx, CTRL_PATH_FOLLOW,
+                                       label + '_PP'),
+                ]),
             ]),
-            ActivateController(f"Drive{name}PP", ctx, CTRL_PATH_FOLLOW,
-                               label + '_PP'),
         ])
-    else:
-        follower = ActivateController(f"Drive{name}", ctx,
-                                      CTRL_PATH_FOLLOW, label)
     return _seq(name, [
-        IsFusionHealthy(f"IsFusionHealthy{name}", ctx,
-                        min_sources=int(params.get('plan_min_sources', 1))),
+        fusion_ok,
         IsPlanValid(f"IsPlanValid{name}", ctx),
-        follower,
+        ActivateController(f"Drive{name}", ctx, CTRL_PATH_FOLLOW, label),
     ])
 
 

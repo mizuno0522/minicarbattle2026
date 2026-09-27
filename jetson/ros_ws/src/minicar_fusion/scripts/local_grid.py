@@ -11,7 +11,12 @@
 (車体固定なので履歴を持つ必要がない = 自己位置誤差が混入しない)。
 
 セル値:
-  UNKNOWN(-1) 未観測 / FREE(0) 空き / OCC(100) 障害物
+  UNKNOWN(-1) 未観測 / FREE(0) 空き / OCC(100) LiDAR で見えた障害物 /
+  OCC_PRIOR(99) それ以外の障害物 (進入回避領域の境界・コリドーの壁・
+                超音波: ビームが広く、狭い道では両脇の壁を正面の障害物として拾う・
+                ToF: 1 本ずつの点で、壁の点が離れた小さな塊に見える)
+  読む側は 50 以上を障害物として扱えば従来どおり。100 だけを見れば
+  「いまセンサに写っている物」になる (MPPI の回り込み判定が使う)
 """
 
 import math
@@ -22,6 +27,7 @@ import cv2
 UNKNOWN = -1
 FREE = 0
 OCC = 100
+OCC_PRIOR = 99
 
 
 class LocalGrid:
@@ -35,12 +41,14 @@ class LocalGrid:
         self.ny = int(round((self.y_max - self.y_min) / self.res))
         # 画像として扱う: row = x 方向, col = y 方向
         self.occ = np.zeros((self.nx, self.ny), np.uint8)
+        self.sensed = np.zeros((self.nx, self.ny), np.uint8)   # 測距で見えた障害物
         self.known = np.zeros((self.nx, self.ny), np.uint8)
         self._dist = None
 
     # -----------------------------------------------------------------
     def clear(self):
         self.occ[:] = 0
+        self.sensed[:] = 0
         self.known[:] = 0
         self._dist = None
 
@@ -57,7 +65,7 @@ class LocalGrid:
                 self.y_min + (j + 0.5) * self.res)
 
     # -----------------------------------------------------------------
-    def add_ray(self, angle, distance, max_range, hit_radius=0.03):
+    def add_ray(self, angle, distance, max_range, hit_radius=0.03, prior=False):
         """
         1 本のビーム。手前は空き、当たった所は障害物として塗る。
 
@@ -77,10 +85,10 @@ class LocalGrid:
             self.known[i, j] = 1
         if hit:
             x, y = end * math.cos(angle), end * math.sin(angle)
-            self.add_point(x, y, hit_radius)
+            self.add_point(x, y, hit_radius, prior=prior)
 
-    def add_point(self, x, y, radius=0.03):
-        """障害物点 (半径付き)。"""
+    def add_point(self, x, y, radius=0.03, prior=False):
+        """障害物点 (半径付き)。prior=True は地図やカメラから置いた点。"""
         if not self.in_bounds(x, y):
             return
         i, j = self.cell(x, y)
@@ -88,6 +96,8 @@ class LocalGrid:
         i0, i1 = max(0, i - r), min(self.nx, i + r + 1)
         j0, j1 = max(0, j - r), min(self.ny, j + r + 1)
         self.occ[i0:i1, j0:j1] = 1
+        if not prior:
+            self.sensed[i0:i1, j0:j1] = 1
         self.known[i0:i1, j0:j1] = 1
         self._dist = None
 
@@ -134,12 +144,14 @@ class LocalGrid:
         self.known[ii, jj] = 1
         if occupied:
             self.occ[ii, jj] = 1
+            self.sensed[ii, jj] = 1
             r = int(round(radius / self.res))
             for di in range(-r, r + 1):
                 for dj in range(-r, r + 1):
                     i2 = np.clip(ii + di, 0, self.nx - 1)
                     j2 = np.clip(jj + dj, 0, self.ny - 1)
                     self.occ[i2, j2] = 1
+                    self.sensed[i2, j2] = 1
                     self.known[i2, j2] = 1
             self._dist = None
 
@@ -156,7 +168,7 @@ class LocalGrid:
             x = (k + 0.5) * self.res
             yc = -cte + math.tan(heading_err) * x
             for side in (+1.0, -1.0):
-                self.add_point(x, yc + side * half_width, 0.02)
+                self.add_point(x, yc + side * half_width, 0.02, prior=True)
 
     # -----------------------------------------------------------------
     def finish(self, unknown_is_free=True):
@@ -219,6 +231,7 @@ class LocalGrid:
         """OccupancyGrid の data 配列 (row-major, y 方向が x 軸)。"""
         out = np.full((self.nx, self.ny), UNKNOWN, np.int8)
         out[self.known > 0] = FREE
-        out[self.occ > 0] = OCC
+        out[self.occ > 0] = OCC_PRIOR
+        out[self.sensed > 0] = OCC
         # OccupancyGrid は (row=y, col=x) なので転置して返す
         return out.T.reshape(-1)

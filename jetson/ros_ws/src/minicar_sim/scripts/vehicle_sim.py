@@ -210,6 +210,12 @@ class VehicleSim(Node):
         # 周回判定 (lap_counter) は自分のスタートからの累積ヨーと距離で数えるので、
         # ずらしても周回タイムは公平なまま。
         self.declare_parameter('start_offset_m', 0.0)
+        # 実機に無い「真値」を車両スタックの入力トピックに出すか。false (既定) では、
+        # 真値の位置・走行距離は /sim/odom_truth・/sim/distance_truth (採点と表示専用) に出し、
+        # /odom・/distance・TF・/imu/yaw 等は出さない。車両スタック側で実機と同じ
+        # imu_filter_node (/imu/data_raw・/imu/mag から) と odometry_node (車輪距離＋IMU の
+        # 推測航法) が作る。sim だけ正確な自己位置が取れる状態をやめる (2026-09-28)
+        self.declare_parameter('publish_truth_topics', False)
         self.declare_parameter('cam_width', 320)
         self.declare_parameter('cam_height', 240)
         self.declare_parameter('cam_fov_deg', 120.0)   # 既定は sim.yaml と同値
@@ -246,6 +252,7 @@ class VehicleSim(Node):
         # pose_fusion (地磁気でバイアス推定) の効果を検証できる。
         self.declare_parameter('gyro_bias_dps', 0.7)
         self.declare_parameter('gyro_noise_dps', 0.4)
+        self.declare_parameter('gyro_residual_bias_dps', 0.05)   # 起動時較正の残り (実機 9/19: ほぼ 0)
         # 地磁気 (AK8963 相当)。会場は鉄骨/SUS支柱で乱れるため、
         # 一様磁場 + ハードアイアン + 局所擾乱ゾーンで模擬する。
         self.declare_parameter('mag_field_ut', 46.0)       # 水平成分の強さ [uT]
@@ -400,6 +407,7 @@ class VehicleSim(Node):
             self.cam_h * min(0.6, max(0.0, float(p('cam_crop_top_frac').value)))))
         self.gyro_bias = math.radians(float(p('gyro_bias_dps').value))
         self.gyro_noise = math.radians(float(p('gyro_noise_dps').value))
+        self.gyro_residual_bias = math.radians(float(p('gyro_residual_bias_dps').value))
         self.mag_field = float(p('mag_field_ut').value)
         self.mag_decl = math.radians(float(p('mag_declination_deg').value))
         self.mag_noise = float(p('mag_noise_ut').value)
@@ -408,6 +416,8 @@ class VehicleSim(Node):
         self.pub_mag_on = bool(p('publish_mag').value)
 
         self.publish_lane = bool(p('publish_lane').value)
+        if not bool(p('publish_truth_topics').value):
+            self.publish_lane = False       # 真値の LaneInfo は実機に無い (実機はカメラの lane_detector)
         self.draw_walls = bool(p('cam_draw_walls').value)
         self.wall_base = float(p('wall_base_m').value)
         self.wall_h = self.wall_base + float(p('wall_height_m').value)   # 上端の高さ
@@ -491,8 +501,14 @@ class VehicleSim(Node):
         self.pub_wheel = self.create_publisher(Float32, '/sensors/wheel_distance', 10)
         self.pub_status = self.create_publisher(VehicleStatus, '/vehicle_status', 10)
 
-        self.pub_odom = self.create_publisher(Odometry, '/odom', 20)
-        self.pub_dist = self.create_publisher(Float64, '/distance', 10)
+        self.truth_topics = bool(self.get_parameter('publish_truth_topics').value)
+        # 真値は常に /sim/* に出す (採点・表示専用)。/odom・/distance は truth_topics のときだけ
+        self.pub_odom_truth = self.create_publisher(Odometry, '/sim/odom_truth', 20)
+        self.pub_dist_truth = self.create_publisher(Float64, '/sim/distance_truth', 10)
+        self.pub_odom = (self.create_publisher(Odometry, '/odom', 20)
+                         if self.truth_topics else None)
+        self.pub_dist = (self.create_publisher(Float64, '/distance', 10)
+                         if self.truth_topics else None)
         # シミュレーション時間 (壁時計ではなくこれで採点する。CPU が混むと
         # シム時間は実時間より遅れるので、壁時計だと負荷の重い構成が
         # 不当に遅く見える。実際にカメラ有りで 1.56 倍に伸びていた)
@@ -1148,13 +1164,17 @@ class VehicleSim(Node):
         odom.pose.pose.orientation = Quaternion(w=q[0], x=q[1], y=q[2], z=q[3])
         odom.twist.twist.linear.x = self.v
         odom.twist.twist.angular.z = self.yaw_rate
-        self.pub_odom.publish(odom)
+        self.pub_odom_truth.publish(odom)
+        if self.pub_odom is not None:
+            self.pub_odom.publish(odom)
 
         # 走行距離は積算値なので低レートで足りる (購読は3ノード)
         if slow:
             d = Float64()
             d.data = self.distance
-            self.pub_dist.publish(d)
+            self.pub_dist_truth.publish(d)
+            if self.pub_dist is not None:
+                self.pub_dist.publish(d)
             self._pub_f(self.pub_simtime, self.sim_time)
 
         t = TransformStamped()
@@ -1164,18 +1184,21 @@ class VehicleSim(Node):
         t.transform.translation.x = self.x
         t.transform.translation.y = self.y
         t.transform.rotation = Quaternion(w=q[0], x=q[1], y=q[2], z=q[3])
-        self.tf.sendTransform(t)
+        if self.truth_topics:
+            self.tf.sendTransform(t)       # odom→base_link は実機では odometry_node が出す
         if self.pub_render is not None:
             self._publish_render_state(stamp)
 
-        self._pub_f(self.pub_yaw, self.yaw)
+        if self.truth_topics:
+            self._pub_f(self.pub_yaw, self.yaw)   # 実機は imu_filter_node が推定する
         # ジャイロにはバイアスとノイズを載せる。積分だけでは必ずずれるので、
         # pose_fusion が地磁気でバイアスを推定できているかを検証できる。
-        self._pub_f(self.pub_yaw_rate,
-                    self.yaw_rate + self.gyro_bias
-                    + float(self.rng.normal(0, self.gyro_noise)))
-        # 横加速度はタイヤが実際に出した横力 (滑っている間は頭打ちになる)
-        self._pub_f(self.pub_lat, getattr(self, '_a_lat', self.v * self.yaw_rate))
+        if self.truth_topics:
+            self._pub_f(self.pub_yaw_rate,
+                        self.yaw_rate + self.gyro_bias
+                        + float(self.rng.normal(0, self.gyro_noise)))
+            # 横加速度はタイヤが実際に出した横力 (滑っている間は頭打ちになる)
+            self._pub_f(self.pub_lat, getattr(self, '_a_lat', self.v * self.yaw_rate))
         self._publish_imu(stamp)
 
     def _publish_imu(self, stamp):
@@ -1202,8 +1225,11 @@ class VehicleSim(Node):
             + self.rng.normal(0.0, self.accel_noise))
         msg.linear_acceleration.z = float(
             self.G * math.cos(pitch) + self.rng.normal(0.0, self.accel_noise))
+        # 実機の /imu/data_raw は mpu9250_node が起動時に較正したバイアスを引いた後の値。
+        # 真値トピックを出さない構成では、較正で残る分 (gyro_residual_bias_dps) だけを載せる
+        bias = self.gyro_bias if self.truth_topics else self.gyro_residual_bias
         msg.angular_velocity.z = float(
-            self.yaw_rate + self.gyro_bias + self.rng.normal(0, self.gyro_noise))
+            self.yaw_rate + bias + self.rng.normal(0, self.gyro_noise))
         self.pub_imu.publish(msg)
         b = Bool()
         b.data = bool(self._wall_contact)
@@ -1274,7 +1300,8 @@ class VehicleSim(Node):
         st.link_hz = 60.0
         self.pub_status.publish(st)
 
-        self._pub_f(self.pub_gs, self.v)
+        if self.truth_topics:              # 実機は lane_detector がカメラ画像 (BEV 位相相関) から推定する
+            self._pub_f(self.pub_gs, self.v)
 
         if self.pub_mag_on:
             self._publish_mag(stamp)
@@ -1286,20 +1313,22 @@ class VehicleSim(Node):
         gim = getattr(self, '_gimmick', None)
         rough = getattr(self, '_rough_frac', 0.0)
         vib = 0.4 + 3.2 * rough * min(1.0, abs(self.v) / 1.5)
-        self._pub_f(self.pub_vib, vib + float(self.rng.normal(0, 0.1)))
-        self._pub_f(self.pub_pitch, getattr(self, '_pitch', 0.0))
+        if self.truth_topics:              # 実機は imu_filter_node が /imu/data_raw から出す
+            self._pub_f(self.pub_vib, vib + float(self.rng.normal(0, 0.1)))
+            self._pub_f(self.pub_pitch, getattr(self, '_pitch', 0.0))
         self._pub_f(self.pub_mu, getattr(self, '_mu_now', 0.85))
         self._pub_f(self.pub_sideslip, self.vy)
         self._pub_f(self.pub_wslip, self._slip_ratio)
 
         if self.use_camera and getattr(self, '_cam_brightness', None) is not None:
             # 合成カメラを回しているときは、実際に描いた画像の平均輝度を出す
-            bright = self._cam_brightness
-        else:
+            self._pub_f(self.pub_bright, self._cam_brightness)
+        elif self.truth_topics:
+            # カメラなしで区間の真値から作る明るさは実機に無い (実機は camera_node の画像から)
             bright = 25.0 if gim == 'TUNNEL' else 130.0
             if gim == 'LIGHT_DISTURB':
                 bright = 130.0 + 60.0 * math.sin(self.sim_time * 6.0)
-        self._pub_f(self.pub_bright, bright)
+            self._pub_f(self.pub_bright, bright)
 
         if self.spawn_opp and self.pub_opp_info:
             self._publish_opponent_info(stamp)
@@ -2049,6 +2078,8 @@ class VehicleSim(Node):
         self._publish_arrow(stamp, gim)
 
     def _publish_arrow(self, stamp, gim):
+        if not self.truth_topics:
+            return                          # 真値の矢印は実機に無い (実機はカメラの arrow_detector)
         # use_camera のときは本物の arrow_detector が /arrow_sign を出すので
         # 偽の矢印は publish しない (トピック衝突を避ける)。
         if self.use_camera:

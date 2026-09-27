@@ -74,7 +74,7 @@ class LapCounter(Node):
         self.zone_sequence = []
 
         self.create_subscription(Odometry, '/odom', self.cb_odom, 20)
-        self.create_subscription(Float64, '/distance', self.cb_distance, 10)
+        self.create_subscription(Float64, '/fusion/distance', self.cb_distance, 10)   # 融合の走行距離 (空転を除く)
         self.create_subscription(ZoneState, '/zone_state', self.cb_zone, 10)
         self.create_subscription(Bool, '/lap_counter/enable', self.cb_enable,
                                  LATCHED)

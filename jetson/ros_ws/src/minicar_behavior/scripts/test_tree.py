@@ -383,6 +383,24 @@ def main():
         expect_state='IDLE', expect_disarm=True, params=mppi,
         verbose=verbose))
 
+    # --- MPPI は local_planner の /plan がふさがっても外さない ---
+    results.append(scenario(
+        "use_mppi: /plan がふさがっていても MPPI で走る (障害物は MPPI が避ける)",
+        s(zone=ZoneState.ZONE_NORMAL, fusion_sources=2, plan=(False, 0.0)),
+        expect_controller='mppi', params=mppi, verbose=verbose))
+
+    results.append(scenario(
+        "use_mppi: MPPI 不健全かつ /plan がふさがっている → 反応制御へ",
+        s(zone=ZoneState.ZONE_NORMAL, fusion_sources=2, plan=(False, 0.0),
+          mppi_usable=False),
+        expect_controller='lane_follow', params=mppi, verbose=verbose))
+
+    results.append(scenario(
+        "use_mppi: MPPI 不健全で /plan が有効 → Pure Pursuit へ縮退",
+        s(zone=ZoneState.ZONE_NORMAL, fusion_sources=2, plan=(True, 0.5),
+          mppi_usable=False),
+        expect_controller='path_follow', ticks=4, params=mppi, verbose=verbose))
+
     # --- スタック脱出が通常走行より優先されること ---
     results.append(scenario(
         "スタック検出 → 通常路でも脱出へ割り込む",

@@ -183,12 +183,12 @@ route_guide:
     route_name: shortcut          # shortcut=②坂道ショートカット経由 / outer=外周
     preview_m: 2.5                # 参照として出す前方距離
     sample_step_m: 0.15
-    # 参照ラインの精度は自己位置の精度で決まる。融合オドメトリは
-    # ヨー誤差8度・位置補正なしで1周あたり1m級にドリフトするため、
-    # いまは既存の odometry_node (/odom) を使う。
-    # 本命は「既知の壁地図に LiDAR をスキャンマッチングして位置を補正」する
-    # 測位モジュール。それが入るまでは参照ラインは粗い誘導用と割り切る。
-    odom_topic: /odom
+    # 参照ラインの精度は自己位置の精度で決まる。/odom は odometry_node の推測航法
+    # (車輪距離＋IMU) で、LiDAR の補正が入らない。空転で距離を多く数え、sim を実機と
+    # 同じ推定にしたら数秒で 3 m ずれた (2026-09-28)。sensor_fusion の /fusion/odom は
+    # 既知の壁地図への LiDAR スキャンマッチングで補正済み (同じ走行で誤差 0.01〜0.33 m)。
+    # ★以前は sim の /odom が真値だったので、この差が見えていなかった
+    odom_topic: /fusion/odom
     fallback_odom_topic: /odom
     lost_distance_m: 2.5          # ルートからこれ以上離れたら参照を無効化。
                                   # 小さすぎると一度外れたきり戻れなくなる

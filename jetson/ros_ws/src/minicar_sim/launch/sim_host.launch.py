@@ -97,6 +97,9 @@ def generate_launch_description():
                                           'none で起動しない (エディタの Play や手動起動で繋ぐとき)'),
         DeclareLaunchArgument('start_lateral_m', default_value='0.0',
                               description='スタート位置の横ずらし [m, 左正] (複数台を横並びにするとき)'),
+        DeclareLaunchArgument('truth_topics', default_value='false',
+                              description='true=真値の /odom・/imu/yaw・/lane_info 等を車両スタックへ出す (従来の挙動)。'
+                                          'false=実機と同じく車載センサから推定させる (真値は /sim/odom_truth)'),
         DeclareLaunchArgument('start_offset_m', default_value='0.0',
                               description='スタート位置を中心線に沿って前へずらす [m] (負で後ろ。複数台を縦に並べるとき)'),
         DeclareLaunchArgument('camera_lane', default_value='off',
@@ -131,6 +134,8 @@ def generate_launch_description():
                                       'camera_backend': camera_backend,
                                       'start_lateral_m': ParameterValue(start_lateral, value_type=float),
                                       'start_offset_m': ParameterValue(start_offset, value_type=float),
+                                      'publish_truth_topics': ParameterValue(
+                                          LaunchConfiguration('truth_topics'), value_type=bool),
                                       # camera_lane:=drive のときは真値 LaneInfo を止める
                                       'publish_lane': ParameterValue(
                                           PythonExpression(

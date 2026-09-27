@@ -187,7 +187,9 @@ class BTContext:
         node.create_subscription(RaceStatus, '/race_status', self._cb_race, 10)
         node.create_subscription(ParkingTarget, '/parking_target', self._cb_parking, 10)
         node.create_subscription(VehicleStatus, '/vehicle_status', self._cb_vehicle, 10)
-        node.create_subscription(Odometry, '/odom', self._cb_odom, 20)
+        # 位置と速度は sensor_fusion の推定 (LiDAR で補正した位置、空転を除いた速度)。
+        # /odom (推測航法) は空転で速度・距離を多く数え、スタック判定が誤発火した (2026-09-28)
+        node.create_subscription(Odometry, '/fusion/odom', self._cb_odom, 20)
         node.create_subscription(Imu, '/imu/data_raw', self._cb_imu, 20)
         # センサ (ToF / 超音波) は実機ドライバに合わせ BEST_EFFORT で購読する
         sensor_qos = QoSProfile(reliability=QoSReliabilityPolicy.BEST_EFFORT,

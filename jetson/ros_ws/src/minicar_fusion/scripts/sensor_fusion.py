@@ -42,10 +42,10 @@ import numpy as np
 
 import rclpy
 from rclpy.node import Node
-from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy
+from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy, QoSDurabilityPolicy
 
-from std_msgs.msg import Float32
-from sensor_msgs.msg import Range, LaserScan, MagneticField
+from std_msgs.msg import Float32, Float64, Bool
+from sensor_msgs.msg import Range, LaserScan, MagneticField, Imu
 from nav_msgs.msg import Odometry, OccupancyGrid
 from geometry_msgs.msg import Quaternion
 
@@ -141,6 +141,17 @@ class SensorFusion(Node):
         # 参照ラインが吸着する。壁の位置は図面で分かっているので、LiDAR を
         # その地図に合わせて位置を締める (外部測位ではなく車載センサ+事前地図)。
         d('use_scan_matching', True)
+        # --- 対地速度の観測器 (カメラの対地速度が無いとき) ---
+        # 車輪速は空転で過大になる (sim を真値なしにしたら attack で 2.6 倍)。IMU の前後加速度で
+        # 予測し、予測に近い車輪速だけで補正する。LiDAR の位置補正の進行方向成分でも速度を直す
+        d('imu_forward_axis', 'x')          # /imu/data_raw の前向きの軸 (x|y|-x|-y)
+        d('obs_wheel_gain', 0.25)           # 車輪速を信じるときの補正率 (1 周期あたり)
+        d('obs_wheel_gain_slip', 0.02)      # 空転・滑走とみなしたときの補正率
+        d('obs_slip_gate', 0.35)            # 予測との差がこれ [m/s] ＋ 15 % を超えたら空転・滑走とみなす
+        d('obs_match_gain', 0.3)            # スキャンマッチの進行方向の補正 → 速度 (1/s)
+        # 旋回中は 速度 = 横加速度 / ヨーレート (向心加速度)。車輪が空転していても使える
+        d('obs_turn_min_rate', 0.6)         # これ [rad/s] 以上のヨーレートのときだけ使う
+        d('obs_turn_gain', 0.15)            # 補正率 (1 周期あたり)
         d('map_file', '')                  # 空なら minicar_sim の course.py から取る
         d('match_rate_hz', 5.0)            # 毎周期やる必要はない
         d('match_min_fit', 0.55)           # これ未満の適合度は採用しない
@@ -185,6 +196,13 @@ class SensorFusion(Node):
         self.pub_grid_on = bool(p('publish_grid').value)
         self.use_match = bool(p('use_scan_matching').value)
         self.match_period = 1.0 / max(0.5, float(p('match_rate_hz').value))
+        self.imu_fwd = str(p('imu_forward_axis').value)
+        self.obs_k = float(p('obs_wheel_gain').value)
+        self.obs_k_slip = float(p('obs_wheel_gain_slip').value)
+        self.obs_gate = float(p('obs_slip_gate').value)
+        self.obs_k_match = float(p('obs_match_gain').value)
+        self.obs_turn_rate = float(p('obs_turn_min_rate').value)
+        self.obs_k_turn = float(p('obs_turn_gain').value)
         self.match_min_fit = float(p('match_min_fit').value)
         self.match_alpha = float(p('match_alpha').value)
         self.match_max_corr = float(p('match_max_correction_m').value)
@@ -242,6 +260,7 @@ class SensorFusion(Node):
         self.t_gs = 0.0
         self.gyro = 0.0
         self.wheel_speed = 0.0
+        self.wheel_period = 0.05          # /sensors/wheel_distance の公称周期 (20 Hz)
         self.ground_speed = 0.0
         self.ranges = {}          # name -> (angle, distance, max_range, radius)
         self.scan = None
@@ -250,6 +269,10 @@ class SensorFusion(Node):
         self.t_opp = 0.0
         self.slip = 0.0
         self.speed = 0.0
+        self.ax_imu = 0.0                 # IMU の前後加速度 [m/s^2]
+        self.ay_imu = 0.0                 # IMU の横加速度 [m/s^2] (左が正)
+        self.t_acc = 0.0
+        self.obs_spin = False
         self.x = self.y = 0.0
         self.distance = 0.0
         self._pose_init = False
@@ -265,6 +288,7 @@ class SensorFusion(Node):
                                  self.cb_wheel, 20)
         self.create_subscription(Float32, '/perception/ground_speed',
                                  self.cb_ground_speed, 10)
+        self.create_subscription(Imu, '/imu/data_raw', self.cb_imu_raw, 50)
         self.create_subscription(SurfaceState, '/surface_state', self.cb_surface, 10)
         for topic, name, ang, mx in (
                 ('/sensors/tof_left', 'tof_left', math.pi / 2, 1.3),
@@ -287,6 +311,14 @@ class SensorFusion(Node):
         self.create_subscription(OpponentInfo, '/opponent_info', self.cb_opp, 10)
 
         self.pub_odom = self.create_publisher(Odometry, '/fusion/odom', 20)
+        # 融合の走行距離 (空転を除いた速度の積分)。lap_counter・zone_estimator が読む。
+        # /distance (odometry_node) は車輪距離そのもので、空転の分だけ多く数える
+        self.pub_dist = self.create_publisher(Float64, '/fusion/distance', 10)
+        # レース開始の /odom/reset (race_manager、latched) で走行距離を 0 に戻す (odometry_node と同じ)
+        latched = QoSProfile(depth=1, durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
+                             reliability=QoSReliabilityPolicy.RELIABLE,
+                             history=QoSHistoryPolicy.KEEP_LAST)
+        self.create_subscription(Bool, '/odom/reset', self.cb_reset, latched)
         self.pub_state = self.create_publisher(FusionState, '/fusion/state', 20)
         self.pub_map = self.create_publisher(OccupancyGrid, '/fusion/local_map', 1)
 
@@ -360,9 +392,33 @@ class SensorFusion(Node):
             z, max_innovation=self.mag_max_inno)
 
     def cb_wheel(self, msg: Float32):
-        self.t_wheel = self._now()
-        # /sensors/wheel_distance は 20Hz 相当の距離増分を速度換算した値
-        self.wheel_speed = float(msg.data)
+        # /sensors/wheel_distance は「前回のメッセージからの走行距離の増分 [m]」
+        # (arduino_bridge も vehicle_sim も同じ。odometry_node はこれを積算する)。
+        # 以前はこの値をそのまま速度として使っており、20 Hz なら実速度の 1/20 に
+        # なっていた (9/27: 実速度 3.0 m/s で 0.15)。受信間隔で割って速度にする
+        now = self._now()
+        dt = now - self.t_wheel if self.t_wheel > 0.0 else 0.0
+        self.t_wheel = now
+        if dt < 0.01 or dt > 0.3:
+            dt = self.wheel_period         # 初回・途絶明けは公称の周期
+        else:
+            # 受信間隔は通信で揺れるので、周期を平滑して使う
+            self.wheel_period += 0.1 * (dt - self.wheel_period)
+        self.wheel_speed = float(msg.data) / max(1e-3, self.wheel_period)
+
+    def cb_reset(self, msg: Bool):
+        if msg.data:
+            self.distance = 0.0
+
+    def cb_imu_raw(self, msg: Imu):
+        a = msg.linear_acceleration
+        ax = self.imu_fwd.lstrip('-')
+        sgn = -1.0 if self.imu_fwd.startswith('-') else 1.0
+        # 前が x なら左は y、前が y なら左は -x (右手系・z 上)
+        fwd, left = (a.x, a.y) if ax == 'x' else (a.y, -a.x)
+        self.ax_imu = sgn * fwd
+        self.ay_imu = sgn * left
+        self.t_acc = self._now()
 
     def cb_ground_speed(self, msg: Float32):
         self.t_gs = self._now()
@@ -432,9 +488,12 @@ class SensorFusion(Node):
         ok_cam = self._fresh(self.t_cam) and self.lane is not None and self.lane.valid
 
         # --- 速度とスリップ ---
-        speed, self.slip = blend_speed(
-            self.wheel_speed if ok_wheel else self.speed,
-            self.ground_speed, self._fresh(self.t_gs), self.slip)
+        if self._fresh(self.t_gs) or not self._fresh(self.t_acc):
+            speed, self.slip = blend_speed(
+                self.wheel_speed if ok_wheel else self.speed,
+                self.ground_speed, self._fresh(self.t_gs), self.slip)
+        else:
+            speed = self._observe_speed(dt, ok_wheel)
         self.speed = speed
 
         # --- 位置 (融合ヨーによるデッドレコニング) ---
@@ -458,13 +517,16 @@ class SensorFusion(Node):
             for name, (ang, dist, mx) in self.ranges.items():
                 if name == 'sonar':
                     continue
-                self.grid.add_ray(ang, dist, mx, self.tof_r)
+                # ToF は 1 本ずつの点なので、壁の点が離れた小さな塊に見える。
+                # 物体 (他車・落下物) の候補にはしない (障害物としては効く)
+                self.grid.add_ray(ang, dist, mx, self.tof_r, prior=True)
             n_sources += 1
         if ok_sonar and 'sonar' in self.ranges:
             ang, dist, mx = self.ranges['sonar']
             # 超音波は指向性が甘い。±10度に広げて塗る (見落としより安全側)
+            # 方向が確かでないので OCC_PRIOR (99) として置く (障害物としては効く)
             for a in (ang - 0.17, ang, ang + 0.17):
-                self.grid.add_ray(a, dist, mx, self.sonar_r)
+                self.grid.add_ray(a, dist, mx, self.sonar_r, prior=True)
             n_sources += 1
         # カメラのコリドーは「測距が届かない所を埋める」補助に留める。
         # LiDAR が生きているときは測距だけで走路が決まるので入れない
@@ -510,6 +572,7 @@ class SensorFusion(Node):
         odom.twist.twist.linear.x = speed
         odom.twist.twist.angular.z = self.gyro - self.ekf.bias
         self.pub_odom.publish(odom)
+        self.pub_dist.publish(Float64(data=float(self.distance)))
 
         st = FusionState()
         st.header.stamp = stamp
@@ -583,7 +646,39 @@ class SensorFusion(Node):
                 lx = dx * c - dy * s
                 ly = dx * s + dy * c
                 if self.grid.in_bounds(lx, ly):
-                    self.grid.add_point(lx, ly, 0.02)
+                    self.grid.add_point(lx, ly, 0.02, prior=True)
+
+    def _observe_speed(self, dt, ok_wheel):
+        """カメラの対地速度が無いときの速度: IMU で予測し、車輪速で補正する。
+
+        車輪速が予測から大きく離れたら (空転・滑走)、ほとんど信じない。
+        スリップ率は車輪速との比で出す (トラクション制御の入力になる)。
+        """
+        # 衝突の衝撃 (壁で 100 m/s² 級) をそのまま積むと速度が -5 m/s に飛んだ。
+        # タイヤが出せる加速度 (≈ μg) を超える分は車の加減速ではないので頭打ちにする
+        ax = max(-8.0, min(8.0, self.ax_imu))
+        v = self.speed + ax * dt
+        w = self.wheel_speed
+        if ok_wheel:
+            gate = self.obs_gate + 0.15 * abs(v)
+            self.obs_spin = abs(w - v) > gate
+            k = self.obs_k_slip if self.obs_spin else self.obs_k
+            v += k * (w - v)
+        # 旋回中の補正。ヘアピンで空転中に前後加速度だけを積むと、横滑りの見かけの前後加速度で
+        # 推定が 2.8 → 7 m/s まで暴走し、自己位置ごと外れた (2026-09-28)
+        r = self.gyro
+        if abs(r) > self.obs_turn_rate and self._fresh(self.t_acc):
+            v_turn = self.ay_imu / r
+            if 0.0 < v_turn < 7.0:
+                v += self.obs_k_turn * (v_turn - v)
+        if abs(w) < 0.02 and abs(v) < 0.3:
+            v *= 0.8                                   # 車輪が止まっていて遅ければ止まっている
+        v = max(-2.0, min(7.0, v))
+        if w > 0.3:
+            self.slip = max(0.0, min(0.9, 1.0 - v / w))
+        else:
+            self.slip = 0.0
+        return v
 
     def _run_scan_match(self):
         """
@@ -610,6 +705,11 @@ class SensorFusion(Node):
         a = self.match_alpha
         self.x += a * dx
         self.y += a * dy
+        if not self._fresh(self.t_gs):
+            # 進行方向に前 (後) へ直した = 推測航法の速度が遅 (速) かった
+            along = dx * math.cos(pose0[2]) + dy * math.sin(pose0[2])
+            corr = self.obs_k_match * along / max(1e-3, self.match_period)
+            self.speed += max(-0.5, min(0.5, corr))
         dyaw = wrap_pi(pose[2] - pose0[2])
         self.ekf.yaw = wrap_pi(self.ekf.yaw + a * dyaw)
         self.n_match_ok += 1

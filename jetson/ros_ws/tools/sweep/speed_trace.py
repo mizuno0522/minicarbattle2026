@@ -30,7 +30,7 @@ class Rec(Node):
         self.fp = [float('nan')] * 3
         self.create_subscription(Float32, '/sim/time', lambda m: setattr(self, 't', m.data), 20)
         self.create_subscription(Float32, '/sim/mu', lambda m: setattr(self, 'mu', m.data), 20)
-        self.create_subscription(Odometry, '/odom', self.cb, 50)
+        self.create_subscription(Odometry, '/sim/odom_truth', self.cb, 50)
         self.create_subscription(Odometry, '/fusion/odom', self.cb_fodom, 20)
         self.create_subscription(DriveCommand, '/drive_cmd', self.cb_cmd, 20)
         self.create_subscription(Float32, '/arbiter/speed_target', lambda m: setattr(self, 'arb_v', m.data), 20)

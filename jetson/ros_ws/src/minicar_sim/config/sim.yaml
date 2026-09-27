@@ -69,7 +69,7 @@ vehicle_sim:
     opponent_speed_mps: 0.6   # 前を走る相手の速度 (自車より遅く設定)
     opponent_lead_m: 0.8      # 初期の車間
     opponent_lateral_m: 0.0   # コリドー中心からの横位置
-    publish_opponent_info: true   # 真値ベースで /opponent_info を出す
+    publish_opponent_info: false  # 真値ベースの /opponent_info は実機に無いので出さない (2026-09-28)。他車は LiDAR の塊で見る
     # 走行ルート: true=②坂道ショートカット経由(③ライトかく乱を通らない/28.3m)
     #             false=外周経路(③を通る/38.1m)
     use_shortcut: true

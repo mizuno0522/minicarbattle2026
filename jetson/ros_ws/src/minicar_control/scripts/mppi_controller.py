@@ -13,6 +13,10 @@ publish だけを持つ薄い殻で、以下を行う:
     他車項は恒等的に 0 (コードパスの差はゼロ: M5)
   - 判断層の意図 (/behavior/gate_direction, /overtake/offset) を
     横オフセット 1 本として渡す (権限分離: 判断層は「行くな」しか言えない)
+  - 参照線の前方が局所地図の障害物 (他車・落下物) でふさがっていたら、
+    判断層の指示を待たずに自分で回り込む: コリドー帯を広げ、参照線への
+    引き戻しを弱め、操舵サンプルを広げる。どちら側へ抜けるかはサンプリング
+    が壁と障害物のコストで決める。予選・決勝の区別はしない (9/27)
   - ゴール後 (/behavior/finish_cooldown が来ている間) は、横オフセットを
     コースの端側に取り、速度上限を一定の減速で 0 まで下げる。
     その場で急停止すると後続車に追突される (9/27 の 2 台レースで実際に起きた)
@@ -115,6 +119,35 @@ class MppiController(ControllerBase):
         # --- 意図 (判断層からの横オフセット) ---
         d('gate_offset_m', 0.16)
         d('offset_timeout_s', 0.5)
+        # --- 参照線上の障害物 (MPPI 自身の判断、予選・決勝の区別なし) ---
+        # 測距で見えた「壁につながっていない小さな塊」を他車用のカプセルとして
+        # コストに入れる。進路をふさいでいて横に 1 台分の空きがあれば回り込み
+        # (コリドーを広げ、空きの大きい側へ寄せる)、無ければ距離で速度上限をかけて
+        # 後ろにつく。⑤狭い道では回り込まない。
+        # ★9/27 の初版 (参照線上の空きだけで判定し、壁の近くでもコリドーを広げた) は
+        #   2 台レースで壁への接触が増えて不採用。この版はそれを直したもの
+        d('avoid_enable', True)
+        d('avoid_pass_gap_m', 0.45)    # 横をすり抜けるのに要る空き (車幅 0.19 + 両側 0.13)
+        # 回り込みに入るのは、参照線が前方 avoid_pass_straight_m でほぼまっすぐ
+        # (曲がりが avoid_pass_turn_rad 以下) で、相手が目標速度より十分遅いときだけ。
+        # コーナーで回り込みに入ると壁に当たった (ゴースト対戦 A 3 本目まで)
+        d('avoid_pass_straight_m', 2.0)
+        d('avoid_pass_turn_rad', 0.35)
+        d('avoid_pass_speed_frac', 0.8)  # 相手の速度 < これ × 自分の目標速度 のときだけ抜く
+        d('avoid_corridor_half_m', 0.55)  # 回り込み中のコリドー帯
+        d('avoid_cte_frac', 0.4)       # 回り込み中の横誤差・方位の重みの倍率
+        d('avoid_sigma_steer', 0.16)   # 回り込み中の操舵サンプルの標準偏差
+        d('avoid_hold_s', 0.5)         # 障害物が一瞬見えなくなっても回り込みを続ける時間
+        d('avoid_follow_margin_m', 0.55)  # 後ろにつくとき、base_link から相手の手前の面まで (車体前端 0.35 + 0.2)
+        d('avoid_follow_decel', 3.0)   # 後ろにつくときの速度上限を出す減速度
+        d('avoid_confirm_cycles', 3)   # 同じ位置 (弧長 ±0.3 m) に続けて見えたら障害物と認める
+        d('avoid_pass_min_s_m', 0.7)   # これより近い障害物には、横にずれていなければ回り込みを始めない (減速を優先)
+        d('avoid_switch_cycles', 6)    # 回り込み ⇄ 後ろにつく の切り替えは、この周期数続いてから
+        d('avoid_track_hold_s', 1.0)
+        d('avoid_return_s', 0.4)
+        d('avoid_follow_headway_s', 0.25)
+        # ⑤狭い道とその手前: 回り込みを始めると仕切りの先端に当たった (9/27 夜 ゴースト A v10 2 本目)
+        d('avoid_no_pass_boxes', '2.5,4.6,7.0,6.2')   # 後ろにつくときの車間時間 (車間 = margin + これ × 自車速度)       # 回り込みをやめたとき、寄せ先を 0 へ戻すのにかける時間   # 認めた障害物が見えなくなっても、この時間は推定速度で先読みして保つ
         # --- ゴール後の減速と端への寄せ (/behavior/finish_cooldown) ---
         d('finish_offset_m', 0.35)     # 参照線から端側へ寄せる量 (壁項の下限はそのまま効く)
         d('finish_decel_mps2', 1.5)    # 速度上限を下げる減速度 (急ブレーキにしない)
@@ -181,6 +214,56 @@ class MppiController(ControllerBase):
         self.v_start = float(g('v_start'))
         self.gate_off = float(g('gate_offset_m'))
         self.offset_timeout = float(g('offset_timeout_s'))
+        self.avoid_enable = bool(g('avoid_enable'))
+        self.avoid_pass_gap = float(g('avoid_pass_gap_m'))
+        self.avoid_corridor = float(g('avoid_corridor_half_m'))
+        self.avoid_cte_frac = float(g('avoid_cte_frac'))
+        self.avoid_sigma = float(g('avoid_sigma_steer'))
+        self.avoid_hold = float(g('avoid_hold_s'))
+        self.avoid_follow_margin = float(g('avoid_follow_margin_m'))
+        self.avoid_follow_decel = float(g('avoid_follow_decel'))
+        self.grid_sensed = None        # 測距で見えた障害物 (OCC=100)
+        self.grid_occ = None           # 障害物すべて (>= 50)
+        self.grid_meta = None
+        self.avoid_mode = ''           # '' / 'pass' / 'follow'
+        self.avoid_side = 0
+        self.avoid_offset = 0.0
+        self.avoid_until = -1e9
+        self.avoid_n = {'pass': 0, 'follow': 0}   # 陽性対照
+        self.avoid_confirm = int(g('avoid_confirm_cycles'))
+        self.avoid_pass_min_s = float(g('avoid_pass_min_s_m'))
+        self.avoid_pass_straight = float(g('avoid_pass_straight_m'))
+        self.avoid_pass_turn = float(g('avoid_pass_turn_rad'))
+        self.avoid_pass_speed_frac = float(g('avoid_pass_speed_frac'))
+        self._v_ref_now = self.v_max  # 障害物が無いときの目標速度 (compute で入れる)
+        self.avoid_switch = int(g('avoid_switch_cycles'))
+        self._want_n = 0               # 今の判断と違う判断が続いた周期数
+        self.avoid_track_hold = float(g('avoid_track_hold_s'))
+        self.avoid_return_s = max(1e-3, float(g('avoid_return_s')))
+        self.avoid_follow_headway = float(g('avoid_follow_headway_s'))
+        self._pass_exit = None         # (t, 寄せ先) 回り込みをやめた時刻
+        self._last_block = None        # (t, 障害物 dict) 最後に認めた障害物
+        self._block_n = 0              # 同じ障害物が続けて見えた周期数
+        self._obs_track = None         # (t, s) 最寄りの障害物の弧長 (速度推定用)
+        self.obs_speed = 0.0
+        self._obs_fresh = True
+        # 調整用: MPPI_AVOID_DUMP=<path> で毎周期の参照線上の空きを書き出す
+        _dump = os.environ.get('MPPI_AVOID_DUMP')
+        self._avoid_dump = open(_dump, 'a', buffering=1) if _dump else None
+        self._dump_pose = None          # コース座標の自車 (x, y, yaw)。回り込み禁止区域の判定にも使う
+        from nav_msgs.msg import Odometry
+        def _cb(m):
+            q = m.pose.pose.orientation
+            yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+            self._dump_pose = (m.pose.pose.position.x, m.pose.pose.position.y, yaw)
+        self.create_subscription(Odometry, '/fusion/odom', _cb, 10)   # LiDAR で補正した自己位置
+        # 回り込みを始めない区域 'x0,y0,x1,y1;...' (自車か障害物が入っていれば後ろにつく)
+        self.no_pass_boxes = []
+        for b in str(g('avoid_no_pass_boxes')).split(';'):
+            v = [float(t) for t in b.split(',') if t.strip()]
+            if len(v) == 4:
+                self.no_pass_boxes.append((min(v[0], v[2]), min(v[1], v[3]), max(v[0], v[2]), max(v[1], v[3])))
+        self.obs_speed_slow = 0.0      # 回り込みの判定用 (上げ下げとも 0.3 の平滑)
         self.finish_off = float(g('finish_offset_m'))
         self.finish_decel = float(g('finish_decel_mps2'))
         self.finish_turn = float(g('finish_turn_rad'))
@@ -279,6 +362,14 @@ class MppiController(ControllerBase):
                         x0=msg.info.origin.position.x,
                         y0=msg.info.origin.position.y,
                         res=msg.info.resolution)
+        if self.avoid_enable:
+            # 障害物の取り出し用: 測距で見えた物 (100) と障害物すべて (>=50)。
+            # 進入回避領域の境界・コリドーの壁・前方超音波 (99) は位置が確かで
+            # ないので、障害物の候補にはしない (壁と同じくコストには効く)
+            self.grid_sensed = (data == 100)
+            self.grid_occ = (data >= 50)
+            self.grid_meta = (msg.info.origin.position.x,
+                              msg.info.origin.position.y, msg.info.resolution)
         self.t_map = t
 
     def cb_ref(self, msg: Path):
@@ -350,6 +441,38 @@ class MppiController(ControllerBase):
         params = dict(self.core_params)
         if corridor is not None:
             params['corridor_half_m'] = corridor
+        if self.avoid_enable:
+            self._v_ref_now = getattr(self, '_v_plan', self.v_max)
+            obs_rivals, v_follow, pas = self._path_obstacles(now, ref)
+            if obs_rivals:
+                rivals = (rivals or []) + obs_rivals
+            if v_follow is not None:
+                v_tgt = np.minimum(v_tgt, max(v_follow, 0.0))
+                if v_fin is not None:
+                    # ゴール後も前の障害物 (止まった他車) の手前で止まる。
+                    # 以前はゴール後モードで障害物を見ておらず、止まった相手に追突した
+                    v_fin = min(v_fin, max(v_follow, 0.0))
+            if pas is not None and v_fin is None:
+                # 回り込み: 仮想の帯と参照線への引き戻しを緩め、空きの大きい側へ寄せる。
+                # 障害物はカプセルのコスト、壁は SDF の壁項が守る
+                params['corridor_half_m'] = max(params.get('corridor_half_m', 0.0),
+                                                self.avoid_corridor)
+                params['w_cte'] = mppi_core.DEFAULT_PARAMS['w_cte'] * self.avoid_cte_frac
+                params['w_head'] = mppi_core.DEFAULT_PARAMS['w_head'] * self.avoid_cte_frac
+                params['sigma_steer'] = max(params['sigma_steer'], self.avoid_sigma)
+                offset = pas
+            elif (v_fin is None and self._pass_exit is not None
+                  and now - self._pass_exit[0] < self.avoid_return_s and not offset):
+                # 回り込みをやめた直後は、寄せ先と重みを avoid_return_s かけて戻す。
+                # 一気に戻すと大きく切り返し、相手の線を越えて反対側の仕切りに当たった
+                # (9/27 夜 ゴースト A v6、下の直線 (5.85, 1.64))
+                a = 1.0 - (now - self._pass_exit[0]) / self.avoid_return_s
+                offset = a * self._pass_exit[1]
+                params['corridor_half_m'] = max(params.get('corridor_half_m', 0.0),
+                                                mppi_core.DEFAULT_PARAMS['corridor_half_m']
+                                                + abs(offset))
+                # 重みは通常のまま (弱めたまま戻すと内側に残ったままヘアピンに入り、
+                # 2.97 m/s で奥の壁に当たった。9/27 夜 ゴースト A v7)。寄せ先だけを戻す
 
         t0 = time.perf_counter()
         res = mppi_core.solve((self.steer_est, self.speed_est), ref,
@@ -459,6 +582,14 @@ class MppiController(ControllerBase):
                 and self.route_status.target_speed_mps > 0.0):
             v_free = min(v_free, float(self.route_status.target_speed_mps))
         f = self._speed_factor()
+        # 回り込みの判定用の「障害物が無いときの目標速度」: free_ahead は前の車そのもので
+        # 縮むので入れない (入れると相手に合わせた速度と比べることになり、ゴースト A で
+        # 目標 0.6 m/s に対し相手 1.6 m/s のような比較になって一度も抜きに行かなかった)
+        v_plan = float(np.min(vk[:5])) if len(vk) else self.v_max
+        if (self.use_route_cap and self.route_status is not None
+                and self.route_status.target_speed_mps > 0.0):
+            v_plan = min(v_plan, float(self.route_status.target_speed_mps))
+        self._v_plan = v_plan * f
         arc = np.concatenate([[0.0], np.cumsum(L)])     # 参照点の弧長
         arc_mid = arc[1:-1]
         if self.speed_lead > 0.0 and len(vk):
@@ -515,6 +646,220 @@ class MppiController(ControllerBase):
             health = max(0.0, min(1.0, self.fusion.data_health))
             f *= max(self.health_floor, health)
         return f
+
+    def _path_obstacles(self, now, ref):
+        """参照線の近くの障害物 → (カプセル, 後ろにつく速度上限 or None, 回り込みの横オフセット or None)。"""
+        if self.grid_sensed is None:
+            return [], None, None
+        x0, y0, res = self.grid_meta
+        prm = dict(pass_gap_m=self.avoid_pass_gap)
+        core = dict(prm, core_lat_m=0.20, join_m=0.05)   # 参照線の中央の帯だけ・壁とつなげない
+        if self.zone is not None and self.zone.zone == ZoneState.ZONE_NARROW:
+            obs = mppi_core.path_obstacles(self.grid_sensed, self.grid_occ,
+                                           x0, y0, res, ref, params=core)
+        else:
+            obs = mppi_core.path_obstacles(self.grid_sensed, self.grid_occ,
+                                           x0, y0, res, ref, params=prm)
+            if not any(o['blocking'] for o in obs):
+                # 相手が先に⑤ (や壁際) にいると、太らせた点が壁とつながって見えず、
+                # 自車が⑤に入った瞬間に 0.33 m で初めて見えて擦った (9/27 夜 ゴースト A v9)。
+                # 参照線は全周で壁から 0.30 m 以上離してあるので、中央の帯に壁は入らない
+                obs = mppi_core.path_obstacles(self.grid_sensed, self.grid_occ,
+                                               x0, y0, res, ref, params=core) or obs
+        # 最寄りの「進路をふさぐ」障害物の速度を、弧長の変化から推定する
+        # (自車の速度 + 車間の変化率)。相手の真の速度は使わない
+        block = next((o for o in obs if o['blocking']), None)
+        # 遠方のまばらな壁の点は周期ごとにちらつく。同じ位置に続けて見えた物だけ認める
+        if block is not None and self._obs_track is not None \
+                and abs(block['s'] - self._obs_track[1]) < 0.3:
+            self._block_n += 1
+        else:
+            self._block_n = 1 if block is not None else 0
+        # 一瞬見失っても推定は捨てない (avoid_track_hold 秒まで)。以前は見失うたびに
+        # 0 から出直し、EMA で戻る前にまた見失うので v_obs が 1.0〜1.3 m/s (相手の実速度
+        # 約 2.4) に張りつき、必要以上に減速して離されていた (ゴースト対戦 A 4 本目)
+        if self._obs_track is not None and now - self._obs_track[0] > self.avoid_track_hold:
+            self._obs_track = None
+            self._obs_fresh = True
+        if block is not None:
+            if self._obs_track is not None and now > self._obs_track[0]:
+                dt = now - self._obs_track[0]
+                ds = block['s'] - self._obs_track[1]
+                # 同じ相手か: 推定速度で先読みした位置から 0.5 m 以内
+                if abs(ds - (self.obs_speed - self.speed_est) * dt) < 0.5:
+                    # 上側の外れ値 (差分のちらつきで 5 m/s 級が出た) は自車 +1.5 m/s で頭打ち
+                    v = min(max(0.0, self.speed_est + ds / dt), self.speed_est + 1.5)
+                    if self._obs_fresh:
+                        self.obs_speed = v          # 初回は差分そのまま (0 から立ち上げない)
+                        self.obs_speed_slow = v
+                        self._obs_fresh = False
+                    else:
+                        self.obs_speed_slow += 0.3 * (v - self.obs_speed_slow)
+                        # 下げる向きは速く追う: 前の車がゴールで止まったとき推定が遅れ、
+                        # 2.1 m/s のまま追突した (9/27 夜 ゴースト A v2)
+                        k = 0.7 if v < self.obs_speed else 0.3
+                        self.obs_speed += k * (v - self.obs_speed)
+            elif self._obs_track is None:
+                self.obs_speed = 0.0                # 差分が取れるまでは止まっている扱い (安全側)
+                self.obs_speed_slow = self._v_ref_now   # 回り込みの判定では「遅い」と見なさない
+                self._obs_fresh = True
+            self._obs_track = (now, block['s'])
+        if self._block_n < self.avoid_confirm:
+            block = None
+        if block is not None:
+            if self._block_n >= 2 * self.avoid_confirm:
+                # 見失ったときに保つのは、しっかり見えていた (6 周期以上) 障害物だけ。
+                # 3 周期だけ見えた遠方のちらつきを 1 s 保つと、単独走行で誤って回り込んだ
+                self._last_block = (now, dict(block))
+        elif self._last_block is not None:
+            # 見失った: 壁の近くに寄った相手は、太らせた点が壁とつながって
+            # 「長い塊 = 壁」として落ちる。見失った直後に参照線へ戻ると相手に
+            # 当たった (ゴースト対戦 A 2 本目)。推定速度で先読みして保つ
+            t0, b0 = self._last_block
+            dt = now - t0
+            ds = (self.obs_speed - self.speed_est) * dt   # 自車から見た相対の前進
+            if dt > self.avoid_track_hold or b0['s'] + ds < -0.5:
+                self._last_block = None
+            else:
+                block = dict(b0)
+                block['s'] = b0['s'] + ds
+                ang = b0['yaw']
+                block['x'] = b0['x'] + ds * math.cos(ang)
+                block['y'] = b0['y'] + ds * math.sin(ang)
+        caps = []
+        # 参照線をふさいでいない塊 (壁のかけらを含む) は壁項に任せ、認めた障害物だけをカプセルにする。
+        # 後ろにつくときはカプセルを入れない: 反発 (表面から 0.365 m) が真後ろの車を横へ
+        # 押し出し、コーナーで壁に当てた (ゴースト対戦 A、左上の角)。車間は速度上限で保つ
+        for o in ([block] if block is not None else []):
+            v = self.obs_speed                             # 車体座標の速度 (障害物の向きに沿って)
+            caps.append(dict(x=o['x'], y=o['y'], yaw=o['yaw'],
+                             vx=v * math.cos(o['yaw']), vy=v * math.sin(o['yaw']),
+                             half_len=o['half_len'], radius=o['radius']))
+
+        mode, v_follow, off = '', None, None
+        if block is not None:
+            narrow = (self.zone is not None and self.zone.zone == ZoneState.ZONE_NARROW)
+            # 空きの見積もりは周期ごとにちらつく。いま回り込み中の側は条件を緩めて続ける
+            need = {1: self.avoid_pass_gap, -1: self.avoid_pass_gap}
+            if self.avoid_mode == 'pass':
+                need[self.avoid_side] = 0.7 * self.avoid_pass_gap
+            sides = [(g, sd) for g, sd in ((block['gap_left'], 1), (block['gap_right'], -1))
+                     if g >= need[sd]]
+            # 近すぎて、まだ横にずれていない (参照線上に重なっている) なら、回り込みを始めず減速
+            overlap = block['lat_lo'] < 0.12 and block['lat_hi'] > -0.12
+            if self.avoid_mode != 'pass' and block['s'] < self.avoid_pass_min_s and overlap:
+                sides = []
+            if self.avoid_mode != 'pass' and not self._pass_worth(ref, block):
+                sides = []
+            # 回り込みの途中でも、まだ並んでいない (相手が 0.2 m より前) のに前方が
+            # 曲がり始めたら、すぐ後ろにつくへ戻す。コリドーを広げたまま角に入り、
+            # 左上の角の外壁に当たった (ゴースト対戦 A 3 本目、2 回とも回り込み中)
+            abort = (self.avoid_mode == 'pass' and block['s'] > 0.2
+                     and not self._ahead_straight(ref))
+            if abort:
+                sides = []
+            want = 'pass' if (sides and not narrow) else 'follow'
+            # 回り込み ⇄ 後ろにつく は、違う判断が続いたときだけ切り替える
+            if narrow or abort:
+                self._want_n = 0                   # ⑤狭い道・角の手前ではすぐ後ろにつく (待たない)
+            elif self.avoid_mode in ('pass', 'follow') and want != self.avoid_mode:
+                self._want_n += 1
+                if self._want_n < self.avoid_switch:
+                    want = self.avoid_mode
+            else:
+                self._want_n = 0
+            if want == 'pass' and not sides:
+                # 回り込みを続けるが空きが見えない周期: 直前の側と寄せ先を保つ
+                sides = [(0.0, self.avoid_side)]
+            if want == 'pass':
+                gap, side = max(sides)
+                if self.avoid_mode == 'pass' and self.avoid_side in [sd for _, sd in sides]:
+                    side = self.avoid_side          # 途中で左右を入れ替えない
+                # 障害物の端と壁の間の空きの真ん中を通る (端に寄せると、空きが
+                # ぎりぎりのとき壁側の余裕が 0.06 m しか残らなかった)
+                edge = block['lat_hi'] if side > 0 else block['lat_lo']
+                gap = block['gap_left'] if side > 0 else block['gap_right']
+                if gap >= 0.7 * self.avoid_pass_gap:
+                    off = edge + side * 0.5 * min(gap, 0.9)
+                    off = max(-self.avoid_corridor, min(self.avoid_corridor, off))
+                else:
+                    off = self.avoid_offset         # 空きが見えない周期は直前の寄せ先
+                mode = 'pass'
+                self.avoid_side, self.avoid_offset = side, off
+                self.avoid_until = now + self.avoid_hold
+            else:
+                mode = 'follow'
+                margin, decel = self.avoid_follow_margin, self.avoid_follow_decel
+                if narrow:
+                    # ⑤では早めに緩く減速する: 2.9 m/s のまま 1 m まで詰めてから急制動すると、
+                    # 向きが仕切り側へ振れて擦った (9/27 夜 ゴースト A v2・v3、3 回とも同じ形)
+                    margin, decel = margin + 0.2, 0.5 * decel
+                # 車間に速度比例の分 (車間時間) を足す: 前の車が急に止まる (ゴールで停止する
+                # ゴースト) と v_obs の推定が遅れ、固定の車間 0.55 m では 1.8 m/s で追突した
+                # (9/27 夜 ゴースト A v2・v8)
+                margin += self.avoid_follow_headway * max(self.speed_est, 0.0)
+                d = max(0.0, block['s'] - margin)
+                v_follow = self.obs_speed + math.sqrt(2.0 * decel * d)
+        elif self.avoid_mode == 'pass' and now < self.avoid_until:
+            mode, off = 'pass', self.avoid_offset     # 一瞬見えなくなっても続ける
+        if mode != self.avoid_mode:
+            if self.avoid_mode == 'pass' and mode != 'pass':
+                self._pass_exit = (now, self.avoid_offset)
+            elif mode == 'pass':
+                self._pass_exit = None
+            if mode:
+                self.avoid_n[mode] += 1
+                b = block or {}
+                self.get_logger().info(
+                    f"障害物 → {'回り込み (' + ('左' if self.avoid_side > 0 else '右') + ')' if mode == 'pass' else '後ろにつく'}"
+                    f" [{self.avoid_n[mode]} 回目] s={b.get('s', float('nan')):.2f} lat={b.get('lat', float('nan')):+.2f}"
+                    f" 空き L/R={b.get('gap_left', float('nan')):.2f}/{b.get('gap_right', float('nan')):.2f}"
+                    f" v_obs={self.obs_speed:.2f}")
+            else:
+                self.get_logger().info("障害物なし → 参照線へ戻る")
+            self.avoid_mode = mode
+        if self._avoid_dump is not None:
+            px, py, pyaw = self._dump_pose or (0.0, 0.0, 0.0)
+            # 抜かない理由の切り分け用: 目標速度・相手の推定速度・前方が直線か
+            self._avoid_dump.write(f"{now:.3f},{len(obs)},{mode},{px:.2f},{py:.2f},"
+                                   f"{self._v_ref_now:.2f},{self.obs_speed:.2f},{int(self._ahead_straight(ref))},"
+                                   + ";".join(f"{o['s']:.2f}/{o['lat']:+.2f}" for o in obs) + "\n")
+        if mode != 'pass':
+            caps = []
+        return caps, v_follow, off
+
+    def _pass_worth(self, ref, block=None):
+        """回り込みを始めてよい場面か: 前方がほぼまっすぐで、相手が十分遅く、禁止区域の外。
+
+        相手の速度は平滑の遅い方で見る: 速く追う obs_speed は周期ごとに 0.1〜1.7 と
+        ばらつき、同じ速さの相手を「遅い」と誤判定して⑤の直前で回り込んだ (v10 A 2 本目)。
+        """
+        if not (self._ahead_straight(ref)
+                and self.obs_speed_slow < self.avoid_pass_speed_frac * self._v_ref_now):
+            return False
+        if self.no_pass_boxes:
+            if self._dump_pose is None:
+                return False
+            px, py, pyaw = self._dump_pose
+            pts = [(px, py)]
+            if block is not None:
+                c, s_ = math.cos(pyaw), math.sin(pyaw)
+                pts.append((px + c * block['x'] - s_ * block['y'],
+                            py + s_ * block['x'] + c * block['y']))
+            for x0, y0, x1, y1 in self.no_pass_boxes:
+                if any(x0 <= x <= x1 and y0 <= y <= y1 for x, y in pts):
+                    return False
+        return True
+
+    def _ahead_straight(self, ref):
+        """参照線が前方 avoid_pass_straight_m でほぼまっすぐか。"""
+        p = np.asarray(ref)
+        seg = np.diff(p, axis=0)
+        L = np.hypot(seg[:, 0], seg[:, 1])
+        arc = np.cumsum(L)
+        j = max(1, int(np.searchsorted(arc, self.avoid_pass_straight)))
+        ang = np.unwrap(np.arctan2(seg[:j + 1, 1], seg[:j + 1, 0]))
+        return float(np.max(ang) - np.min(ang)) <= self.avoid_pass_turn
 
     def _finish_cap(self, now):
         """ゴール後モードの速度上限 [m/s]。モード外なら None。
