@@ -152,6 +152,9 @@ class SensorFusion(Node):
         # 旋回中は 速度 = 横加速度 / ヨーレート (向心加速度)。車輪が空転していても使える
         d('obs_turn_min_rate', 0.6)         # これ [rad/s] 以上のヨーレートのときだけ使う
         d('obs_turn_gain', 0.15)            # 補正率 (1 周期あたり)
+        # カメラの対地速度を採用する条件 (観測器の速度との整合)
+        d('gs_max_diff', 0.5)               # 差がこれ [m/s] 以上なら不採用
+        d('gs_min_ratio', 0.5)              # 観測器の速度のこの割合未満なら不採用
         d('map_file', '')                  # 空なら minicar_sim の course.py から取る
         d('match_rate_hz', 5.0)            # 毎周期やる必要はない
         d('match_min_fit', 0.55)           # これ未満の適合度は採用しない
@@ -203,6 +206,9 @@ class SensorFusion(Node):
         self.obs_k_match = float(p('obs_match_gain').value)
         self.obs_turn_rate = float(p('obs_turn_min_rate').value)
         self.obs_k_turn = float(p('obs_turn_gain').value)
+        self.gs_max_diff = float(p('gs_max_diff').value)
+        self.gs_min_ratio = float(p('gs_min_ratio').value)
+        self.gs_rejects = 0                # 陽性対照: カメラの対地速度を捨てた周期数
         self.match_min_fit = float(p('match_min_fit').value)
         self.match_alpha = float(p('match_alpha').value)
         self.match_max_corr = float(p('match_max_correction_m').value)
@@ -488,12 +494,26 @@ class SensorFusion(Node):
         ok_cam = self._fresh(self.t_cam) and self.lane is not None and self.lane.valid
 
         # --- 速度とスリップ ---
-        if self._fresh(self.t_gs) or not self._fresh(self.t_acc):
+        # 観測器 (IMU・車輪・スキャンマッチ) は常に回し、カメラの対地速度はそれと整合するときだけ使う。
+        # lane_detector の位相相関は速いと 1 フレームのずれが測れる範囲を超え、真の 1.4〜1.8 m/s で
+        # ほぼ 0 を出した → 融合速度 0.1 m/s・滑り率 0.99 で停止した (2026-09-28、PC の検証)
+        if self._fresh(self.t_acc):
+            v_obs = self._observe_speed(dt, ok_wheel)
+            gs_ok = (self._fresh(self.t_gs)
+                     and abs(self.ground_speed - v_obs) < self.gs_max_diff
+                     and (abs(v_obs) < 0.5 or self.ground_speed > self.gs_min_ratio * v_obs))
+            self.gs_rejects += 0 if gs_ok or not self._fresh(self.t_gs) else 1
+            if gs_ok:
+                speed = 0.5 * v_obs + 0.5 * self.ground_speed
+                self.slip = (max(0.0, min(0.9, 1.0 - speed / self.wheel_speed))
+                             if self.wheel_speed > 0.3 else 0.0)
+                self.speed = speed          # 観測器の状態もカメラ側へ寄せる
+            else:
+                speed = v_obs
+        else:
             speed, self.slip = blend_speed(
                 self.wheel_speed if ok_wheel else self.speed,
                 self.ground_speed, self._fresh(self.t_gs), self.slip)
-        else:
-            speed = self._observe_speed(dt, ok_wheel)
         self.speed = speed
 
         # --- 位置 (融合ヨーによるデッドレコニング) ---
@@ -705,7 +725,7 @@ class SensorFusion(Node):
         a = self.match_alpha
         self.x += a * dx
         self.y += a * dy
-        if not self._fresh(self.t_gs):
+        if True:
             # 進行方向に前 (後) へ直した = 推測航法の速度が遅 (速) かった
             along = dx * math.cos(pose0[2]) + dy * math.sin(pose0[2])
             corr = self.obs_k_match * along / max(1e-3, self.match_period)

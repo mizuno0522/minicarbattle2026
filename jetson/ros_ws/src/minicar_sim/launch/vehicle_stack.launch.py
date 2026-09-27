@@ -93,6 +93,11 @@ def generate_launch_description():
     camera_lane = LaunchConfiguration('camera_lane')
     use_fusion = LaunchConfiguration('fusion')
 
+    def cam_topic(name):
+        # 予選 (mode:=qualify) ではカメラはデバッグ用で走行に使わない (race.launch と同じ扱い)。
+        # 検出器の出力を /camera_debug/ へ逃がす
+        return PythonExpression(["'/camera_debug", name, "' if '", mode, "' == 'qualify' else '", name, "'"])
+
     return LaunchDescription([
         DeclareLaunchArgument('mode', default_value='qualify'),
         DeclareLaunchArgument('vehicle', default_value='m05',
@@ -132,6 +137,7 @@ def generate_launch_description():
         Node(package='minicar_perception', executable='arrow_detector.py',
              name='arrow_detector', output='screen',
              parameters=[perc_params, {'focal_px': focal_px}],
+             remappings=[('/arrow_sign', cam_topic('/arrow_sign'))],
              condition=IfCondition(use_camera)),
 
         # 本物の lane_detector。BEV は合成カメラ専用の bev_sim.yaml を使う
@@ -155,6 +161,8 @@ def generate_launch_description():
              name='lane_detector', output='screen',
              parameters=[perc_params, {'bev_file': 'bev_sim.yaml',
                                        'debug_view': True}],
+             remappings=[('/lane_info', cam_topic('/lane_info')),
+                         ('/perception/ground_speed', cam_topic('/perception/ground_speed'))],
              condition=IfCondition(PythonExpression(
                  ["'", use_camera, "' == 'true' and '",
                   camera_lane, "' == 'drive'"]))),
@@ -203,7 +211,8 @@ def generate_launch_description():
         Node(package='minicar_perception', executable='surface_estimator.py',
              name='surface_estimator', output='screen', parameters=[perc_params]),
         Node(package='minicar_perception', executable='zone_estimator.py',
-             name='zone_estimator', output='screen', parameters=[perc_params, perc_vehicle]),
+             name='zone_estimator', output='screen', parameters=[perc_params, perc_vehicle],
+             remappings=[('/camera/brightness', cam_topic('/camera/brightness'))]),
 
         # 制御は本物
         Node(package='minicar_control', executable='cmd_arbiter.py',

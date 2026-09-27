@@ -53,7 +53,7 @@ from launch.actions import (DeclareLaunchArgument, ExecuteProcess,
                             IncludeLaunchDescription, LogInfo, OpaqueFunction)
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import LaunchConfiguration, PythonExpression
 
 
 # BLAS / OpenMP のスレッド並列を 1 に落とす (未設定の時だけ。起動する全ノードに継承される)。
@@ -142,9 +142,13 @@ def generate_launch_description():
                 condition=IfCondition(use_lidar)),
 
         include(loc, 'localization.launch.py'),
+        # 予選ではカメラはデバッグ録画だけで走行に使わない (設計記録 C5・ユーザー方針 2026-09-28)。
+        # 検出器は動かすが出力は /camera_debug/ へ逃がす
         include(perc, 'perception.launch.py', {'vehicle': LaunchConfiguration('vehicle'),
                                               'debug_view': debug_view,
-                                               'use_parking': use_parking}),
+                                               'use_parking': use_parking,
+                                               'camera_for_driving': PythonExpression(
+                                                   ["'false' if '", mode, "' == 'qualify' else 'true'"])}),
 
         # 測距 (LiDAR/ToF/超音波) + カメラ + IMU を融合して、姿勢・自己位置と
         # ローカル占有格子を作る。スキャンマッチングは LiDAR がある時だけ。

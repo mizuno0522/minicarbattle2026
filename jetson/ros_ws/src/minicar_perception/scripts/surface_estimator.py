@@ -105,6 +105,12 @@ class SurfaceEstimator(Node):
         # 画像の対地速度が無いときは、sensor_fusion の観測器 (IMU ＋ 車輪 ＋ LiDAR) の滑り率を使う
         self.fusion_slip = None
         self.fusion_slip_time = None
+        self.fusion_v_prev = 0.0
+        self.accel_long = 0.0          # 前後の加減速 [m/s^2] (融合速度の微分、平滑)
+        # 加速度計のピッチは加減速を傾きと区別できない (3 m/s² ≈ 17°)。これより大きい加減速の間は
+        # 坂道の判定を更新しない。sim を真値なしにしたらスタート直線が「坂道」になった (2026-09-28)
+        self.declare_parameter('slope_max_accel', 0.8)
+        self.slope_max_accel = float(self.get_parameter('slope_max_accel').value)
         self.create_subscription(FusionState, '/fusion/state', self.cb_fusion, 10)
         self.create_subscription(Float32, '/imu/vibration_rms', self.cb_vib, 10)
         self.create_subscription(Float32, '/imu/pitch', self.cb_pitch, 20)
@@ -123,8 +129,16 @@ class SurfaceEstimator(Node):
         self.wheel_speed = msg.wheel_speed_mps
 
     def cb_fusion(self, msg: FusionState):
+        now = self.get_clock().now()
+        v = float(msg.speed_mps)
+        if self.fusion_slip_time is not None:
+            dt = (now - self.fusion_slip_time).nanoseconds * 1e-9
+            if 1e-3 < dt < 0.5:
+                a = (v - self.fusion_v_prev) / dt
+                self.accel_long += 0.2 * (a - self.accel_long)
+        self.fusion_v_prev = v
         self.fusion_slip = float(msg.slip_ratio)
-        self.fusion_slip_time = self.get_clock().now()
+        self.fusion_slip_time = now
 
     def cb_gs(self, msg: Float32):
         self.ground_speed = msg.data
@@ -166,7 +180,12 @@ class SurfaceEstimator(Node):
         if vw < self.min_speed:
             return 0.0, 0.3
 
-        if self._ground_speed_fresh():
+        fusion_fresh = (self.fusion_slip_time is not None and
+                        (self.get_clock().now() - self.fusion_slip_time).nanoseconds * 1e-9
+                        < self.gs_timeout)
+        # カメラの対地速度が融合速度と食い違うときは使わない (速いと位相相関が外れてほぼ 0 を出す)
+        cam_ok = not fusion_fresh or abs(abs(self.ground_speed or 0.0) - abs(self.fusion_v_prev)) < 0.5
+        if self._ground_speed_fresh() and cam_ok:
             vg = abs(self.ground_speed)
             slip = (vw - vg) / vw
             return float(max(0.0, min(1.0, slip))), 0.9
@@ -217,8 +236,10 @@ class SurfaceEstimator(Node):
             if self.slip_filtered > self.slip_th and thr_ok:
                 self.slip_latched = True
 
-        # 坂道判定
-        if self.on_slope:
+        # 坂道判定 (加減速中は保留)
+        if abs(self.accel_long) > self.slope_max_accel:
+            pass
+        elif self.on_slope:
             if abs(self.pitch) < self.slope_rel:
                 self.on_slope = False
         else:

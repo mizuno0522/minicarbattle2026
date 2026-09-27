@@ -85,6 +85,9 @@ surface_estimator:
     rough_vibration_th: 2.2      # ★ でこぼこ道で /imu/vibration_rms を実測
     rough_release_th: 1.4
     slope_pitch_th: 0.055
+    # 全開加速の空転は路面に依らず起きるので低μ路と判定しない (トラクション制御は別に効く)。
+    # 真値なしの sim でスタート直線を低μ路 (速度 ×0.65) と誤判定した (2026-09-28)
+    slip_latch_max_throttle: 0.9
     slope_release_th: 0.030
     highmu_response_th: 0.55
     expected_speed_per_throttle: 2.2   # ★ 直線での実測値に更新
