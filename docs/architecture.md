@@ -190,6 +190,15 @@ BTが `/active_controller` に名前を publish し、
 - **決勝** `overtake_gate` (判断層) が空き幅から横オフセット 1 本を出し、
   MPPI がそれを追う。`overtake_controller` は `overtake_via_mppi: false`
   のときだけ使う。
+- **障害物回避 (予選でも有効、9/27 夜「方針1」、⚠️ Jetson `~/ros_ws` で検証中・main 未取り込み)**
+  判断層の横オフセットは使わず MPPI の中で完結させる。`mppi_core.path_obstacles` が
+  局所格子の LiDAR 点 (格子値 100。事前情報・超音波・ToF は 99) を 0.15 m 太らせてつなぎ、
+  外接 ≤0.7 m・格子の縁に触れない・参照線 0.35 m 以内の塊を拾う。同じ位置に
+  3 周期続けば他車カプセルとして認め、条件 (前方 2 m ほぼ直線・空き ≥0.45 m・
+  相手 <0.8×目標速度・⑤の外) がそろえば回り込み、そろわなければ後ろにつく
+  (カプセル無し・v_obs+√(2·3·(s−0.55)))。切替は 6 周期のヒステリシス、見失っても
+  1 s は先読みで保持。`avoid_*` パラメータ、`avoid_enable` 既定 true、
+  `MPPI_AVOID_DUMP=<csv>` で毎周期ダンプ。経緯は設計記録 #59。
 - **検証道具** `tools/test_mppi_invariants.py` (回転・鏡映・平行移動・継ぎ目・
   縮退の不変量 + 陽性対照)、`tools/mppi_cost_decomp.py` (コスト分解)、
   `tools/bench_mppi.py` ((K,N) 掃引の solve 時間)。

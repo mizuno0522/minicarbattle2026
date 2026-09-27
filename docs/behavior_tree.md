@@ -85,6 +85,12 @@ PlannedDrive ─── Sequence
 ```
 
 `use_mppi: false` なら Follower は `path_follow` (Pure Pursuit) だけになる。
+
+> ✎ 9/27 夜 (Jetson `~/ros_ws` で検証中・main 未取り込み): `use_mppi: true` では
+> **IsPlanValid を MPPI の枝から外し、縮退先 (path_follow) の条件だけにする**。
+> MPPI は `/plan` を使わず参照線と局所格子で解き、障害物も自分で避ける。
+> 前に他車がいて `/plan` がふさがった瞬間に反応制御へ落ち、当たっていたため。
+> 形は `IsFusionHealthy → Selector[ IsMppiHealthy→mppi , IsPlanValid→path_follow ]`。
 `overtake_via_mppi: true` のとき OvertakeOrFollow 枝は外れ、追い越しは
 MPPI + `overtake_gate` (`/overtake/offset`) が受け持つ。
 
