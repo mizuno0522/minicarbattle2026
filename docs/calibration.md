@@ -657,6 +657,7 @@ race.launch.py の既定 (`record:=true`) で入るので、その状態のま�
 ```bash
 ros2 topic hz /mppi/diag /drive_cmd /fusion/odom   # いずれも 29.5 Hz 以上 (fusion は 15 Hz 設計)
 ls -la ~/bags/                                     # <日時>_<mode>/ が増えていること
+python3 tools/bag_check.py ~/bags/$(ls -t ~/bags | head -1)   # 解析用のトピックが揃っているか (docs/rosbag_trial_1010.md)
 ```
 
 ---

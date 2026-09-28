@@ -24,6 +24,7 @@ ROS2 パッケージ本体ではなく、開発時に使う道具。すべて `~
 | `lane_cmp.py` / `lane_sim_test.py` | lane_detector の出力を真値 LaneInfo と比較 |
 | `test_arrow.py` | ⑥矢印信号の検出を距離・向きを変えて確認 |
 | `render_test.py` / `render_walls_test.py` | 合成カメラの描画をオフラインで確認 |
+| `bag_check.py` | 実車の rosbag に解析用のトピックが揃っているかを現地で確認 (docs/rosbag_trial_1010.md) |
 
 成績そのものの採点は `src/minicar_sim/scripts/bench_eval.py` と
 `benchmark.py` (シナリオ一括) を使う。`bench_baseline.json` はその基準値。
