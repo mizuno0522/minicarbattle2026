@@ -134,6 +134,54 @@ class ScanMatcher:
         fit = max(0.0, 1.0 - rms / self.max_corr)
         return p, c, fit
 
+    def search_wide(self, pose0, pts, pts_fine=None, radius_m=2.0, dxy=0.15,
+                    yaw_range=0.35, dyaw=0.07, topk=4, n_refine=15,
+                    min_sep_m=0.3):
+        """
+        自己位置を見失ったときの広域探索 (再位置決め)。
+
+        search() の届く範囲は ±0.45 m ほどしかなく、他車に押されて一気に
+        1 m 以上ずれると二度と戻れない (2026-09-28 sim: 押された後 700 s
+        ずれたまま逆走)。ここでは pose0 のまわり ±radius_m・±yaw_range を
+        粗い格子で調べ、ヨーごとの上位 topk を search() で詰める。
+
+        戻り値: 互いに min_sep_m 以上離れた候補 [(pose, cost, fit), ...]
+                (cost の小さい順)。採否 (一意か) は呼び出し側が決める。
+        点は粗い格子用に間引いた pts と、詰める用の pts_fine を分けられる。
+        """
+        if pts.shape[0] < 10:
+            return []
+        pts_fine = pts if pts_fine is None else pts_fine
+        x0, y0, th0 = pose0
+        ks = np.arange(-int(round(radius_m / dxy)), int(round(radius_m / dxy)) + 1)
+        xs = x0 + ks * dxy
+        ys = y0 + ks * dxy
+        kyaw = int(round(yaw_range / dyaw))
+        cand = []
+        for k in range(-kyaw, kyaw + 1):
+            th = th0 + k * dyaw
+            c, s = math.cos(th), math.sin(th)
+            rx = pts[:, 0] * c - pts[:, 1] * s
+            ry = pts[:, 0] * s + pts[:, 1] * c
+            mx, my = np.broadcast_arrays(rx[None, None, :] + xs[:, None, None],
+                                         ry[None, None, :] + ys[None, :, None])
+            d = self.f.lookup(mx.ravel(), my.ravel()).reshape(mx.shape)
+            np.minimum(d, self.max_corr, out=d)
+            cost = np.mean(d * d, axis=2)
+            n = min(topk, cost.size - 1)
+            for f in np.argpartition(cost, n, axis=None)[:n]:
+                i, j = np.unravel_index(int(f), cost.shape)
+                cand.append((float(cost[i, j]), float(xs[i]), float(ys[j]), float(th)))
+        cand.sort()
+        out = []
+        for _, x, y, th in cand[:n_refine]:
+            p, c, fit = self.search((x, y, th), pts_fine)
+            if all(math.hypot(p[0] - q[0][0], p[1] - q[0][1]) > min_sep_m
+                   for q in out):
+                out.append((p, c, fit))
+        out.sort(key=lambda r: r[1])
+        return out
+
 
 def scan_to_points(angles, ranges, range_max, min_range=0.05, stride=4,
                    origin_x=0.0, origin_y=0.0, mount_yaw=0.0):

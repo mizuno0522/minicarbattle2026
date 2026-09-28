@@ -57,6 +57,7 @@ class RouteGuide(Node):
         d('lost_distance_m', 2.5)         # ルートからこれ以上離れたら lost
         d('odom_timeout_s', 0.5)
         d('search_window_m', 2.0)     # 弧長の探索窓 (隣レーンへの吸着防止)
+        d('jump_reset_m', 0.5)        # 1 回の自己位置の更新でこれ以上飛んだら全域から取り直す
         # 地図の上の速度の上限 "x0,y0,x1,y1,v;..." (空で無効)。参照点が箱に入る所の上限を、
         # zone_decel で手前へ伸ばした値を PlanStatus.target_speed_mps に載せる (0 = 上限なし)。
         # sim 2026-09-27: 速い構成は④の北西の角を 1.9 m/s で抜けて南へふくらみ、⑤の仕切りの先端に向く。
@@ -70,6 +71,7 @@ class RouteGuide(Node):
         self.lost_dist = float(p('lost_distance_m').value)
         self.timeout = float(p('odom_timeout_s').value)
         self.search_window = float(p('search_window_m').value)
+        self.jump_reset = float(p('jump_reset_m').value)
         self.s_prev = None
 
         share = get_package_share_directory('minicar_planning')
@@ -125,8 +127,14 @@ class RouteGuide(Node):
             self._take(msg)
 
     def _take(self, msg: Odometry):
-        self.x = msg.pose.pose.position.x
-        self.y = msg.pose.pose.position.y
+        x, y = msg.pose.pose.position.x, msg.pose.pose.position.y
+        # 自己位置が飛んだ (sensor_fusion の再位置決め) ときは、前回の弧長の近傍に
+        # 限った探索をやめて全域から取り直す。窓 (±search_window_m) のままだと
+        # 飛ぶ前の誤った弧長の近くに吸着し続ける
+        if (self.s_prev is not None
+                and math.hypot(x - self.x, y - self.y) > self.jump_reset):
+            self.s_prev = None
+        self.x, self.y = x, y
         q = msg.pose.pose.orientation
         self.yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y),
                               1.0 - 2.0 * (q.y * q.y + q.z * q.z))

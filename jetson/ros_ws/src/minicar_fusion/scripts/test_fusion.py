@@ -246,6 +246,48 @@ def test_scan_match_rejects_bad():
     check(fit < 0.5, '遠すぎる初期姿勢では適合度が低い (誤補正を防ぐ)', f'{fit:.2f}')
 
 
+def test_scan_match_wide():
+    """
+    他車に押されて 0.5〜2 m ずれた自己位置を、広域探索 (再位置決め) で取り戻せるか。
+
+    sensor_fusion と同じ採否 (適合度 0.75 以上・2 番目との差 0.15 以上) で、
+    コース一周の各点について「正しく採用 / 誤って採用 / 曖昧で保留」を数える。
+    誤って採用は 0 でなければならない (ずれた位置へ飛ぶと逆走する)。
+    """
+    sys.path.insert(0, SIM_SCRIPTS)
+    from course import WALLS_M, default_course
+    from scan_match import DistanceField, ScanMatcher, scan_to_points
+    import random
+    course = default_course(True)
+    matcher = ScanMatcher(DistanceField(WALLS_M, res=0.02))
+    rnd = random.Random(1)
+    ok = wrong = amb = 0
+    for k in range(0, len(course.center), 7):
+        x, y = course.center[k]
+        nx, ny = course.center[(k + 1) % len(course.center)]
+        th = math.atan2(ny - y, nx - x)
+        ang, r = _sim_scan(WALLS_M, (x, y, th), n=360, max_range=12.0)
+        pts = scan_to_points(ang, r, 12.0, stride=8)
+        pts_fine = scan_to_points(ang, r, 12.0, stride=4)
+        e = rnd.uniform(0.5, 2.0)
+        a = rnd.uniform(0.0, 2.0 * math.pi)
+        p0 = (x + e * math.cos(a), y + e * math.sin(a),
+              th + math.radians(rnd.uniform(-15.0, 15.0)))
+        cands = matcher.search_wide(p0, pts, pts_fine)
+        (bx, by, _), _, bfit = cands[0]
+        fit2 = cands[1][2] if len(cands) > 1 else 0.0
+        if bfit < 0.75 or bfit - fit2 < 0.15:
+            amb += 1
+        elif math.hypot(bx - x, by - y) < 0.10:
+            ok += 1
+        else:
+            wrong += 1
+    n = ok + wrong + amb
+    print(f'       {n} 点: 正しく採用 {ok} / 誤って採用 {wrong} / 曖昧で保留 {amb}')
+    check(wrong == 0, '広域探索は誤った位置を採用しない', f'{wrong} 件')
+    check(ok >= 0.9 * n, '広域探索で 9 割以上の点を取り戻す', f'{ok}/{n}')
+
+
 # =====================================================================
 if __name__ == '__main__':
     test_gyro_drift_vs_ekf()
@@ -259,6 +301,7 @@ if __name__ == '__main__':
     test_grid_camera_corridor()
     test_scan_match()
     test_scan_match_rejects_bad()
+    test_scan_match_wide()
     print()
     if FAILS:
         print(f'=== {len(FAILS)} 件失敗: {FAILS} ===')

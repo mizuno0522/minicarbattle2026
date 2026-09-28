@@ -37,6 +37,7 @@
 import math
 import os
 import sys
+import threading
 
 import numpy as np
 
@@ -160,6 +161,26 @@ class SensorFusion(Node):
         d('match_min_fit', 0.55)           # これ未満の適合度は採用しない
         d('match_alpha', 0.5)              # 補正の適用率 (1.0 で即時、飛びを防ぐ)
         d('match_max_correction_m', 0.6)   # 1 回で動かす上限
+        # --- 見失ったときの再位置決め (広域探索) ---
+        # 通常のスキャンマッチは ±0.45 m しか探さず、1 回の補正も 0.6 m まで。
+        # 他車に押されて一気に 1 m 以上ずれると戻れず、ずれた位置でルートと
+        # 仮想の壁を引いて逆走した (2026-09-28 sim、ゴースト 1.2 倍速: 押された後
+        # 最大 700 s・中央 2.5 m ずれたまま)。自己位置が疑わしいときだけ、
+        # 現在の推定のまわりを広く探し、一意に決まったときだけ飛ばす。
+        d('reloc_enable', True)
+        d('reloc_doubt_fit', 0.70)         # 適合度がこれ未満なら疑う
+        d('reloc_ng_run', 3)               # 通常のマッチがこれだけ続けて不採用なら疑う
+        d('reloc_shock_accel', 20.0)       # [m/s^2] 水平加速度がこれ以上 (衝突・押された) なら疑う
+        d('reloc_shock_hold_s', 3.0)       # 衝撃のあと疑い続ける時間
+        d('reloc_period_s', 1.0)           # 広域探索の最短間隔 (別スレッドで回す)
+        d('reloc_radius_m', 2.0)           # 探索半径
+        d('reloc_yaw_range_rad', 0.35)     # ヨーの探索幅 (ヨーはジャイロ+地磁気で持つので狭くてよい)
+        d('reloc_min_fit', 0.75)           # 採用する適合度
+        d('reloc_fit_margin', 0.15)        # 2 番目の候補との適合度の差がこれ未満なら曖昧として捨てる
+        d('reloc_min_jump_m', 0.25)        # 今の推定からこれ以上離れているときだけ飛ばす
+        # 仮想の壁は、自己位置が確かなとき (通常のマッチが続けてこの回数採用され、
+        # 疑いが無い) だけ置く。ずれた位置で置くと実際の走路をふさぎ、逆走の原因になる
+        d('keepout_confirm_n', 3)
 
         # --- 進入したくない路面 (仮想の壁) ---
         # ④滑り板 (低μ) と ⑦でこぼこ道 は「通れるが通りたくない」領域。
@@ -235,6 +256,26 @@ class SensorFusion(Node):
         self.match_fit = 0.0
         self.n_match_ok = 0
         self.n_match_ng = 0
+        self.match_ok_run = 0              # 通常のマッチが続けて採用された回数
+        self.match_ng_run = 0              # 続けて不採用だった回数
+        self.reloc_enable = bool(p('reloc_enable').value)
+        self.reloc_doubt_fit = float(p('reloc_doubt_fit').value)
+        self.reloc_ng_run = int(p('reloc_ng_run').value)
+        self.reloc_shock = float(p('reloc_shock_accel').value)
+        self.reloc_shock_hold = float(p('reloc_shock_hold_s').value)
+        self.reloc_period = float(p('reloc_period_s').value)
+        self.reloc_radius = float(p('reloc_radius_m').value)
+        self.reloc_yaw_range = float(p('reloc_yaw_range_rad').value)
+        self.reloc_min_fit = float(p('reloc_min_fit').value)
+        self.reloc_margin = float(p('reloc_fit_margin').value)
+        self.reloc_min_jump = float(p('reloc_min_jump_m').value)
+        self.keepout_confirm = int(p('keepout_confirm_n').value)
+        self._shock_until = 0.0
+        self._t_reloc = 0.0
+        self._reloc_lock = threading.Lock()
+        self._reloc_busy = False
+        self._reloc_result = None          # (pose0, 候補) を別スレッドが置く
+        self.n_reloc = 0
         if self.use_match:
             try:
                 _d = sim_scripts_dir()
@@ -425,6 +466,8 @@ class SensorFusion(Node):
         self.ax_imu = sgn * fwd
         self.ay_imu = sgn * left
         self.t_acc = self._now()
+        if math.hypot(fwd, left) > self.reloc_shock:
+            self._shock_until = self.t_acc + self.reloc_shock_hold
 
     def cb_ground_speed(self, msg: Float32):
         self.t_gs = self._now()
@@ -558,8 +601,10 @@ class SensorFusion(Node):
                                    self.lane.heading_error_rad,
                                    length=min(2.0, self.grid.x_max))
             n_sources += 1
-        # 進入したくない路面の境界を仮想の壁として置く
-        if (self.keepout_areas and self.match_fit >= self.keepout_min_fit):
+        # 進入したくない路面の境界を仮想の壁として置く (自己位置が確かなときだけ)
+        if (self.keepout_areas and self.match_fit >= self.keepout_min_fit
+                and self.match_ok_run >= self.keepout_confirm
+                and not self._pose_doubtful(now)):
             self._add_keepouts()
         if (self.opponent is not None and self.opponent.stable_detected
                 and self._fresh(self.t_opp)):
@@ -574,6 +619,12 @@ class SensorFusion(Node):
                 and (now - self._t_match) > self.match_period):
             self._t_match = now
             self._run_scan_match()
+        if (self.use_match and self.matcher is not None and self.reloc_enable):
+            self._apply_reloc()
+            if (ok_lidar and self.scan is not None and self._pose_doubtful(now)
+                    and (now - self._t_reloc) > self.reloc_period):
+                self._t_reloc = now
+                self._start_reloc()
 
         free_ahead = self.grid.free_ahead(0.0)
         clr_l, clr_r = self.grid.side_clearance()
@@ -721,7 +772,11 @@ class SensorFusion(Node):
         dx, dy = pose[0] - pose0[0], pose[1] - pose0[1]
         if fit < self.match_min_fit or math.hypot(dx, dy) > self.match_max_corr:
             self.n_match_ng += 1
+            self.match_ng_run += 1
+            self.match_ok_run = 0
             return
+        self.match_ng_run = 0
+        self.match_ok_run += 1
         a = self.match_alpha
         self.x += a * dx
         self.y += a * dy
@@ -733,6 +788,73 @@ class SensorFusion(Node):
         dyaw = wrap_pi(pose[2] - pose0[2])
         self.ekf.yaw = wrap_pi(self.ekf.yaw + a * dyaw)
         self.n_match_ok += 1
+
+    # -----------------------------------------------------------------
+    def _pose_doubtful(self, now):
+        """自己位置が疑わしいか (再位置決めを回す・仮想の壁を置かない)。"""
+        return (self.match_ng_run >= self.reloc_ng_run
+                or self.match_fit < self.reloc_doubt_fit
+                or now < self._shock_until)
+
+    def _start_reloc(self):
+        """広域探索を別スレッドで始める (Jetson で 100 ms 級なので制御周期を止めない)。"""
+        with self._reloc_lock:
+            if self._reloc_busy:
+                return
+            self._reloc_busy = True
+        s = self.scan
+        angles = s.angle_min + np.arange(len(s.ranges)) * s.angle_increment
+        kw = dict(min_range=max(0.05, s.range_min), origin_x=self.lidar_mx,
+                  origin_y=self.lidar_my, mount_yaw=self.lidar_myaw)
+        rng = np.asarray(s.ranges, float)
+        pts = scan_to_points(angles, rng, s.range_max, stride=8, **kw)
+        pts_fine = scan_to_points(angles, rng, s.range_max, stride=4, **kw)
+        pose0 = (self.x, self.y, self.ekf.yaw)
+
+        def work():
+            try:
+                cands = self.matcher.search_wide(
+                    pose0, pts, pts_fine, radius_m=self.reloc_radius,
+                    yaw_range=self.reloc_yaw_range)
+            except Exception as e:      # noqa: BLE001
+                self.get_logger().error(f"再位置決めで例外: {e}")
+                cands = []
+            with self._reloc_lock:
+                self._reloc_result = (pose0, cands)
+                self._reloc_busy = False
+        threading.Thread(target=work, daemon=True).start()
+
+    def _apply_reloc(self):
+        """
+        広域探索の結果を採否判定して当てる。探索中に車が動いた分は、
+        探索の起点 (pose0) からの差分として今の姿勢に足す。
+        """
+        with self._reloc_lock:
+            res, self._reloc_result = self._reloc_result, None
+        if res is None:
+            return
+        pose0, cands = res
+        if not cands:
+            return
+        (bx, by, bth), _, bfit = cands[0]
+        fit2 = cands[1][2] if len(cands) > 1 else 0.0
+        dx, dy = bx - pose0[0], by - pose0[1]
+        jump = math.hypot(dx, dy)
+        if bfit < self.reloc_min_fit or bfit - fit2 < self.reloc_margin:
+            return                      # 合わない / 曖昧 (平行な壁の通路など)
+        if jump < self.reloc_min_jump:
+            return                      # 今の推定で合っている
+        dyaw = wrap_pi(bth - pose0[2])
+        self.get_logger().warn(
+            f"再位置決め: ({self.x:.2f},{self.y:.2f}) → ({self.x + dx:.2f},{self.y + dy:.2f}) "
+            f"ずれ {jump:.2f} m / {math.degrees(dyaw):+.0f} 度、適合度 {bfit:.2f} (2 番目 {fit2:.2f})")
+        self.x += dx
+        self.y += dy
+        self.ekf.yaw = wrap_pi(self.ekf.yaw + dyaw)
+        self.match_fit = bfit
+        self.match_ng_run = 0
+        self.match_ok_run = 0           # 仮想の壁は通常のマッチで確かめ直してから
+        self.n_reloc += 1
 
     def publish_grid(self, stamp):
         g = OccupancyGrid()
