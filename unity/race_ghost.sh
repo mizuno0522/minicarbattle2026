@@ -1,6 +1,6 @@
 #!/bin/bash
 # 青 (MPPI・Jetson) 対 ゴースト (記録した黄の走りの再生) の 2 台レース。PC 側。
-#   ./unity/race_ghost.sh [周回数]            # 既定のゴースト: unity/ghosts/yellow_pp_safe_line3.csv
+#   ./unity/race_ghost.sh [周回数]            # 既定のゴースト: unity/ghosts/yellow_mppi_safe_line3_solo.csv
 #   GHOST_CSV=<race2_pose_82.csv など> RECORD=~/Videos/x.mp4 ./unity/race_ghost.sh 3
 # ゴースト = race2.sh が記録した相手の走り (race2_pose_<ドメイン>.csv の自車列) を /sim/rival_state として再生する。
 # 毎回同じ相手なので、MPPI の修正を同じ条件で比べられる。相手の走行スタックは動かさない。
@@ -9,7 +9,7 @@ LAPS="${1:-3}"; D=81; REPO="$(cd "$(dirname "$0")/.." && pwd)"; LOG=$HOME/.ros/l
 export PYTHONNOUSERSITE=1
 export RACE_POSE_LOG="${RACE_POSE_LOG:-$LOG/race2_pose}"
 source /opt/ros/humble/setup.bash; source "$REPO/jetson/ros_ws/install/setup.bash"; source "$HOME/ros2_unity_ws/install/setup.bash"
-GHOST_CSV="${GHOST_CSV:-$REPO/unity/ghosts/yellow_pp_safe_line3.csv}"
+GHOST_CSV="${GHOST_CSV:-$REPO/unity/ghosts/yellow_mppi_safe_line3_solo.csv}"
 PIDS=()
 cleanup() {
   trap - INT TERM

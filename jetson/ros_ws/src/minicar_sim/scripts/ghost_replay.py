@@ -3,7 +3,7 @@
 """
 記録した相手の走り (race2_pose_<domain>.csv の自車列 t,x,y,yaw,v) を /sim/rival_state として再生する「ゴースト」。
 2 台レースの相手を、毎回同じ走りで出したいとき (MPPI の修正を同じ条件で比べる) に使う。相手の走行スタックは要らない。
-  ROS_DOMAIN_ID=81 python3 ghost_replay.py yellow_pp_safe_line3.csv
+  ROS_DOMAIN_ID=81 python3 ghost_replay.py yellow_mppi_safe_line3_solo.csv
 - スタート前: 記録の最初の姿勢 (スタートライン上) で止まった相手を流す
 - 自車 (sim の /sim/render_state の速度) が動き出したら、記録の「相手が動き出した時刻」に合わせて再生を始める (両車とも同じ /run で出るため)
 - 再生の終わりの後は最後の姿勢で止まる
