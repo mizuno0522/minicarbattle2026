@@ -102,18 +102,26 @@ UNITY_PID=$!
 PIDS+=($UNITY_PID)
 
 echo "起動待ち..."
-for d in $D1 $D2 $D3; do
-  ROS_DOMAIN_ID=$d timeout 120 bash -c 'until ros2 topic list 2>/dev/null | grep -q /behavior/state; do sleep 0.5; done' &
-  wait $!
-  ROS_DOMAIN_ID=$d timeout 20 ros2 topic echo --once /behavior/state >/dev/null 2>&1 &
-  wait $!
-  # /run の購読者 (race_manager・BT・cmd_arbiter) がそろうまで待つ (揃う前の /run は受け取り損ねる)
-  ROS_DOMAIN_ID=$d timeout 60 bash -c 'until [ "$(ros2 topic info --no-daemon /run 2>/dev/null | sed -n "s/Subscription count: //p")" -ge 3 ] 2>/dev/null; do sleep 1; done' &
-  wait $!
+# 準備ができたかは各車のログで見る (✎ 2026-09-28)。以前は ros2 topic list / echo / info で 3 台を順に
+# 問い合わせていて、1 回ごとに DDS に参加し直すので、負荷が高いと起動 (約 3 s) からスタートまで 180 s
+# かかっていた。/run の購読者がそろうのは race_start.py が待つ (最長 30 s)
+ready() {   # ready <ログ> <文字列>...: すべての行が出たら 0
+  local f=$1; shift
+  for p in "$@"; do grep -aq "$p" "$f" 2>/dev/null || return 1; done
+}
+T_WAIT=$SECONDS
+for c in blue yellow green; do
+  until ready "$LOG/race3_$c.log" "BehaviorTreeNode started" "RaceManager started" "CmdArbiter started"; do
+    [ $((SECONDS - T_WAIT)) -gt 180 ] && { echo "★$c の車両スタックが起動しない"; break; }
+    sleep 0.5
+  done
 done
-# 青は Unity のカメラ画像が流れ始めてから (arrow_detector 等が揃ってから) スタート
-ROS_DOMAIN_ID=$D1 timeout 30 ros2 topic echo --once /camera/image_raw --no-arr >/dev/null 2>&1 &
-wait $!
+# 青は Unity のカメラ画像が流れ始めてから (arrow_detector が矢印を読める状態で) スタート
+until ready "$LOG/race3_blue.log" "RegisterPublisher(/camera/image_raw"; do
+  [ $((SECONDS - T_WAIT)) -gt 180 ] && { echo "★Unity のカメラ画像が来ない"; break; }
+  sleep 0.5
+done
+echo "起動まで $((SECONDS - T_WAIT)) s"
 sleep 2
 
 echo "スタート! (カウントダウン 5 秒)"

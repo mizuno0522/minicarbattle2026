@@ -130,15 +130,25 @@ if [ "$BLUE_HOST" = jetson ]; then
   ROS_DOMAIN_ID=$BLUE_DOMAIN timeout 60 bash -c 'until [ "$(ros2 topic info --no-daemon /run 2>/dev/null | sed -n "s/Subscription count: //p")" -ge 3 ] 2>/dev/null; do sleep 1; done' &
   wait $!
 fi
-for d in $BLUE_DOMAIN $YELLOW_DOMAIN; do
-  ROS_DOMAIN_ID=$d timeout 90 bash -c 'until ros2 topic list 2>/dev/null | grep -q /behavior/state; do sleep 0.5; done' &
-  wait $!
-  ROS_DOMAIN_ID=$d timeout 20 ros2 topic echo --once /behavior/state >/dev/null 2>&1 &
-  wait $!
+# PC の車は、準備ができたかをログで見る (✎ 2026-09-28。ros2 topic list / echo で問い合わせると、1 回ごとに
+# DDS に参加し直すので負荷が高いと数十秒かかった)。/run の購読者がそろうのは race_start.py が待つ
+ready() {   # ready <ログ> <文字列>...: すべての行が出たら 0
+  local f=$1; shift
+  for p in "$@"; do grep -aq "$p" "$f" 2>/dev/null || return 1; done
+}
+T_WAIT=$SECONDS
+LOGS=("$LOG/race2_yellow.log"); [ "$BLUE_HOST" = jetson ] || LOGS+=("$LOG/race2_blue.log")
+for f in "${LOGS[@]}"; do
+  until ready "$f" "BehaviorTreeNode started" "RaceManager started" "CmdArbiter started"; do
+    [ $((SECONDS - T_WAIT)) -gt 180 ] && { echo "★$(basename $f) の車両スタックが起動しない"; break; }
+    sleep 0.5
+  done
 done
 # 青は Unity のカメラ画像が流れ始めてから (arrow_detector 等が揃ってから) スタート
-ROS_DOMAIN_ID=$BLUE_DOMAIN timeout 30 ros2 topic echo --once /camera/image_raw --no-arr >/dev/null 2>&1 &
-wait $!
+until ready "$LOG/race2_blue.log" "RegisterPublisher(/camera/image_raw"; do
+  [ $((SECONDS - T_WAIT)) -gt 180 ] && { echo "★Unity のカメラ画像が来ない"; break; }
+  sleep 0.5
+done
 sleep 2
 
 echo "スタート! (カウントダウン 5 秒)"

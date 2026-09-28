@@ -49,9 +49,9 @@ from controller_base import (ControllerBase, make_cmd, spin_controller,
                              PRIORITY_PARKING)
 
 
-ST_LANE, ST_STOP, ST_PRESET, ST_REVERSE, ST_SETTLE, ST_DONE = range(6)
+ST_LANE, ST_STOP, ST_PRESET, ST_REVERSE, ST_SETTLE, ST_DONE, ST_HOLD = range(7)
 ST_NAMES = {ST_LANE: 'LANE', ST_STOP: 'STOP', ST_PRESET: 'PRESET',
-            ST_REVERSE: 'REVERSE', ST_SETTLE: 'SETTLE', ST_DONE: 'DONE'}
+            ST_REVERSE: 'REVERSE', ST_SETTLE: 'SETTLE', ST_DONE: 'DONE', ST_HOLD: 'HOLD'}
 
 
 def wrap(a):
@@ -96,7 +96,9 @@ class ParkingController(ControllerBase):
         d('ready_max_yaw_rad', 0.6)
         d('ready_lane_band_m', 0.4)
         # --- 止める条件 ---
-        d('rear_stop_m', 0.05)         # 後ろの超音波
+        d('rear_stop_m', 0.05)         # 後ろの超音波 (枠の奥で、壁に着いたとみなす)
+        d('rear_hold_m', 0.15)         # 枠の奥以外で後ろがこれより近いと止まって待つ (他の車)
+        d('hold_s', 3.0)               # 待つ上限 (過ぎたら後退を続ける)
         d('stall_speed_mps', 0.03)
         d('stall_time_s', 0.6)
         d('stop_speed_mps', 0.05)
@@ -123,6 +125,8 @@ class ParkingController(ControllerBase):
         self.ready_yaw = float(g('ready_max_yaw_rad'))
         self.ready_band = float(g('ready_lane_band_m'))
         self.rear_stop = float(g('rear_stop_m'))
+        self.rear_hold = float(g('rear_hold_m'))
+        self.hold_s = float(g('hold_s'))
         self.stall_v = float(g('stall_speed_mps'))
         self.stall_t = float(g('stall_time_s'))
         self.stop_v = float(g('stop_speed_mps'))
@@ -310,17 +314,32 @@ class ParkingController(ControllerBase):
 
         if self.state == ST_REVERSE:
             reason = None
+            # 枠の奥まで来ているか (後軸が終点の近く)。ここ以外で下がれない・後ろが近いのは
+            # 他の車 (隣の枠へバックしてくる車など) にふさがれているので、完了にせず止まって待つ
+            # (✎ 2026-09-28: 3 台の sim で、隣の車とぶつかって枠の外で「下がれない」→ 完了にしていた)
+            near_end = x <= self._x_end() + 0.25 and y < self.end_y + 0.15
+            blocked_rear = math.isfinite(self.rear) and self.rear < self.rear_hold
             if x <= self._x_end() and y < self.end_y + 0.15:
                 reason = f"後軸が終点 x {self._x_end():.2f} に着いた"
-            elif math.isfinite(self.rear) and self.rear < self.rear_stop and y < 0.6:
+            elif near_end and math.isfinite(self.rear) and self.rear < self.rear_stop:
                 reason = f"後ろの超音波 {self.rear:.2f} m"
             elif t > 1.0 and abs(self.speed) < self.stall_v:
                 if self.t_stall is None:
                     self.t_stall = now
                 elif now - self.t_stall > self.stall_t:
-                    reason = "下がれない (壁に着いた)"
+                    if near_end:
+                        reason = "下がれない (奥の壁に着いた)"
+                    else:
+                        self.t_stall = None
+                        self._goto(ST_HOLD)
+                        self.get_logger().warn(f"駐車: 枠の手前で下がれない ({x:.2f}, {y:.2f})。止まって待つ")
+                        return make_cmd(speed_mps=0.0, brake=True)
             else:
                 self.t_stall = None
+            if reason is None and blocked_rear and not near_end:
+                self._goto(ST_HOLD)
+                self.get_logger().warn(f"駐車: 後ろに何か ({self.rear:.2f} m)。止まって待つ")
+                return make_cmd(speed_mps=0.0, brake=True)
             if reason:
                 self.get_logger().info(
                     f"駐車: 停止 ({reason}) ({x:.2f}, {y:.2f}, 向き {math.degrees(yaw):.0f} 度)")
@@ -337,6 +356,14 @@ class ParkingController(ControllerBase):
                 j += 1
             k = pursuit_curvature(self.path[j][0], self.path[j][1], x, y, yaw)
             return make_cmd(speed_mps=-self.v_rev, steer_norm=self._steer(k))
+
+        if self.state == ST_HOLD:
+            # 後ろが空いたら (または hold_s 待ったら) 後退を続ける
+            clear = not (math.isfinite(self.rear) and self.rear < self.rear_hold)
+            if (clear and t > 0.5) or t > self.hold_s:
+                self.t_stall = None
+                self._goto(ST_REVERSE)
+            return make_cmd(speed_mps=0.0, brake=True)
 
         if self.state == ST_SETTLE:
             if t > self.settle_t and abs(self.speed) < self.stop_v:
