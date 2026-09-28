@@ -582,6 +582,10 @@ class VehicleSim(Node):
         # arrow_dir:=left|right|center を渡せば固定でき、検証で両側を試せる。
         self.arrow_each_lap = bool(p('arrow_random_each_lap').value)
         want = str(p('arrow_dir').value).strip().lower()
+        # alternate: 周回ごとに必ず左右を入れ替える (検証で両側を同じ回数ずつ試す。random は同じ向きが続く)
+        self.arrow_alternate = (want == 'alternate')
+        if self.arrow_alternate:
+            want = 'random'
         if want in _ARROW_DIR_CODES:
             self.arrow_dir = _ARROW_DIR_CODES[want]
         else:
@@ -1102,7 +1106,7 @@ class VehicleSim(Node):
             prog = self.course.progress(self.x, self.y)
             prev = getattr(self, '_prev_prog', prog)
             if prev > 0.8 and prog < 0.2:       # 1周した
-                new_dir = int(self.rng.integers(1, 3))
+                new_dir = (3 - self.arrow_dir) if self.arrow_alternate else int(self.rng.integers(1, 3))
                 if new_dir != self.arrow_dir:
                     self.arrow_dir = new_dir
                 self.get_logger().info(

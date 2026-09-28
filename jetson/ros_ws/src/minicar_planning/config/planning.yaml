@@ -157,7 +157,10 @@ mppi_controller:
     health_speed_floor: 0.45
     start_ramp_s: 1.0
     v_start: 0.7
-    gate_offset_m: 0.16
+    # ✎ 2026-09-28: ⑥矢印は route_guide が参照線ごと狭い道の左右の車線へ分岐させる (shortcut_arrow_left)。
+    # 0.16 m のずらしでは仕切りの反対側へ移れず (sim の決勝で 12 周とも右を通った)、分岐と重ねると
+    # 狭い車線 (左右の余裕 0.35 m) の中で壁へ寄りすぎる
+    gate_offset_m: 0.0
     # 自己診断 → /mppi/healthy (False で BT が path_follow に縮退)
     # 縮退 (Pure Pursuit へ落とす) の判定。20 → 30 ms (2026-09-20)。制御周期は 33 ms なので、solve が 20〜30 ms 掛かっても
     # MPPI を続けるほうが縮退するよりずっと良かった (負荷 3 本: 3 周 46〜48 → 39〜42 s)。LiDAR なしでは縮退先が壁際で崩れる。

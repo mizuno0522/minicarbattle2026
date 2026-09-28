@@ -38,7 +38,7 @@ from nav_msgs.msg import Odometry, Path
 from geometry_msgs.msg import PoseStamped
 from ament_index_python.packages import get_package_share_directory
 
-from minicar_msgs.msg import PlanStatus
+from minicar_msgs.msg import PlanStatus, ArrowSign, RaceStatus
 
 
 class RouteGuide(Node):
@@ -70,6 +70,18 @@ class RouteGuide(Node):
         d('alt_route_name', '')
         d('alt_switch_out_m', 0.8)    # 本線からこれ以上離れ、代わりのルートの方が 0.3 m 以上近ければ乗り換え
         d('alt_switch_in_m', 0.35)    # 本線にこれ以内まで戻ったら本線へ戻る
+        # ⑥矢印信号の分岐 (✎ 2026-09-28)。決勝は矢印の指示側の狭い道を通ると +0.5 周/回。
+        # 本線 (shortcut) は仕切りの北側 (西へ走るときの右) を通り、左は make_route.py が書く分岐を通る。
+        # 分岐の手前 arrow_window_m の間 (上の車線を看板に向かって走る間) の検出だけを使い、
+        # 分岐の始まりで決めて抜けるまで固定する。看板に向かっていないとき (L1 を東へ・通り過ぎた後) の
+        # 検出は誤りが多い (sim の決勝: 看板に向かう間は 39 回すべて正しく、それ以外で 12 回誤り)。
+        # 窓の中の 1 フレームごとの向き (direction) の票で決める。多数決後の stable_direction は見えない
+        # フレームも数に入るので、窓の中ではほとんど「不明」のままだった (sim: 13 周中 2 周取りこぼし)。
+        # 1 フレームごとの向きは窓の中で一度も誤らなかった。
+        # 予選 (矢印は進行方向のみ) では使わない。空で無効
+        d('arrow_branch_route', 'shortcut_arrow_left')
+        d('arrow_window_m', 2.0)
+        d('arrow_heading_tol_rad', 0.6)   # 看板に向かっている (西向き) ときだけ。北東の角で北を向く間は誤りが出た
         # 地図の上の速度の上限 "x0,y0,x1,y1,v;..." (空で無効)。参照点が箱に入る所の上限を、
         # zone_decel で手前へ伸ばした値を PlanStatus.target_speed_mps に載せる (0 = 上限なし)。
         # sim 2026-09-27: 速い構成は④の北西の角を 1.9 m/s で抜けて南へふくらみ、⑤の仕切りの先端に向く。
@@ -102,6 +114,21 @@ class RouteGuide(Node):
             self.alt['map_s'] = self._map_to_main(self.alt)
         self.active = self.main
         self.total = self.main['total']
+        # ⑥矢印の分岐
+        self.arrow = None
+        self.arrow_window = float(p('arrow_window_m').value)
+        self.arrow_head_tol = float(p('arrow_heading_tol_rad').value)
+        br = str(p('arrow_branch_route').value)
+        if br and br != name and br in data:
+            self.arrow = self._make_track(br, data[br]['waypoints'])
+            self.arrow['map_s'] = self._map_to_main(self.arrow)
+            self.arrow_s0, self.arrow_s1 = self._branch_span(self.arrow)
+        elif br and br != name:
+            self.get_logger().warn(f"矢印の分岐 '{br}' が {path} に無い。矢印では参照線を変えない")
+        self.arrow_votes = {ArrowSign.DIR_LEFT: 0, ArrowSign.DIR_RIGHT: 0}   # 窓の中の票
+        self.arrow_in_window = False
+        self.arrow_choice = None      # 分岐の間の決定: 'left' / 'main'
+        self.is_final = False
 
         self.x = self.y = self.yaw = 0.0
         self.t_odom = 0.0
@@ -120,6 +147,13 @@ class RouteGuide(Node):
         if fallback_topic and fallback_topic != odom_topic:
             self.create_subscription(Odometry, fallback_topic,
                                      self.cb_odom_fallback, 20)
+
+        if self.arrow is not None:
+            self.create_subscription(ArrowSign, '/arrow_sign', self.cb_arrow, 10)
+            self.create_subscription(RaceStatus, '/race_status', self.cb_race, 10)
+            self.get_logger().info(
+                f"矢印の分岐 '{br}': 本線の弧長 {self.arrow_s0:.2f}〜{self.arrow_s1:.2f} m、"
+                f"その手前 {self.arrow_window:.1f} m の検出で決める")
 
         self.pub_ref = self.create_publisher(Path, '/route/reference', 1)
         self.pub_status = self.create_publisher(PlanStatus, '/route/status', 10)
@@ -255,9 +289,68 @@ class RouteGuide(Node):
         p = r[i] + (r[i + 1] - r[i]) * t
         return float(p[0]), float(p[1])
 
+    # --- ⑥矢印の分岐 -----------------------------------------------
+    def cb_arrow(self, msg):
+        # 票は窓の中 (看板に向かって走っている間) だけ数える。窓の判定は _arrow_decide が毎周期更新する
+        if (self.arrow_in_window and msg.detected
+                and msg.direction in (ArrowSign.DIR_LEFT, ArrowSign.DIR_RIGHT)):
+            self.arrow_votes[msg.direction] += 1
+
+    def cb_race(self, msg):
+        self.is_final = (msg.mode == RaceStatus.MODE_FINAL)
+
+    def _branch_span(self, tr, dev_m=0.02):
+        """分岐が本線から離れている区間を、本線の弧長 (s0, s1) で返す。"""
+        m = self.main
+        a, b = m['route'][:-1], m['route'][1:]
+        ab = b - a
+        L2 = np.maximum(1e-9, np.sum(ab * ab, axis=1))
+        off = []
+        for j, q in enumerate(tr['route']):
+            t = np.clip(((q - a) * ab).sum(axis=1) / L2, 0.0, 1.0)
+            pr = a + t[:, None] * ab
+            if np.hypot(pr[:, 0] - q[0], pr[:, 1] - q[1]).min() > dev_m:
+                off.append(tr['map_s'][j])
+        if not off:
+            return 0.0, 0.0
+        # 周回の継ぎ目をまたがない前提 (分岐は上の車線の途中)
+        return float(min(off)), float(max(off))
+
+    def _arrow_decide(self, s):
+        """本線の弧長 s から、分岐に乗るかを決める。True なら分岐。"""
+        T = self.total
+        ds = (s - self.arrow_s0 + T * 0.5) % T - T * 0.5       # 分岐の始まりからの弧長 (手前が負)
+        span = (self.arrow_s1 - self.arrow_s0) % T
+        L, R = ArrowSign.DIR_LEFT, ArrowSign.DIR_RIGHT
+        if -self.arrow_window <= ds < 0.0:
+            self.arrow_choice = None
+            # 分岐の始まりでの本線の向き (看板に向かう向き) に近いときだけ票を数える
+            i0 = int(np.searchsorted(self.main['cum'], self.arrow_s0) - 1)
+            i0 = max(0, min(i0, len(self.main['route']) - 2))
+            d0 = self.main['route'][i0 + 1] - self.main['route'][i0]
+            e = self.yaw - math.atan2(d0[1], d0[0])
+            self.arrow_in_window = (self.is_final
+                                    and abs(math.atan2(math.sin(e), math.cos(e))) < self.arrow_head_tol)
+        elif 0.0 <= ds < span + 0.3:
+            self.arrow_in_window = False
+            if self.arrow_choice is None:
+                v = self.arrow_votes
+                self.arrow_choice = 'left' if v[L] > v[R] else 'main'
+                self.get_logger().info(
+                    f"矢印: {'左' if self.arrow_choice == 'left' else '右 (本線)'}の狭い道へ "
+                    f"(看板に向かう間の票 LEFT {v[L]} / RIGHT {v[R]})")
+        else:
+            self.arrow_in_window = False
+            self.arrow_choice = None
+            self.arrow_votes = {L: 0, R: 0}
+        return self.arrow_choice == 'left'
+
     def _choose(self):
         """本線と代わりのルートのどちらに乗るか決め、(ルート, 弧長, 距離, 方位) を返す。"""
         s, dist, psi = self._nearest(self.main)
+        if self.arrow is not None and self.active is self.main and self._arrow_decide(s):
+            sb, db, pb = self._nearest(self.arrow)
+            return self.arrow, sb, db, pb
         if self.alt is None or self.alt.get('map_s') is None:
             return self.main, s, dist, psi
         sa, da, pa = self._nearest(self.alt)
@@ -306,7 +399,7 @@ class RouteGuide(Node):
         n = max(2, int(self.preview / self.step))
         cap = float('inf')
         for k in range(n + 1):
-            gx, gy = self._point_at(s0 + k * self.step)
+            gx, gy = self._point_at(s0 + k * self.step, tr)
             for (zx0, zy0, zx1, zy1, zv) in self.zones:
                 if zx0 <= gx <= zx1 and zy0 <= gy <= zy1:
                     cap = min(cap, math.sqrt(zv * zv + 2.0 * self.zone_decel * k * self.step))
@@ -326,7 +419,7 @@ class RouteGuide(Node):
         head_err = math.atan2(math.sin(psi - self.yaw), math.cos(psi - self.yaw))
         # 横ズレ (+左)。ルート接線の左側にいれば正
         nx, ny = -math.sin(psi), math.cos(psi)
-        gx, gy = self._point_at(s0)
+        gx, gy = self._point_at(s0, tr)
         st.lateral_offset_m = float(-((self.x - gx) * nx + (self.y - gy) * ny))
         st.clearance_m = float(dist)
         st.cost = float(self._progress(tr, s0))

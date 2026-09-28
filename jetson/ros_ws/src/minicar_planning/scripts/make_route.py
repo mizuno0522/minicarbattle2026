@@ -33,7 +33,7 @@ SIM_SCRIPTS = os.path.normpath(
     os.path.join(HERE, '..', '..', 'minicar_sim', 'scripts'))
 
 sys.path.insert(0, SIM_SCRIPTS)
-from course import default_course, WALLS_M, GIMMICK_AREAS
+from course import default_course, WALLS_M, GIMMICK_AREAS, NARROW_DIVIDER_INDEX
 
 OUT = os.path.join(HERE, '..', 'config', 'route.yaml')
 
@@ -391,11 +391,65 @@ def build(use_shortcut):
     return pts, course
 
 
+# --- ⑥矢印信号の分岐 (✎ 2026-09-28) ---
+# 決勝は矢印の指示側の狭い道 (⑤、中央に仕切り) を通ると +0.5 周/回。参照線 (shortcut) は仕切りの北側
+# (西へ走るときの右) を通るので、南側 (左) を通る分岐 'shortcut_arrow_left' を足す。どちらに乗るかは
+# route_guide が看板に近づく間の検出で決める。
+_DIV = WALLS_M[NARROW_DIVIDER_INDEX]                     # (4.964, 5.40, 3.104, 5.40)
+ARROW_LEFT_Y = round((4.70 + _DIV[1]) / 2, 3)            # 南側の車線の中央 (L3/L4 の壁 4.70 と仕切りの間) 5.05
+ARROW_HOLD_M = 0.15                                      # 仕切りの両端の外まで車線の中央に保つ
+ARROW_BLEND_IN_M = 2.0                                   # 寄せ (曲率 0.43)。1.35 (曲率 1.0) では 2.5 m/s の MPPI が
+                                                         # 寄り切れず、仕切りの先端の手前で詰まった (sim 6 回中 5 回)
+ARROW_BLEND_OUT_M = 1.6                                 # 1.2 だと左上の角の曲がり始めと重なって曲率 2.19 (限界 2.13)。1.6 で 1.46
+
+
+def arrow_branch(pts):
+    """本線の点列から、狭い道を仕切りの南側で通る分岐を作る (上の車線を西へ走る区間だけ y を寄せる)。"""
+    x_w, x_e = min(_DIV[0], _DIV[2]) - ARROW_HOLD_M, max(_DIV[0], _DIV[2]) + ARROW_HOLD_M
+    out = []
+    for x, y in pts:
+        if not (4.75 < y < 6.10):
+            out.append((x, y))
+            continue
+        if x_w <= x <= x_e:
+            w = 1.0
+        elif x_e < x < x_e + ARROW_BLEND_IN_M:
+            w = 0.5 + 0.5 * math.cos(math.pi * (x - x_e) / ARROW_BLEND_IN_M)
+        elif x_w - ARROW_BLEND_OUT_M < x < x_w:
+            w = 0.5 + 0.5 * math.cos(math.pi * (x_w - x) / ARROW_BLEND_OUT_M)
+        else:
+            w = 0.0
+        out.append((x, y + w * (ARROW_LEFT_Y - y)))
+    return out
+
+
+def add_arrow_branch(path):
+    """仕上がった route.yaml (実走行の取り込み・局所の余裕の後) に分岐を書き足す。"""
+    with open(path) as f:
+        head = [l for l in f if l.startswith('#')]
+    data = yaml.safe_load(open(path))
+    pts = [tuple(p) for p in data['shortcut']['waypoints']]
+    br = resample(arrow_branch(pts), 0.06)
+    seg = np.hypot(*(np.diff(np.asarray(br), axis=0)).T)
+    data['shortcut_arrow_left'] = dict(waypoints=[[round(x, 3), round(y, 3)] for x, y in br],
+                                       total_length_m=round(float(seg.sum()), 3),
+                                       width_m=data['shortcut']['width_m'])
+    with open(path, 'w') as f:
+        f.writelines(head)
+        yaml.safe_dump(data, f, sort_keys=False, default_flow_style=None)
+    print(f"shortcut_arrow_left: {len(br)}点 全長 {seg.sum():.2f}m 壁までの最小距離 {min_wall_clearance(br):.3f}m")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--out', default=OUT)
     ap.add_argument('--plot', default='')
+    ap.add_argument('--add-arrow-branch', default='',
+                    help='仕上がった route.yaml に ⑥矢印の左の分岐 (shortcut_arrow_left) を書き足して終わる')
     a = ap.parse_args()
+    if a.add_arrow_branch:
+        add_arrow_branch(a.add_arrow_branch)
+        return
 
     data = {}
     for name, sc in (('shortcut', True), ('outer', False)):

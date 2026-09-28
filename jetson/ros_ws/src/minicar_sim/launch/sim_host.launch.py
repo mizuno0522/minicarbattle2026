@@ -112,7 +112,7 @@ def generate_launch_description():
                               description='false=⑤狭い道の中央仕切りを外す '
                                           '(予選ラウンドの条件。矢印は進行方向のみ)'),
         DeclareLaunchArgument('arrow_dir', default_value='random',
-                              description='⑥矢印信号の向き: random(既定=決勝仕様) / left / right / center'),
+                              description='⑥矢印信号の向き: random(既定=決勝仕様) / alternate (周回ごとに必ず左右を入れ替える) / left / right / center'),
         DeclareLaunchArgument('use_shortcut', default_value='true',
                               description='true=②坂道ショートカット経由 (③ライトかく乱を通らない, 28.3m) / '
                                           'false=外周経路 (③を通る, 38.1m)'),
