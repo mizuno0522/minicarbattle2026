@@ -190,6 +190,7 @@ class BTContext:
         self.commanded_speed = 0.0
         self.recovery_done = False
         self.parking_done = False
+        self.parking_ready = False     # parking_controller: 枠の手前に来た / 引き継ぎ済み
 
         # ---------------- スタック検出の内部状態 ----------------
         self._not_moving_since = None
@@ -233,6 +234,8 @@ class BTContext:
                                  self._cb_recovery_done, 10)
         node.create_subscription(Bool, '/behavior/parking_done',
                                  self._cb_parking_done, 10)
+        node.create_subscription(Bool, '/behavior/parking_ready',
+                                 lambda m: setattr(self, 'parking_ready', bool(m.data)), 10)
         node.create_subscription(Float32, '/arbiter/speed_target',
                                  self._cb_speed_target, 10)
         node.create_subscription(OpponentInfo, '/opponent_info',

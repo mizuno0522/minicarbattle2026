@@ -100,6 +100,8 @@ def generate_launch_description():
 
     return LaunchDescription([
         DeclareLaunchArgument('mode', default_value='qualify'),
+        DeclareLaunchArgument('start_lane', default_value='1',
+                              description='スタート位置の番号 1/2/3 (決勝の駐車枠 P1/P2/P3)。race.launch と同じ'),
         DeclareLaunchArgument('vehicle', default_value='m05',
                               description='車両 m05|tt02 (config/vehicle_<vehicle>.yaml を profile の後に重ねる)'),
         DeclareLaunchArgument('profile', default_value='safe',
@@ -228,6 +230,11 @@ def generate_launch_description():
              name='turnaround_controller', output='screen', parameters=[ctrl_params]),
         Node(package='minicar_control', executable='overtake_controller.py',
              name='overtake_controller', output='screen', parameters=[ctrl_params, ctrl_vehicle]),
+        # ⑧駐車 (決勝のみ)。race.launch と同じく起動する (2026-09-28 まで sim では起動しておらず、
+        # 駐車に入ると指令を出すノードが無いまま止まっていた)。地図と自己位置でバック駐車するので
+        # parking_detector (カメラ) は要らない
+        Node(package='minicar_control', executable='parking_controller.py',
+             name='parking_controller', output='screen', parameters=[ctrl_params]),
 
         # 周回カウンタも本物。ただし 1 周長はシミュレータのコースに合わせる
         # (既定=ショートカット経路 28.3m。use_shortcut:=false なら 38.1m なので
@@ -243,6 +250,8 @@ def generate_launch_description():
         Node(package='minicar_behavior', executable='race_manager.py',
              name='race_manager', output='screen',
              parameters=[beh_params, {'mode': mode,
+                                      'start_lane': ParameterValue(
+                                          LaunchConfiguration('start_lane'), value_type=int),
                                       'qualify_laps': ParameterValue(
                                           qualify_laps, value_type=int)}]),
         OpaqueFunction(function=_bt_node),

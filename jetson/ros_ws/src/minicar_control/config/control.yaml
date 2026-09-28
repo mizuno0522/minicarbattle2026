@@ -164,24 +164,18 @@ overtake_controller:
 
 parking_controller:
   ros__parameters:
-    search_speed_mps: 0.5
-    approach_speed_mps: 0.45
-    align_speed_mps: 0.30
-    enter_speed_mps: 0.28
-    reverse_speed_mps: -0.30
-
-    approach_offset_m: 0.75
-    entry_tolerance_m: 0.06        # 枠50cm - 車幅22cm → 片側14cm の余裕
-    yaw_tolerance_rad: 0.12
-    enter_target_x_m: 0.05
-
-    steer_gain: 2.0
-    yaw_gain: 1.2
-    max_steer_rad: 0.42
-    steer_norm_per_rad: 2.38
-
-    settle_time_s: 0.8
-    detection_timeout_s: 0.6
-    max_realign_attempts: 3
-    realign_back_time_s: 0.9
-    total_timeout_s: 50.0          # 制限時間 60 秒に対する内部余裕
+    # ✎ 2026-09-28: 地図と自己位置でのバック駐車 (規約: 枠へのアプローチはバックのみ)。
+    # 枠の位置は course.py の PARKING_SLOTS と同じ。10/10 の試走で実測して直す
+    slot_center_x_m: [2.48, 3.72, 4.96]   # P1 / P2 / P3
+    slot_back_y_m: 0.0
+    lane_y_m: 1.20
+    turn_radius_m: 0.55            # 後退の旋回半径 (最小 0.47 m)
+    rear_overhang_m: 0.15          # 後軸から後端 (★実車で測る)
+    rear_gap_m: 0.03
+    lane_speed_mps: 0.8
+    lane_decel_mps2: 2.5
+    reverse_speed_mps: 0.30
+    ready_from_m: 3.5              # 停止点のこれだけ手前から引き継げる
+    ready_to_m: 1.2                # 停止点のこれより手前でないと止まれない
+    rear_stop_m: 0.05
+    total_timeout_s: 45.0          # 引き継いでから (駐車フェーズ 60 s の内側)

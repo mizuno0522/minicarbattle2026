@@ -140,6 +140,7 @@ class FakeContext:
         self.turnaround_done = False
         self.recovery_done = False
         self.parking_done = False
+        self.parking_ready = False
         self.lane = types.SimpleNamespace(valid=True, confidence=0.8)
         self._lane_valid = True
         self._zone = ZoneState.ZONE_NORMAL
@@ -417,10 +418,21 @@ def main():
 
     # --- 駐車 ---
     results.append(scenario(
-        "駐車フェーズ → 駐車コントローラ",
-        s(phase=RaceStatus.PHASE_PARKING),
+        "駐車フェーズ・枠の手前に来た → 駐車コントローラ",
+        s(phase=RaceStatus.PHASE_PARKING, parking_ready=True),
         expect_controller='parking', expect_state='PARKING',
         verbose=verbose))
+
+    results.append(scenario(
+        "駐車フェーズ・まだ枠の手前でない → 通常走行を続ける",
+        s(phase=RaceStatus.PHASE_PARKING),
+        expect_controller='lane_follow', expect_state='LANE_FOLLOW',
+        verbose=verbose))
+
+    results.append(scenario(
+        "駐車を引き継いだ後にスタック判定 → 駐車が優先 (バック中の停止を取り違えない)",
+        s(phase=RaceStatus.PHASE_PARKING, parking_ready=True, stuck=True),
+        expect_controller='parking', verbose=verbose))
 
     results.append(scenario(
         "駐車完了 → 停止してディスアームを維持",
@@ -428,7 +440,7 @@ def main():
         expect_state='PARKED', expect_disarm=True, verbose=verbose))
 
     results.append(scenario(
-        "駐車中にスタック → 脱出が優先",
+        "駐車フェーズ・引き継ぐ前にスタック → 脱出が優先",
         s(phase=RaceStatus.PHASE_PARKING, stuck=True),
         expect_controller='recovery', verbose=verbose))
 
@@ -539,7 +551,7 @@ def main():
     results.append(scenario(
         "決勝・駐車フェーズで他車 → 駐車が優先",
         s(mode=RaceStatus.MODE_FINAL, opponent_ahead=True,
-          phase=RaceStatus.PHASE_PARKING),
+          phase=RaceStatus.PHASE_PARKING, parking_ready=True),
         expect_controller='parking', verbose=verbose))
 
     # --- 経路計画 (センサフュージョン格子) ---

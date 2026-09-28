@@ -271,6 +271,18 @@ class FinishCoolDown(py_trees.behaviour.Behaviour):
         return Status.RUNNING
 
 
+class IsParkingReady(Condition):
+    """
+    駐車を引き継いでよいか (parking_controller が /behavior/parking_ready で出す)。
+    駐車のフェーズに入っても、枠の手前 (L1 を東へ) に来るまでは通常走行 (MPPI) で走る。
+    駐車に入った瞬間の位置はコースのどこでもあり得るので、駐車の低速で回ると 1 分に間に合わない。
+    一度引き継いだら、完了まで True のまま。
+    """
+
+    def check(self):
+        return self.ctx.parking_ready
+
+
 class IsParkingDone(Condition):
     """駐車が完了しているか。"""
 

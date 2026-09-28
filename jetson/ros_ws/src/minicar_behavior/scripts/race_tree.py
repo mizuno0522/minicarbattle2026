@@ -19,9 +19,10 @@
   RaceRoot (Selector)
    ├─ 0. FinishCoolDown    ゴール直後 (use_mppi のみ) → 端へ寄せて減速、止まったら 1 へ
    ├─ 1. NotRunning        /run が false または走行終了 → 停止 + ディスアーム
-   ├─ 2. StuckRecovery     スタック検出 → 自動脱出 (⑨ペナルティ回避)
-   ├─ 2b. WrongWayTurn     逆向きにされた → 切り返し (逆走は救済の対象)
-   ├─ 3. ParkingChallenge  決勝3分経過 → 駐車 (⑧ +2周)
+   ├─ 2. ParkingChallenge  決勝3分経過 → 枠の手前 (L1) に来たら駐車 (⑧ +2周、バックで入れる)。
+   │                       来るまでは不成立で下へ落ち、通常走行を続ける。引き継いだ後は脱出より上
+   ├─ 3. StuckRecovery     スタック検出 → 自動脱出 (⑨ペナルティ回避)
+   ├─ 3b. WrongWayTurn     逆向きにされた → 切り返し (逆走は救済の対象)
    └─ 4. RaceDrive (Selector)
         ├─ Tunnel          ①トンネル → 測距の経路計画、ダメなら ToF 壁沿い
         ├─ OvertakeOrFollow 決勝で前方に他車 → 追い越し/追走 (予選では素通り)
@@ -40,7 +41,7 @@ import py_trees
 
 from minicar_msgs.msg import ZoneState
 
-from bt_behaviors import (IsRunning, IsStuck, IsParkingPhase, IsParkingDone,
+from bt_behaviors import (IsRunning, IsStuck, IsParkingPhase, IsParkingDone, IsParkingReady,
                           IsZone, IsLaneValid, HasArrowDirection, IsFinal,
                           IsOpponentAhead, IsPlanValid, IsFusionHealthy,
                           IsMppiHealthy, IsFinishCooldown,
@@ -183,7 +184,10 @@ def build_tree(ctx, params=None):
                 IsParkingDone("IsParkingDone", ctx),
                 StopVehicle("HoldParked", ctx, disarm=True, label='PARKED'),
             ]),
-            RunParking("RunParking", ctx),
+            _seq("ParkingManeuver", [
+                IsParkingReady("IsParkingReady", ctx),
+                RunParking("RunParking", ctx),
+            ]),
         ]),
     ])
 
@@ -312,9 +316,12 @@ def build_tree(ctx, params=None):
 
     root = _sel("RaceRoot", top + [
         not_running,
+        # ✎ 2026-09-28: 駐車は脱出・切り返しより上。引き継いだ後のバック (北向き = ルートと 90 度) や
+        # 止まって舵を切る間を、逆走・スタックと取り違えて割り込まれないように。
+        # 引き継ぐまでは IsParkingReady が不成立で、下の脱出・通常走行へ落ちる
+        parking,
         stuck_recovery,
         wrong_way,
-        parking,
         race_drive,
     ])
     return root

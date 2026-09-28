@@ -3,48 +3,65 @@
 """
 駐車チャレンジ コントローラ (⑧ 決勝ラウンドのみ / ボーナス +2周)。
 
-レギュレーション:
+レギュレーション (△3 解説⑧):
   - 3分経過後、1分以内にスタート位置と同じ番号の駐車枠へ入れる
   - 駐車モードへは自動で切り替わること
   - 駐車時、駆動モーターは自律停止していること (持ち上げ確認あり)
-  - 枠へのアプローチでは逆走不可、バックのみ可
+  - **駐車枠へのアプローチでは、逆走不可、バックのみ可** (頭から入れると駐車にならない)
   - 枠内・線上は OK、枠外は NG、壁への接触は OK
   - 駐車チャレンジ中に他車と衝突した際は手動復帰可 (ペナルティなし)
 
-寸法: 枠 幅50cm x 長さ124cm、車両 全長47cm x 全幅22cm 以内
-      → 横の余裕は片側 14cm しかないので進入角度が重要。
+✎ 2026-09-28: カメラで枠を探す方式から、**地図と自己位置でのバック駐車** に作り直した。
+目標の枠はスタート位置で決まり (race_manager の /parking/target_slot)、枠の位置は地図で分かっている。
+sim でカメラ方式を一度も通せておらず (sim の車両スタックが駐車のノードを起動していなかった)、
+実機のテープの色の見え方にも依らない方がよい。
 
-状態遷移:
-  SEARCH  枠が見つかるまで低速前進 (逆走は不可なのでコース順方向のまま)
-  APPROACH 枠の手前の「進入点」へ向かう
-  ALIGN   枠の軸に車体を合わせる。ずれが大きければ後退してやり直す
-  ENTER   枠内へ前進
-  SETTLE  停止して静定を待つ
-  DONE    ESC をディスアーム (自律停止) して完了を通知
+枠 (幅 50 cm × 長さ 124 cm) は下辺のピットに x 方向へ 3 つ並び、奥 (y 0) と左右に壁、北が開いている。
+車は L1 (y ≈ 1.2) を東へ走ってくる。
+  LANE      枠の手前で BT から引き継ぎ、車線に沿って前進し、停止点 (枠の中心 x + 旋回半径) で止まる
+  STOP      止まるのを待つ
+  PRESET    後退の舵を切っておく
+  REVERSE   右へ 90 度バックして北向きになり (後ろが枠)、そのまままっすぐ南へバック。
+            経路 (円弧 + 直線) を後退の Pure Pursuit で追う
+  SETTLE    後軸が目標に着いた・後ろの超音波が壁を見た・下がれなくなった (壁に当たった) で止め、静定を待つ
+  DONE      ESC をディスアーム (自律停止) して完了を通知
+枠の左右は車幅 22 cm に対して片側 50 cm 近く余るが、奥行きは全長 47 cm に対して 50 cm しかない。
+後ろを奥の壁に着けて止める (壁への接触は OK、白線の上も OK)。
+
+BT は駐車のフェーズでも、枠の手前に来るまでは通常走行 (MPPI) を続ける (/behavior/parking_ready)。
+駐車に入った瞬間の位置はコースのどこでもあり得るので、ここまで低速で走ると 1 分に間に合わない。
 """
 
 import math
 
-from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy
+from rclpy.qos import (QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy,
+                       QoSDurabilityPolicy)
 from std_msgs.msg import Bool, String, UInt8
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import Range
 
-from minicar_msgs.msg import ParkingTarget
+from minicar_msgs.msg import RaceStatus
 
 from controller_base import (ControllerBase, make_cmd, spin_controller,
                              PRIORITY_PARKING)
 
 
-ST_SEARCH = 0
-ST_APPROACH = 1
-ST_ALIGN = 2
-ST_ENTER = 3
-ST_SETTLE = 4
-ST_DONE = 5
+ST_LANE, ST_STOP, ST_PRESET, ST_REVERSE, ST_SETTLE, ST_DONE = range(6)
+ST_NAMES = {ST_LANE: 'LANE', ST_STOP: 'STOP', ST_PRESET: 'PRESET',
+            ST_REVERSE: 'REVERSE', ST_SETTLE: 'SETTLE', ST_DONE: 'DONE'}
 
-ST_NAMES = {ST_SEARCH: 'SEARCH', ST_APPROACH: 'APPROACH', ST_ALIGN: 'ALIGN',
-            ST_ENTER: 'ENTER', ST_SETTLE: 'SETTLE', ST_DONE: 'DONE'}
+
+def wrap(a):
+    return math.atan2(math.sin(a), math.cos(a))
+
+
+def pursuit_curvature(px, py, x, y, yaw):
+    """点 (px, py) を通り、車体の向きの直線に接する円の曲率 (前進・後退で同じ式)。"""
+    c, s = math.cos(yaw), math.sin(yaw)
+    lx = (px - x) * c + (py - y) * s
+    ly = -(px - x) * s + (py - y) * c
+    d2 = lx * lx + ly * ly
+    return 2.0 * ly / d2 if d2 > 1e-6 else 0.0
 
 
 class ParkingController(ControllerBase):
@@ -52,224 +69,262 @@ class ParkingController(ControllerBase):
     def __init__(self):
         super().__init__('parking_controller', 'parking',
                          PRIORITY_PARKING, rate_hz=30.0)
-
-        self.declare_parameter('search_speed_mps', 0.5)
-        self.declare_parameter('approach_speed_mps', 0.45)
-        self.declare_parameter('align_speed_mps', 0.30)
-        self.declare_parameter('enter_speed_mps', 0.28)
-        self.declare_parameter('reverse_speed_mps', -0.30)
-
-        self.declare_parameter('approach_offset_m', 0.75)  # 枠中心から手前へ
-        self.declare_parameter('entry_tolerance_m', 0.06)
-        self.declare_parameter('yaw_tolerance_rad', 0.12)
-        self.declare_parameter('enter_target_x_m', 0.05)   # 枠中心までの残距離
-
-        self.declare_parameter('steer_gain', 2.0)
-        self.declare_parameter('yaw_gain', 1.2)
-        self.declare_parameter('max_steer_rad', 0.42)
-        self.declare_parameter('steer_norm_per_rad', 2.38)
-
-        self.declare_parameter('settle_time_s', 0.8)
-        self.declare_parameter('detection_timeout_s', 0.6)
-        self.declare_parameter('max_realign_attempts', 3)
-        self.declare_parameter('realign_back_time_s', 0.9)
-        # 制限時間 1 分。余裕を見て内部タイムアウトは短めに設定する。
-        self.declare_parameter('total_timeout_s', 50.0)
-
-        p = self.get_parameter
-        self.v_search = float(p('search_speed_mps').value)
-        self.v_approach = float(p('approach_speed_mps').value)
-        self.v_align = float(p('align_speed_mps').value)
-        self.v_enter = float(p('enter_speed_mps').value)
-        self.v_reverse = float(p('reverse_speed_mps').value)
-        self.approach_offset = float(p('approach_offset_m').value)
-        self.tol_y = float(p('entry_tolerance_m').value)
-        self.tol_yaw = float(p('yaw_tolerance_rad').value)
-        self.enter_target_x = float(p('enter_target_x_m').value)
-        self.k_steer = float(p('steer_gain').value)
-        self.k_yaw = float(p('yaw_gain').value)
-        self.max_steer = float(p('max_steer_rad').value)
-        self.steer_scale = float(p('steer_norm_per_rad').value)
-        self.settle_time = float(p('settle_time_s').value)
-        self.det_timeout = float(p('detection_timeout_s').value)
-        self.max_realign = int(p('max_realign_attempts').value)
-        self.realign_back = float(p('realign_back_time_s').value)
-        self.total_timeout = float(p('total_timeout_s').value)
+        d = self.declare_parameter
+        # --- 枠の地図 (course.py の PARKING_SLOTS と同じ。10/10 に実測して直す) ---
+        d('slot_center_x_m', [2.48, 3.72, 4.96])   # P1 / P2 / P3
+        d('slot_back_y_m', 0.0)                    # 奥の壁
+        d('lane_y_m', 1.20)                        # L1 の車線中央
+        # --- 形 ---
+        d('turn_radius_m', 0.55)       # 後退の旋回半径 (最小 0.47 m に余裕)
+        d('rear_overhang_m', 0.15)     # 後軸 (base_link) から後端まで
+        d('rear_gap_m', 0.03)          # 後端を奥の壁からこれだけ手前で止める目標
+        d('wheelbase_m', 0.21)
+        d('max_steer_rad', 0.42)
+        d('steer_norm_per_rad', 2.38)
+        # --- 速さ ---
+        d('lane_speed_mps', 0.8)
+        d('lane_decel_mps2', 2.5)      # 停止点までに止まる減速度
+        d('reverse_speed_mps', 0.30)
+        d('lookahead_fwd_m', 0.6)
+        d('lookahead_rev_m', 0.30)
+        # --- 引き継ぎの範囲 (停止点からの手前距離) ---
+        d('ready_from_m', 3.5)
+        d('ready_to_m', 1.2)           # 2 m/s から 2.5 m/s² で止まれる距離 0.8 m + 余裕
+        d('ready_max_yaw_rad', 0.6)
+        d('ready_lane_band_m', 0.4)
+        # --- 止める条件 ---
+        d('rear_stop_m', 0.05)         # 後ろの超音波
+        d('stall_speed_mps', 0.03)
+        d('stall_time_s', 0.6)
+        d('stop_speed_mps', 0.05)
+        d('preset_s', 0.3)
+        d('settle_time_s', 0.8)
+        d('total_timeout_s', 45.0)     # 引き継いでから (駐車フェーズ 60 s の内側)
+        g = lambda n: self.get_parameter(n).value
+        self.slot_cx = [float(v) for v in g('slot_center_x_m')]
+        self.back_y = float(g('slot_back_y_m'))
+        self.lane_y = float(g('lane_y_m'))
+        self.R = float(g('turn_radius_m'))
+        self.rear_oh = float(g('rear_overhang_m'))
+        self.rear_gap = float(g('rear_gap_m'))
+        self.L = float(g('wheelbase_m'))
+        self.max_steer = float(g('max_steer_rad'))
+        self.steer_scale = float(g('steer_norm_per_rad'))
+        self.v_lane = float(g('lane_speed_mps'))
+        self.a_dec = float(g('lane_decel_mps2'))
+        self.v_rev = float(g('reverse_speed_mps'))
+        self.ld_fwd = float(g('lookahead_fwd_m'))
+        self.ld_rev = float(g('lookahead_rev_m'))
+        self.ready_from = float(g('ready_from_m'))
+        self.ready_to = float(g('ready_to_m'))
+        self.ready_yaw = float(g('ready_max_yaw_rad'))
+        self.ready_band = float(g('ready_lane_band_m'))
+        self.rear_stop = float(g('rear_stop_m'))
+        self.stall_v = float(g('stall_speed_mps'))
+        self.stall_t = float(g('stall_time_s'))
+        self.stop_v = float(g('stop_speed_mps'))
+        self.preset_t = float(g('preset_s'))
+        self.settle_t = float(g('settle_time_s'))
+        self.total_timeout = float(g('total_timeout_s'))
 
         # --- 入力 ---
-        self.target = None
-        self.target_time = None
+        self.pose = None            # (x, y, yaw)
         self.speed = 0.0
-        self.front = float('inf')
+        self.rear = float('inf')
+        self.slot = 1
+        self.phase = RaceStatus.PHASE_IDLE
 
-        # --- 状態 ---
-        self.state = ST_SEARCH
-        self.state_start = None
-        self.entry_time = None
-        self.realign_count = 0
-        self.completed = False
+        # --- 状態 (駐車フェーズの間は保つ。脱出などで一度外れても続きから) ---
+        self.engaged = False
+        self.state = ST_LANE
+        self.t_state = 0.0
+        self.t_engage = 0.0
+        self.t_stall = None
+        self.path = []
 
-        self.create_subscription(ParkingTarget, '/parking_target',
-                                 self.cb_target, 10)
-        self.create_subscription(Odometry, '/odom', self.cb_odom, 10)
-        # 超音波は実機ドライバに合わせ BEST_EFFORT で購読する
+        latched = QoSProfile(depth=1, durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
+                             reliability=QoSReliabilityPolicy.RELIABLE)
         sensor_qos = QoSProfile(reliability=QoSReliabilityPolicy.BEST_EFFORT,
                                 history=QoSHistoryPolicy.KEEP_LAST, depth=1)
-        self.create_subscription(Range, '/sensors/sonar_front', self.cb_front, sensor_qos)
+        self.create_subscription(Odometry, '/fusion/odom', self.cb_odom, 20)
+        self.create_subscription(Range, '/sensors/sonar_rear',
+                                 lambda m: setattr(self, 'rear', m.range), sensor_qos)
+        self.create_subscription(UInt8, '/parking/target_slot', self.cb_slot, latched)
+        self.create_subscription(RaceStatus, '/race_status', self.cb_status, 10)
 
         self.pub_done = self.create_publisher(Bool, '/behavior/parking_done', 10)
+        self.pub_ready = self.create_publisher(Bool, '/behavior/parking_ready', 10)
         self.pub_state = self.create_publisher(String, '/behavior/parking_state', 10)
-        self.pub_slot = self.create_publisher(UInt8, '/parking/target_slot', 10)
+        self.create_timer(0.1, self.publish_ready)
 
     # -----------------------------------------------------------------
-    def cb_target(self, msg: ParkingTarget):
-        self.target = msg if msg.detected else None
-        if msg.detected:
-            self.target_time = self.get_clock().now()
-
     def cb_odom(self, msg: Odometry):
+        q = msg.pose.pose.orientation
+        yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+        self.pose = (msg.pose.pose.position.x, msg.pose.pose.position.y, yaw)
         self.speed = msg.twist.twist.linear.x
 
-    def cb_front(self, msg: Range):
-        self.front = msg.range
+    def cb_slot(self, msg: UInt8):
+        if 1 <= msg.data <= len(self.slot_cx):
+            self.slot = int(msg.data)
 
-    def on_activate(self):
-        self.state = ST_SEARCH
-        self.state_start = self.get_clock().now()
-        self.entry_time = self.state_start
-        self.realign_count = 0
-        self.completed = False
-        self._publish_done(False)
-        self.get_logger().info("駐車チャレンジ開始")
+    def cb_status(self, msg: RaceStatus):
+        if msg.phase != RaceStatus.PHASE_PARKING and self.phase == RaceStatus.PHASE_PARKING:
+            self.engaged = False          # 次の駐車フェーズは最初から
+            self.state = ST_LANE
+        self.phase = msg.phase
+
+    def _now(self):
+        return self.get_clock().now().nanoseconds * 1e-9
+
+    # --- 形 ---------------------------------------------------------
+    def _cx(self):
+        return self.slot_cx[self.slot - 1]
+
+    def _x_stop(self):
+        return self._cx() + self.R
+
+    def _y_end(self):
+        return self.back_y + self.rear_oh + self.rear_gap
+
+    def _make_path(self):
+        """後退の経路: 停止点から右へ 90 度の円弧 (中心は南) → 枠の中心 x をまっすぐ南へ。"""
+        xs, R, yl = self._x_stop(), self.R, self.lane_y
+        cx, cy = xs, yl - R
+        pts = []
+        n = 24
+        for k in range(n + 1):
+            a = math.pi / 2 + (math.pi / 2) * k / n          # 90° → 180° (反時計回り)
+            pts.append((cx + R * math.cos(a), cy + R * math.sin(a)))
+        y0 = yl - R
+        y1 = self._y_end() - 0.3                             # 先まで伸ばして追従点が尽きないように
+        m = max(2, int((y0 - y1) / 0.03))
+        for k in range(1, m + 1):
+            pts.append((self._cx(), y0 + (y1 - y0) * k / m))
+        return pts
+
+    def _ready_now(self):
+        """枠の手前で、L1 を東へ走っているか (BT が引き継ぐ条件)。"""
+        if self.pose is None:
+            return False
+        x, y, yaw = self.pose
+        dist = self._x_stop() - x
+        return (self.ready_to <= dist <= self.ready_from
+                and abs(wrap(yaw)) < self.ready_yaw
+                and abs(y - self.lane_y) < self.ready_band)
+
+    def publish_ready(self):
+        m = Bool()
+        m.data = bool(self.phase == RaceStatus.PHASE_PARKING and self.state != ST_DONE
+                      and (self.engaged or self._ready_now()))
+        self.pub_ready.publish(m)
 
     # -----------------------------------------------------------------
-    def _elapsed(self):
-        if self.state_start is None:
-            return 0.0
-        return (self.get_clock().now() - self.state_start).nanoseconds * 1e-9
-
-    def _goto(self, state):
-        if state != self.state:
-            self.get_logger().info(
-                f"駐車: {ST_NAMES[self.state]} → {ST_NAMES[state]}")
-        self.state = state
-        self.state_start = self.get_clock().now()
+    def _goto(self, st):
+        if st != self.state:
+            self.get_logger().info(f"駐車: {ST_NAMES[self.state]} → {ST_NAMES[st]}")
+        self.state = st
+        self.t_state = self._now()
         s = String()
-        s.data = ST_NAMES[state]
+        s.data = ST_NAMES[st]
         self.pub_state.publish(s)
 
-    def _publish_done(self, value):
+    def _done(self, v):
         m = Bool()
-        m.data = bool(value)
+        m.data = bool(v)
         self.pub_done.publish(m)
 
-    def _target_fresh(self):
-        if self.target is None or self.target_time is None:
-            return False
-        age = (self.get_clock().now() - self.target_time).nanoseconds * 1e-9
-        return age < self.det_timeout
+    def _steer(self, kappa):
+        delta = max(-self.max_steer, min(self.max_steer, math.atan(self.L * kappa)))
+        return max(-1.0, min(1.0, delta * self.steer_scale))
 
-    def _to_norm(self, steer_rad):
-        steer_rad = max(-self.max_steer, min(self.max_steer, steer_rad))
-        return max(-1.0, min(1.0, steer_rad * self.steer_scale))
+    def on_activate(self):
+        if not self.engaged:
+            self.engaged = True
+            self.t_engage = self._now()
+            self.path = self._make_path()
+            self.t_stall = None
+            self._done(False)
+            self._goto(ST_LANE)
+            x, y, _ = self.pose if self.pose else (float('nan'),) * 3
+            self.get_logger().info(
+                f"駐車開始: 目標 P{self.slot} (枠の中心 x {self._cx():.2f})、停止点 x {self._x_stop():.2f}、"
+                f"いま ({x:.2f}, {y:.2f})")
 
     # =================================================================
     def compute(self):
-        # 完了後は必ずディスアームを出し続ける。
-        # 「駐車時、駆動モーターは自律停止していること (持ち上げ確認実施)」
         if self.state == ST_DONE:
+            # 「駐車時、駆動モーターは自律停止していること」
             return make_cmd(throttle_norm=0.0, steer_norm=0.0, disarm=True)
+        if self.pose is None:
+            return make_cmd(speed_mps=0.0, brake=True)
+        now = self._now()
+        if now - self.t_engage > self.total_timeout:
+            self.get_logger().warn("駐車タイムアウト。その場で停止します")
+            self._goto(ST_DONE)
+            self._done(True)
+            return make_cmd(throttle_norm=0.0, disarm=True)
+        x, y, yaw = self.pose
+        t = now - self.t_state
 
-        # 制限時間切れ: 停止して現在位置で確定させる (枠外でも動き続けるよりまし)
-        if self.entry_time is not None:
-            total = (self.get_clock().now() - self.entry_time).nanoseconds * 1e-9
-            if total > self.total_timeout:
-                self.get_logger().warn("駐車タイムアウト。その場で停止します。")
-                self._goto(ST_DONE)
-                self._publish_done(True)
-                return make_cmd(throttle_norm=0.0, disarm=True)
-
-        # --- SEARCH: 枠が見えるまで低速前進 (逆走不可なので順方向のまま) ---
-        if self.state == ST_SEARCH:
-            if self._target_fresh():
-                self._goto(ST_APPROACH)
-            return make_cmd(speed_mps=self.v_search, steer_norm=0.0)
-
-        if not self._target_fresh():
-            # 見失った: 直前の状態を保ったまま低速で前進し、再検出を待つ
-            if self._elapsed() > 2.0:
-                self._goto(ST_SEARCH)
-            return make_cmd(speed_mps=self.v_align * 0.7, steer_norm=0.0)
-
-        t = self.target
-        # 枠の進入点 = 枠中心から枠軸に沿って手前側へ approach_offset
-        entry_x = t.x_m - self.approach_offset * math.cos(t.yaw_rad)
-        entry_y = t.y_m - self.approach_offset * math.sin(t.yaw_rad)
-
-        # --- APPROACH: 進入点へ向かう ---
-        if self.state == ST_APPROACH:
-            if entry_x < 0.12:
-                self._goto(ST_ALIGN)
-            heading = math.atan2(entry_y, max(0.15, entry_x))
-            return make_cmd(speed_mps=self.v_approach,
-                            steer_norm=self._to_norm(self.k_steer * heading))
-
-        # --- ALIGN: 枠の軸に車体を合わせる ---
-        if self.state == ST_ALIGN:
-            lateral_ok = abs(t.y_m) < self.tol_y
-            yaw_ok = abs(t.yaw_rad) < self.tol_yaw
-
-            if lateral_ok and yaw_ok:
-                self._goto(ST_ENTER)
-                return make_cmd(speed_mps=self.v_enter, steer_norm=0.0)
-
-            # ずれが大きい場合は一度下がってやり直す。
-            # 前進しながらの微修正だけでは 14cm の余裕に収まらないことがある。
-            if (abs(t.y_m) > self.tol_y * 3.0 or abs(t.yaw_rad) > self.tol_yaw * 3.0):
-                if self.realign_count < self.max_realign:
-                    self.realign_count += 1
-                    self.get_logger().info(
-                        f"位置ずれ大 (y={t.y_m:.3f} yaw={t.yaw_rad:.3f})。"
-                        f"後退してやり直します {self.realign_count}/{self.max_realign}")
-                    self._goto(ST_APPROACH)
-                    # バックは許可されている
-                    return make_cmd(speed_mps=self.v_reverse,
-                                    steer_norm=self._to_norm(
-                                        -self.k_steer * t.y_m))
-
-            # 横偏差と方位偏差を同時に詰める
-            steer = self.k_steer * t.y_m + self.k_yaw * t.yaw_rad
-            return make_cmd(speed_mps=self.v_align,
-                            steer_norm=self._to_norm(steer))
-
-        # --- ENTER: 枠内へ前進 ---
-        if self.state == ST_ENTER:
-            if t.inside_slot and t.x_m < self.enter_target_x:
-                self._goto(ST_SETTLE)
+        if self.state == ST_LANE:
+            rest = self._x_stop() - x
+            if rest <= 0.02:
+                self._goto(ST_STOP)
                 return make_cmd(speed_mps=0.0, brake=True)
+            v = min(self.v_lane, math.sqrt(max(0.0, 2.0 * self.a_dec * rest)))
+            v = max(v, 0.15)
+            k = pursuit_curvature(x + self.ld_fwd, self.lane_y, x, y, yaw)
+            return make_cmd(speed_mps=v, steer_norm=self._steer(k))
 
-            # 壁に当たっても接触は OK だが、押し続けると motor が唸るので止める
-            if math.isfinite(self.front) and self.front < 0.10:
-                self._goto(ST_SETTLE)
-                return make_cmd(speed_mps=0.0, brake=True)
+        if self.state == ST_STOP:
+            if abs(self.speed) < self.stop_v and t > 0.2:
+                self._goto(ST_PRESET)
+            return make_cmd(speed_mps=0.0, brake=True)
 
-            if self._elapsed() > 4.0:
-                self._goto(ST_SETTLE)
-                return make_cmd(speed_mps=0.0, brake=True)
+        if self.state == ST_PRESET:
+            if t > self.preset_t:
+                self.t_stall = None
+                self._goto(ST_REVERSE)
+            return make_cmd(speed_mps=0.0, brake=True, steer_norm=self._steer(-1.0 / self.R))
 
-            steer = self.k_steer * t.y_m + self.k_yaw * t.yaw_rad
-            return make_cmd(speed_mps=self.v_enter,
-                            steer_norm=self._to_norm(steer))
-
-        # --- SETTLE: 停止を確認してからディスアーム ---
-        if self.state == ST_SETTLE:
-            if self._elapsed() > self.settle_time and abs(self.speed) < 0.05:
+        if self.state == ST_REVERSE:
+            reason = None
+            if y <= self._y_end():
+                reason = f"後軸が目標 y {self._y_end():.2f} に着いた"
+            elif math.isfinite(self.rear) and self.rear < self.rear_stop and y < self.lane_y - self.R:
+                reason = f"後ろの超音波 {self.rear:.2f} m"
+            elif t > 1.0 and abs(self.speed) < self.stall_v:
+                if self.t_stall is None:
+                    self.t_stall = now
+                elif now - self.t_stall > self.stall_t:
+                    reason = "下がれない (壁に着いた)"
+            else:
+                self.t_stall = None
+            if reason:
                 self.get_logger().info(
-                    f"駐車完了 (枠内={t.inside_slot} "
-                    f"横ずれ={t.alignment_error_m:.3f}m)")
-                self.completed = True
-                self._publish_done(True)
+                    f"駐車: 停止 ({reason}) ({x:.2f}, {y:.2f}, 向き {math.degrees(yaw):.0f} 度)")
+                self._goto(ST_SETTLE)
+                return make_cmd(speed_mps=0.0, brake=True)
+            # 後退の Pure Pursuit: 最寄りの点から lookahead_rev_m 先の点を狙う
+            i = min(range(len(self.path)),
+                    key=lambda j: (self.path[j][0] - x) ** 2 + (self.path[j][1] - y) ** 2)
+            s = 0.0
+            j = i
+            while j + 1 < len(self.path) and s < self.ld_rev:
+                s += math.hypot(self.path[j + 1][0] - self.path[j][0],
+                                self.path[j + 1][1] - self.path[j][1])
+                j += 1
+            k = pursuit_curvature(self.path[j][0], self.path[j][1], x, y, yaw)
+            return make_cmd(speed_mps=-self.v_rev, steer_norm=self._steer(k))
+
+        if self.state == ST_SETTLE:
+            if t > self.settle_t and abs(self.speed) < self.stop_v:
+                self.get_logger().info(
+                    f"駐車完了: P{self.slot} ({x:.2f}, {y:.2f}, 向き {math.degrees(yaw):.0f} 度)、"
+                    f"引き継いでから {now - self.t_engage:.1f} s")
                 self._goto(ST_DONE)
+                self._done(True)
                 return make_cmd(throttle_norm=0.0, disarm=True)
             return make_cmd(speed_mps=0.0, brake=True)
 
