@@ -30,7 +30,7 @@ cmd_arbiter:
     front_stop_distance_m: 0.18
     front_slow_distance_m: 0.60
     # 脱出中は前方距離で速度を絞らない (絞ると壁際から出られない)
-    front_limit_exempt_sources: ['recovery']
+    front_limit_exempt_sources: ['recovery', 'turnaround']
     front_min_speed_mps: 0.25
     # 前方が他車と分かっている場合は完全停止させず追走できる下限を残す
     opponent_follow_min_speed_mps: 0.30
@@ -95,6 +95,19 @@ wall_follow_controller:
 
 recovery_controller:
   ros__parameters:
+    # --- 脱出の方式 (2026-09-28 ユーザー方針) ---
+    # back_then_mppi: 舵 0 でまっすぐ下がり、前進の立て直しは MPPI に任せる (自動運転AIチャレンジと同じ分担)。
+    # legacy: 舵を切ったまま下がって回頭し、前進で確かめる従来の手順 (下の back_time_s 以降)。
+    recovery_style: back_then_mppi
+    straight_back_distance_m: 0.40   # 最小旋回半径 0.47 m で鼻先を壁から外すのに要る後退 (約 0.23 m) より長く
+    straight_back_max_s: 1.5         # 3 s の救済ラインより十分短く
+    # 自動運転AIチャレンジ 2026 の脱出の仕様 (実機決勝 F1 を縮尺 約 0.2 倍)。0 で無効
+    back_escalate: 0.0               # ① 連続したら 距離 × (1 + これ × 回数) (AIC 0.6)
+    back_escalate_max_m: 1.0         #    上限 (AIC 5.0 m → 1.0 m)
+    back_heading_steer_rad: 0.0      # ② 後退中にルートの向きへ戻す舵の上限 (AIC 0.15 rad)
+    back_steer_zero_streak: 2        #    連続がこれ以上なら舵 0 (深い楔)
+    back_rear_skip_m: 0.0            # ③ 後ろの空きが rear_clear_m + これ 未満なら下がらずに MPPI へ (AIC 0.3 m → 0.05 m)
+    back_stall_s: 0.0                # ④ 後退中に止まったままこの秒数で打ち切り (AIC 0.8 s)
     # --- 狭所 (⑤狭い道) での脱出 ---
     # 左右 ToF の和 (= 通路幅) がこれ未満なら、舵 0.85 → 0.35、回頭 0.61 → 0.20 rad に絞る。
     # ⑤ (0.65〜0.78 m) と主通路 (1.40 m)・トンネル (1.95 m) の間に置く。0 で無効。

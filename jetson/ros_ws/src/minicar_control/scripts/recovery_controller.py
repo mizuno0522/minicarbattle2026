@@ -3,6 +3,15 @@
 """
 スタック自動脱出コントローラ。
 
+★既定の脱出 (recovery_style: back_then_mppi、2026-09-28 ユーザー方針):
+  ルールベースでまっすぐ下がり、前進の立て直しは MPPI に任せる
+  (自動運転AIチャレンジのリカバリーと同じ分担: 後退 → 通常の追従器で前進)。
+  PRESET: 舵を中立に戻す (動かない)
+  BACK  : 舵 0 で back_speed_mps で後退。straight_back_distance_m 下がる・
+          後方が塞がる (後方超音波)・straight_back_max_s のどれかで終わり
+  → 完了を通知し、BT が MPPI へ戻す。MPPI は弧長刻みなので低速でも舵が出る。
+  舵を切ったまま下がって回頭する従来の手順は recovery_style: legacy で残す (下の説明)。
+
 レギュレーション上、手動復帰は
   予選 +5s/回、決勝 △0.5周/回
 のペナルティになり、「自動復帰できるマシンを優遇」と明記されている。
@@ -104,6 +113,30 @@ class RecoveryController(ControllerBase):
         # 死角になるため、/scan は当てにしない。
         self.declare_parameter('use_rear_sensors', True)
         self.declare_parameter('use_scan_rear', False)      # LiDAR で後方を見る
+        # --- まっすぐ下がって MPPI に渡す (既定) ---
+        self.declare_parameter('recovery_style', 'back_then_mppi')   # back_then_mppi / legacy
+        self.declare_parameter('straight_back_distance_m', 0.40)
+        self.declare_parameter('straight_back_max_s', 1.5)
+        # --- 自動運転AIチャレンジ 2026 の脱出の仕様 (実機決勝 F1、縮尺 約 0.2 倍) ---
+        # 既定は 0 (無効 = 上の単純な後退)。docs/minicar2026_design_record.html #62
+        # ① 短い間隔で繰り返したら後退を延ばす: 距離 × (1 + escalate × 連続回数)、上限 max_m。
+        #    連続回数は前回の終わりから streak_reset_s 以内に始まったら 1 増える
+        #    (AIチャレンジ: 3.0 m × (1+0.6·streak)、上限 5.0 m、20 s)
+        self.declare_parameter('back_escalate', 0.0)
+        self.declare_parameter('back_escalate_max_m', 1.0)
+        self.declare_parameter('back_streak_reset_s', 20.0)
+        # ② 後退中に、ルートの向きへ戻す小さな舵 [rad] (AIチャレンジ: ±0.15 rad、ゲイン 1.0)。
+        #    連続回数 back_steer_zero_streak 以上 (深い楔) では 0 (まっすぐ) に戻す
+        #    (AIチャレンジ: 深い楔で舵 0 にして連鎖の最大 87 → 1)
+        self.declare_parameter('back_heading_steer_rad', 0.0)
+        self.declare_parameter('back_steer_zero_streak', 2)
+        # ③ N1 (後方の確認) を後方超音波で: 始める時点で後ろの空きが rear_clear_m + back_rear_skip_m
+        #    未満なら下がらずに MPPI へ渡す (AIチャレンジ: 空きが 0.3 m 未満なら前進から始める。
+        #    止めて固まるとそれ自体が楔になる)。0 で無効
+        self.declare_parameter('back_rear_skip_m', 0.0)
+        # ④ 後退中のストール見張り: 後退を始めて 0.3 s 後から、|v| < 0.05 m/s がこの秒数続いたら
+        #    後退を打ち切って MPPI へ (壁や車に押し付けたまま駆動しない。モーター保護)。0 で無効
+        self.declare_parameter('back_stall_s', 0.0)
 
         p = self.get_parameter
         self.back_time = float(p('back_time_s').value)
@@ -127,6 +160,22 @@ class RecoveryController(ControllerBase):
         self.narrow_dyaw = float(p('narrow_yaw_change_rad').value)
         self.narrow = False
         self.reactivate_hold = float(p('reactivate_hold_s').value)
+        self.style = str(p('recovery_style').value)
+        self.sb_dist = float(p('straight_back_distance_m').value)
+        self.sb_max = float(p('straight_back_max_s').value)
+        self.esc_k = float(p('back_escalate').value)
+        self.esc_max = float(p('back_escalate_max_m').value)
+        self.streak_reset = float(p('back_streak_reset_s').value)
+        self.back_steer_rad = float(p('back_heading_steer_rad').value)
+        self.steer_zero_streak = int(p('back_steer_zero_streak').value)
+        self.rear_skip = float(p('back_rear_skip_m').value)
+        self.back_stall = float(p('back_stall_s').value)
+        self.max_steer_rad = float(p('max_steer_rad').value)
+        self.streak = 0
+        self._last_done_t = None
+        self._still_since = None
+        self.sb_target = self.sb_dist
+        self.ref = None
         self._last_active_t = None
         wb = float(p('wheelbase_m').value)
         steer_max = float(p('max_steer_rad').value)
@@ -170,6 +219,9 @@ class RecoveryController(ControllerBase):
             self.create_subscription(Range, '/sensors/sonar_rear',
                                      self.cb_rear_sonar, sensor_qos)
         self.create_subscription(Odometry, '/odom', self.cb_odom, 10)
+        from nav_msgs.msg import Path
+        self.create_subscription(Path, '/route/reference',
+                                 lambda m: setattr(self, 'ref', [(q.pose.position.x, q.pose.position.y) for q in m.poses]), 1)
         self.create_subscription(LaneInfo, '/lane_info', self.cb_lane, 10)
         self.create_subscription(ZoneState, '/zone_state', self.cb_zone, 10)
         if bool(p('use_scan_rear').value):
@@ -237,6 +289,26 @@ class RecoveryController(ControllerBase):
         self.state = ST_PRESET
         self.state_start = self.get_clock().now()
         self.entry_time = self.state_start
+        if self.style == 'back_then_mppi':
+            self.back_dist = 0.0
+            self._last_back_t = None
+            self._still_since = None
+            now_s = self.state_start.nanoseconds * 1e-9
+            if self._last_done_t is not None and now_s - self._last_done_t < self.streak_reset:
+                self.streak += 1
+            else:
+                self.streak = 0
+            self.sb_target = min(self.sb_dist * (1.0 + self.esc_k * self.streak),
+                                 max(self.sb_dist, self.esc_max))
+            self._publish_done(False)
+            self.get_logger().warn(
+                f"スタック脱出開始: 後退 {self.sb_target:.2f} m (連続 {self.streak}) → MPPI で前進")
+            if (self.rear_skip > 0.0 and self.use_rear_sensors and math.isfinite(self.rear_sonar)
+                    and self.rear_sonar < self.rear_clear + self.rear_skip):
+                self.get_logger().info(f"後ろの空き {self.rear_sonar:.2f} m: 下がらずに MPPI へ")
+                self._goto(ST_DONE)
+                self._publish_done(True)
+            return
         now_s = self.state_start.nanoseconds * 1e-9
         resumed = (self._last_active_t is not None
                    and now_s - self._last_active_t < self.reactivate_hold)
@@ -260,6 +332,7 @@ class RecoveryController(ControllerBase):
 
     def on_deactivate(self):
         self._last_active_t = self.get_clock().now().nanoseconds * 1e-9
+        self._last_done_t = self._last_active_t
         self._publish_done(False)
 
     # -----------------------------------------------------------------
@@ -318,8 +391,60 @@ class RecoveryController(ControllerBase):
         self.pub_done.publish(m)
 
     # =================================================================
+    def _compute_straight(self, t):
+        """まっすぐ下がって、終わったら完了を通知する (前進は MPPI)。"""
+        if self.state == ST_PRESET:
+            if t > self.preset_time:
+                self._goto(ST_BACK)
+            return make_cmd(speed_mps=0.0, steer_norm=0.0, brake=True)
+        if self.state == ST_BACK:
+            now = self.get_clock().now().nanoseconds * 1e-9
+            if self._last_back_t is not None:
+                self.back_dist += abs(self.speed) * (now - self._last_back_t)
+            self._last_back_t = now
+            rear = self.rear_sonar if (self.use_rear_sensors
+                                       and math.isfinite(self.rear_sonar)) else float('inf')
+            rear_blocked = rear < self.rear_clear
+            t_max = max(self.sb_max, self.sb_target / max(0.1, abs(self.back_speed)) + 0.4)
+            stalled = False
+            if self.back_stall > 0.0 and t > 0.3:
+                if abs(self.speed) < 0.05:
+                    self._still_since = self._still_since or now
+                    stalled = now - self._still_since >= self.back_stall
+                else:
+                    self._still_since = None
+            if self.back_dist >= self.sb_target or rear_blocked or t > t_max or stalled:
+                why = ('後方が塞がっている' if rear_blocked else
+                       f'{self.back_dist:.2f} m 下がった' if self.back_dist >= self.sb_target else
+                       '動けない (ストール)' if stalled else '時間切れ')
+                self.get_logger().info(f"後退を終了 ({why}、{t:.1f} s) → MPPI へ")
+                self._goto(ST_DONE)
+                self._publish_done(True)
+                return make_cmd(speed_mps=0.0, steer_norm=0.0, brake=True)
+            return make_cmd(speed_mps=self.back_speed, steer_norm=self._back_steer())
+        return make_cmd(speed_mps=0.0, steer_norm=0.0, brake=True)
+
+    def _back_steer(self):
+        """
+        後退中の舵 (②)。ルートの参照 (車体座標) の 0.6 m 先の方向 e (左が正) へ車体を
+        回す: 後退で舵 δ を切ると車体は -δ の向きに回るので δ = -e (±上限)。
+        """
+        if self.back_steer_rad <= 0.0 or self.streak >= self.steer_zero_streak or not self.ref:
+            return 0.0
+        s, (px, py) = 0.0, self.ref[0]
+        for x, y in self.ref[1:]:
+            s += math.hypot(x - px, y - py)
+            px, py = x, y
+            if s >= 0.6:
+                break
+        e = math.atan2(py, px)
+        d = max(-self.back_steer_rad, min(self.back_steer_rad, -e))
+        return d / max(1e-3, self.max_steer_rad)
+
     def compute(self):
         t = self._elapsed()
+        if self.style == 'back_then_mppi':
+            return self._compute_straight(t)
 
         # 全体タイムアウト: これ以上続けても抜けられないので通常走行へ戻す
         if self.entry_time is not None:
