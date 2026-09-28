@@ -15,8 +15,12 @@ RaceRoot (Selector, reactive)
 │     └─ StopVehicle(disarm=true)     停止 + ESCディスアーム
 │
 ├─ 2. StuckRecovery ───────────────── Sequence
-│     ├─ IsStuck                      0.8秒で発火 (救済ラインは3秒)
-│     └─ RunRecovery                  recovery_controller を起動
+│     ├─ IsStuck                      0.8秒で発火 (救済ラインは3秒)。★脱出の完了まで保持 (下の注)
+│     └─ RunRecovery                  recovery_controller を起動 (既定: まっすぐ後退 → MPPI で前進)
+│
+├─ 2b. WrongWayTurn ───────────────── Sequence (2026-09-28)
+│     ├─ IsTurnaround                 route_guide の wrong_way が 0.7 s 続いた (ルートから 0.6 m 以内)
+│     └─ RunTurnaround                turnaround_controller (全舵の前後進で ±45° まで戻す、8 s で打ち切り)
 │
 ├─ 3. ParkingChallenge ────────────── Sequence
 │     ├─ IsParkingPhase               決勝3分経過
@@ -140,6 +144,19 @@ Selector も Sequence も毎ティック条件を先頭から再評価する。
 | 4 | RaceDrive | 通常走行。内部で 他車 > 各ギミック の順 |
 
 駐車中でもスタック脱出が優先される (テスト済み)。
+
+★**スタックは脱出が終わるまで保持する** (2026-09-28、`bt_context.update_stuck`)。判定を毎ティック作り直すと、
+脱出を始めた結果で入力が変わって解けていた (判定E は衝撃の 1 ティックだけ、判定A/B は脱出の PRESET の指令 0 で、
+判定D は後退で速度が出た瞬間に False)。ゴースト B3 ではこれで脱出が 0.1 s で打ち切られ、壁際で自動復帰を 45 回
+くり返した。解くのは脱出の完了 (`clear_stuck`)・走行停止・上限 `stuck_latch_max_s` (7 s) のとき。
+切り返し (2b) の間はスタック判定を止める (前後進のくり返しで判定C が立つため)。
+試験は `test_stuck.py` (本物の BTContext とツリーで、脱出を始めた結果の入力の変化まで通す)。
+
+**脱出の方式** (`recovery_controller.recovery_style`): 既定 `back_then_mppi` = 舵 0 で 0.40 m まっすぐ下がり
+(後方超音波が塞がる・1.5 s でも終わり)、前進の立て直しは MPPI に任せる (ユーザー方針・自動運転AIチャレンジと同じ分担)。
+従来の「舵を切って下がり回頭 → 前進で確かめる」は `legacy`。AIチャレンジ 2026 実機決勝 F1 の仕様
+(連続したら後退を延ばす・後退中の小さな舵・後方の確認 N1・ストール見張り) は `back_*` の設定で入れられる (既定は無効。
+sim の壁詰まり 4 場面では働く場面が無く、0.6 m 下がるぶん遅かった ── 設計記録 #62)。
 駐車枠付近で他車と絡んで動けなくなったとき、
 駐車ロジックが延々とリトライするより脱出を優先すべきため。
 
@@ -247,3 +264,6 @@ class IsBlockedByVehicle(Condition):
 | `stuck_cmd_threshold` | 0.20 | この速度以上を指令しているのに動かないと判定対象 |
 | `stuck_position_delta_m` | 0.06 | 1.6秒でこれ未満しか進まなければスタック |
 | `oscillation_count` | 4 | 2秒窓での前後進反転回数。規定のスタック定義に対応 |
+| `stuck_latch_max_s` | 7.0 | 脱出中のスタック保持の上限。recovery_controller の total_timeout_s (6.0) より長く |
+| `wrong_way_time_s` / `wrong_way_max_offset_m` | 0.7 / 0.6 | 逆向きがこれだけ続き、ルートからこれ以内なら切り返し |
+| `turnaround_max_s` / `turnaround_cooldown_s` | 10.0 / 3.0 | 切り返しの保持の上限と、終わった後の再発火の抑止 |

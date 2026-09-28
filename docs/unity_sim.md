@@ -165,6 +165,14 @@ ros2 launch minicar_sim sim.launch.py use_lidar:=true use_camera:=true camera_ba
   `/sim/rival_state` として再生する (`ghost_replay.py`)。相手の走行スタックを動かさず、毎回同じ相手で比べられる。
   既定は `unity/ghosts/yellow_pp_safe_line3.csv` (黄 PP・safe・ライン 3 から 38.70 s)。青が動き出した瞬間に再生を始める
   (動き出しは sim の `/sim/render_state` の速度で判定する。`/odom` は車両側の推定なので読まない)。
+  - `GHOST_RATE=1.2` で記録より速く再生する (後ろから追いついて押す場面を作る。押された後の復帰の試験。2026-09-28)。
+  - CSV の 1 行目が `#hidden` なら相手を出さない (1 台で走らせるとき。コースの外に置くと Unity のミニマップが
+    相手の点を画面の決まった位置に描き、自車と一緒に動いて見える)。
+  - ⚠️ **2026-09-28 に②坂道の位置を直した** (5.95〜7.05、`docs/regulation.md` 9 章 #3) ので、それより前に記録した
+    `unity/ghosts/*.csv` は古い坂道を通り、新しいコースでは L2/L3 仕切りの東側を突き抜ける。**取り直すまでゴースト対戦は使わない**。
+- **スピン注入** (検証用・`vehicle_sim`): `MINICAR_SPIN_AT_XY="x,y,t_min,角度rad,秒"` で、sim 時刻 t_min 以降に (x,y) の
+  0.3 m 以内へ入ったとき車体を回す (ヨーレートに足すのでジャイロにも出る)。他車に回された場面・壁に突っ込む場面を 1 台で作る。
+  例: `4.5,1.2,0,1.5708,0.3` = 下の直線で左へ 90° (北の壁に突っ込む)、`4.5,1.2,15,3.1416,0.6` = 180° (逆向き)。
 - 黄の既定の profile は safe (`YELLOW_PROFILE`)。attack は MPPI 用の速度上限 (use_route_speed_cap) が PP に効かず、
   コーナーに速いまま入って壁に当たった (2026-09-27: safe 3 本は壁接触 0、attack 5 本は 1〜6 回)。
 - 車載カメラ: 左パネルに青 (上・配信する `/camera/image_raw`) と黄 (下・表示専用) を並べる。
