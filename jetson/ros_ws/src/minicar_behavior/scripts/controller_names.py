@@ -18,6 +18,7 @@ CTRL_OVERTAKE = 'overtake'
 CTRL_PATH_FOLLOW = 'path_follow'
 CTRL_MPPI = 'mppi'
 CTRL_TELEOP = 'teleop'
+CTRL_TURNAROUND = 'turnaround'     # 逆向きにされたときの切り返し
 
 ALL_CONTROLLERS = (
     CTRL_LANE_FOLLOW,
@@ -28,4 +29,5 @@ ALL_CONTROLLERS = (
     CTRL_PATH_FOLLOW,
     CTRL_MPPI,
     CTRL_TELEOP,
+    CTRL_TURNAROUND,
 )

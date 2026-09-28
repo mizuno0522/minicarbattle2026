@@ -76,6 +76,8 @@ def _nodes(context):
 
         Node(package='minicar_control', executable='recovery_controller.py',
              name='recovery_controller', output='screen', parameters=[params]),
+        Node(package='minicar_control', executable='turnaround_controller.py',
+             name='turnaround_controller', output='screen', parameters=[params]),
 
         Node(package='minicar_control', executable='overtake_controller.py',
              name='overtake_controller', output='screen',

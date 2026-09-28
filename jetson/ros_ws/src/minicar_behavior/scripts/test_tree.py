@@ -136,6 +136,8 @@ class FakeContext:
         self.node = FakeNode()
         self.run = True
         self.stuck = False
+        self.turnaround = False
+        self.turnaround_done = False
         self.recovery_done = False
         self.parking_done = False
         self.lane = types.SimpleNamespace(valid=True, confidence=0.8)

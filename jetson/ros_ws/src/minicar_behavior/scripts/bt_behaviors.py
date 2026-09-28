@@ -14,7 +14,8 @@ from py_trees.common import Status
 
 from minicar_msgs.msg import RaceStatus, ArrowSign, DriveCommand
 
-from controller_names import CTRL_RECOVERY, CTRL_PARKING, CTRL_NONE, CTRL_MPPI
+from controller_names import (CTRL_RECOVERY, CTRL_PARKING, CTRL_NONE, CTRL_MPPI,
+                              CTRL_TURNAROUND)
 
 
 # =====================================================================
@@ -49,6 +50,13 @@ class IsStuck(Condition):
 
     def check(self):
         return self.ctx.stuck
+
+
+class IsTurnaround(Condition):
+    """逆向きにされて切り返し中か (bt_context が wrong_way の継続で立てて保持する)。"""
+
+    def check(self):
+        return bool(getattr(self.ctx, 'turnaround', False))
 
 
 class IsParkingPhase(Condition):
@@ -291,6 +299,25 @@ class RunRecovery(py_trees.behaviour.Behaviour):
         self.ctx.publish_state('RECOVERY')
         if self.ctx.recovery_done:
             self.ctx.clear_stuck()
+            return Status.SUCCESS
+        return Status.RUNNING
+
+
+class RunTurnaround(py_trees.behaviour.Behaviour):
+    """切り返し。turnaround_controller が完了を通知するまで RUNNING。"""
+
+    def __init__(self, name, ctx):
+        super().__init__(name)
+        self.ctx = ctx
+
+    def initialise(self):
+        self.ctx.turnaround_done = False
+
+    def update(self):
+        self.ctx.set_controller(CTRL_TURNAROUND)
+        self.ctx.publish_state('TURNAROUND')
+        if self.ctx.turnaround_done:
+            self.ctx.clear_turnaround()
             return Status.SUCCESS
         return Status.RUNNING
 

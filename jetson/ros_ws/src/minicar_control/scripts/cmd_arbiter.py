@@ -77,7 +77,7 @@ class CmdArbiter(Node):
         # 脱出中(recovery)は「壁に触れた状態から出る」のが仕事なので、
         # 前方が近いことを理由に速度 0 に絞ると永久に出られなくなる
         # (実測: 前が壁・後ろも塞がりで recovery が空回りし続けた)。
-        self.declare_parameter('front_limit_exempt_sources', ['recovery'])
+        self.declare_parameter('front_limit_exempt_sources', ['recovery', 'turnaround'])
 
         # 前方が「他車」と分かっている場合、壁のように完全停止させず
         # 追走できる下限速度を残す。止まると救済扱いになるうえ、

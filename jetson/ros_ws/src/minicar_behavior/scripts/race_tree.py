@@ -20,6 +20,7 @@
    ├─ 0. FinishCoolDown    ゴール直後 (use_mppi のみ) → 端へ寄せて減速、止まったら 1 へ
    ├─ 1. NotRunning        /run が false または走行終了 → 停止 + ディスアーム
    ├─ 2. StuckRecovery     スタック検出 → 自動脱出 (⑨ペナルティ回避)
+   ├─ 2b. WrongWayTurn     逆向きにされた → 切り返し (逆走は救済の対象)
    ├─ 3. ParkingChallenge  決勝3分経過 → 駐車 (⑧ +2周)
    └─ 4. RaceDrive (Selector)
         ├─ Tunnel          ①トンネル → 測距の経路計画、ダメなら ToF 壁沿い
@@ -44,7 +45,8 @@ from bt_behaviors import (IsRunning, IsStuck, IsParkingPhase, IsParkingDone,
                           IsOpponentAhead, IsPlanValid, IsFusionHealthy,
                           IsMppiHealthy, IsFinishCooldown,
                           ActivateController, SetGateDirection,
-                          RunRecovery, RunParking, StopVehicle, FinishCoolDown)
+                          RunRecovery, RunParking, StopVehicle, FinishCoolDown,
+                          IsTurnaround, RunTurnaround)
 from controller_names import (CTRL_LANE_FOLLOW, CTRL_WALL_FOLLOW,
                               CTRL_OVERTAKE, CTRL_PATH_FOLLOW, CTRL_MPPI)
 
@@ -157,6 +159,16 @@ def build_tree(ctx, params=None):
     stuck_recovery = _seq("StuckRecovery", [
         IsStuck("IsStuck", ctx),
         RunRecovery("RunRecovery", ctx),
+    ])
+
+    # -----------------------------------------------------------------
+    # 2b. 逆向きにされたときの切り返し
+    #     MPPI は逆向きから自分で向きを戻せない (向きのコストが ±180° で釣り合う)。
+    #     脱出の後に置く: 壁に詰まっていればまず脱出し、それでも逆向きなら切り返す。
+    # -----------------------------------------------------------------
+    wrong_way = _seq("WrongWayTurn", [
+        IsTurnaround("IsTurnaround", ctx),
+        RunTurnaround("RunTurnaround", ctx),
     ])
 
     # -----------------------------------------------------------------
@@ -301,6 +313,7 @@ def build_tree(ctx, params=None):
     root = _sel("RaceRoot", top + [
         not_running,
         stuck_recovery,
+        wrong_way,
         parking,
         race_drive,
     ])

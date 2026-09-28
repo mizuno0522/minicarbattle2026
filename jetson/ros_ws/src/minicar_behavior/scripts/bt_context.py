@@ -82,6 +82,15 @@ class BTContext:
         # 上限は recovery_controller の total_timeout_s (6.0 s) より長くし、
         # 通常は脱出側のタイムアウト (完了を返す) が先に効くようにする。
         d('stuck_latch_max_s', 7.0)
+        # --- 逆向きにされたときの切り返し (2026-09-28) ---
+        # route_guide が「ルートの接線と車の向きが 90 度超ずれている」(wrong_way) を
+        # この時間続けて出したら、切り返し (turnaround_controller) に入る。
+        # MPPI は逆向きから自分で向きを戻せず、逆走したまま走り続ける (逆走は救済の対象)。
+        # ルートから離れすぎているとき (自己位置が怪しい) は入らない。
+        d('wrong_way_time_s', 0.7)
+        d('wrong_way_max_offset_m', 0.6)   # /route/status の clearance_m (ルートまでの距離)
+        d('turnaround_max_s', 10.0)        # turnaround_controller の total_timeout_s (8 s) より長く
+        d('turnaround_cooldown_s', 3.0)
         # --- 経路計画を使ってよいかの判定 (ヒステリシス付き) ---
         # 格子はセンサノイズで毎フレーム少し変わるので、素で判定すると
         # path_follow と反応制御が 10Hz で入れ替わり、そのたびに
@@ -117,6 +126,17 @@ class BTContext:
         self.collision_cooldown = float(g('collision_cooldown_s').value)
         self.stuck_latch_max = float(g('stuck_latch_max_s').value)
         self._stuck_since = None         # 脱出に入った時刻 (保持の上限用)
+        self.wrong_way_time = float(g('wrong_way_time_s').value)
+        self.wrong_way_max_offset = float(g('wrong_way_max_offset_m').value)
+        self.turnaround_max = float(g('turnaround_max_s').value)
+        self.turnaround_cooldown = float(g('turnaround_cooldown_s').value)
+        self.route = None
+        self.route_time = 0.0
+        self._wrong_since = None
+        self.turnaround = False          # 切り返し中 (保持)
+        self.turnaround_done = False
+        self._turn_since = None
+        self._turn_ready_t = 0.0
         self._imu_peak = 0.0             # 前ティック以降の水平加速度の最大値
         self._imu_peak_all = 0.0         # 走行中の最大値 (閾値決めの目安ログ用)
         self._speed_hist = deque()       # (t, |v|) 直前 0.5 s
@@ -221,6 +241,9 @@ class BTContext:
         node.create_subscription(Bool, '/mppi/healthy',
                                  self._cb_mppi_health, 10)
         node.create_subscription(FusionState, '/fusion/state', self._cb_fusion, 10)
+        node.create_subscription(PlanStatus, '/route/status', self._cb_route, 10)
+        node.create_subscription(Bool, '/behavior/turnaround_done',
+                                 self._cb_turnaround_done, 10)
 
         # ツリーが毎ティック書き換える出力。
         # ティック中は値を溜めるだけにして、ティック後に 1 回だけ publish する。
@@ -264,6 +287,13 @@ class BTContext:
             return
         self.plan = msg
         self.plan_time = time.monotonic()
+
+    def _cb_route(self, msg):
+        self.route = msg
+        self.route_time = time.monotonic()
+
+    def _cb_turnaround_done(self, msg):
+        self.turnaround_done = bool(msg.data)
 
     def _cb_mppi_health(self, msg):
         self.mppi_health = bool(msg.data)
@@ -484,6 +514,12 @@ class BTContext:
             self._last_dir = 0
         self._started_prev = started
 
+        # --- 逆向きの切り返し (パラメータ wrong_way_time_s の説明) ---
+        # 切り返し中は前後進をくり返すので、スタック判定 (特に判定C) は止める
+        if self._update_turnaround(now, racing, started):
+            self._pub_bool(self.pub_stuck, False)
+            return
+
         # --- 脱出中は判定を作り直さずに保持する (パラメータ stuck_latch_max_s の説明) ---
         if self.stuck:
             if not racing:
@@ -573,6 +609,49 @@ class BTContext:
             self._stuck_since = now
         self.stuck = new_stuck
         self._pub_bool(self.pub_stuck, self.stuck)
+
+    def _update_turnaround(self, now, racing, started):
+        """切り返しに入る・保持する・解く。切り返し中なら True。"""
+        if self.turnaround:
+            if not racing:
+                self.clear_turnaround()
+            elif now - self._turn_since > self.turnaround_max:
+                self.log.error("切り返しが終わらない。通常走行へ戻す")
+                self.clear_turnaround()
+            else:
+                return True
+            return False
+        fresh = (self.route is not None
+                 and now - self.route_time <= self.data_timeout)
+        wrong = (racing and started and not self.stuck and fresh
+                 and bool(self.route.valid) and bool(self.route.blocked)
+                 and self.route.clearance_m <= self.wrong_way_max_offset)
+        if not wrong:
+            self._wrong_since = None
+            return False
+        if self._wrong_since is None:
+            self._wrong_since = now
+        if (now - self._wrong_since >= self.wrong_way_time
+                and now >= self._turn_ready_t):
+            self.log.warn(f"逆向き ({now - self._wrong_since:.1f} s): 切り返しへ")
+            self.turnaround = True
+            self.turnaround_done = False
+            self._turn_since = now
+            self._pub_bool(self.pub_recovery_started, True)
+            return True
+        return False
+
+    def clear_turnaround(self):
+        self.turnaround = False
+        self.turnaround_done = False
+        self._wrong_since = None
+        self._turn_ready_t = time.monotonic() + self.turnaround_cooldown
+        # 切り返しの前後進を、直後のスタック判定 (判定C・B) に持ち越さない
+        self._not_moving_since = None
+        self._deadlock_since = None
+        self._pos_hist.clear()
+        self._dir_hist.clear()
+        self._last_dir = 0
 
     def clear_stuck(self):
         self.stuck = False

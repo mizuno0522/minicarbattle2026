@@ -14,6 +14,7 @@ install(PROGRAMS
   scripts/path_follow_controller.py
   scripts/wall_follow_controller.py
   scripts/recovery_controller.py
+  scripts/turnaround_controller.py
   scripts/parking_controller.py
   scripts/overtake_controller.py
   scripts/mppi_controller.py

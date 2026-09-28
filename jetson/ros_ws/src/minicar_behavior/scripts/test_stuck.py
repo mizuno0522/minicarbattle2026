@@ -244,6 +244,47 @@ def t_stop_releases():
     return a == 'mppi', f'再スタート直後に脱出へ入った ({a!r})'
 
 
+def _wrong(sim, secs, clearance=0.1, v=0.4, cmd=0.4):
+    sim.ctx.route = types.SimpleNamespace(valid=True, blocked=True, clearance_m=clearance)
+    out = []
+    for _ in range(int(secs / DT)):
+        sim.ctx.route_time = Clock.t + DT
+        out.append(sim.step(v, cmd))
+    return out
+
+
+def t_wrong_way_turnaround():
+    """逆向き (route の wrong_way) が 0.7 s 続いたら切り返しに入り、完了まで保持する。"""
+    sim = Sim()
+    run_up(sim)
+    out = _wrong(sim, 0.6)
+    if 'turnaround' in out:
+        return False, '0.7 s より前に切り返しに入った'
+    out = _wrong(sim, 0.3)
+    if out[-1] != 'turnaround':
+        return False, f'逆向きが続いても切り返しに入らない ({out[-1]!r})'
+    # 切り返し中は前後進をくり返す (前 0.35 / 後 -0.35)。スタック判定に取られない
+    for k in range(int(5.0 / DT)):
+        v = 0.35 if (k // 20) % 2 == 0 else -0.35
+        sim.ctx.route_time = Clock.t + DT
+        a = sim.step(v, v)
+        if a != 'turnaround':
+            return False, f'切り返しの途中で外れた ({a!r}, stuck={sim.ctx.stuck_reason!r})'
+    sim.ctx.route = types.SimpleNamespace(valid=True, blocked=False, clearance_m=0.1)
+    sim.ctx.turnaround_done = True
+    sim.step(0.2, 0.2)
+    a = sim.step(1.0, 1.0)
+    return a == 'mppi', f'完了後に通常走行へ戻らない ({a!r})'
+
+
+def t_wrong_way_needs_pose():
+    """ルートから離れている (自己位置が怪しい) ときは、逆向きでも切り返さない。"""
+    sim = Sim()
+    run_up(sim)
+    out = _wrong(sim, 2.0, clearance=1.0)
+    return 'turnaround' not in out, f'ルートから 1 m 離れているのに切り返した'
+
+
 def main():
     results = [
         scenario('衝突 (IMU) で入った脱出を最後まで続ける', t_collision_runs_to_end),
@@ -252,6 +293,8 @@ def main():
         scenario('脱出完了 → 通常走行・衝突 cooldown', t_back_to_drive_after_done),
         scenario('脱出コントローラが無応答でも一定時間で抜ける', t_latch_has_limit),
         scenario('脱出中の停止で stuck を解く', t_stop_releases),
+        scenario('逆向きが続いたら切り返し、完了まで保持する', t_wrong_way_turnaround),
+        scenario('自己位置が怪しいときは切り返さない', t_wrong_way_needs_pose),
     ]
     passed = sum(results)
     print(f'\n=== {passed}/{len(results)} 件成功 ===')
