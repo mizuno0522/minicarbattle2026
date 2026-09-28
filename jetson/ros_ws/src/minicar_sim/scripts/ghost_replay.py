@@ -10,8 +10,10 @@
 受け取る側 (派生版 vehicle_sim) は、車どうしの衝突・LiDAR・超音波・ToF・/opponent_info でこれを相手として扱う。
 ゴーストは押されても動かない (記録どおり走る) ので、接触したときは自車だけが半分の衝撃を受ける。
 再生のきっかけは sim の描画状態から取る (/odom は車両側の推定なので読まない。2026-09-28)。
+環境変数 GHOST_RATE で再生の速さを変えられる (既定 1.0)。1 より大きくすると記録より速く走り、
+後ろから自車に追いついて押す場面を作れる (他車に押された後の脱出の試験用)。
 """
-import csv, math, sys, time
+import csv, math, os, sys, time
 import numpy as np
 import rclpy
 from std_msgs.msg import Float64MultiArray
@@ -24,6 +26,7 @@ def main():
     yaw = np.unwrap(np.array([float(r['yaw']) for r in rows])); v = np.array([float(r['v']) for r in rows])
     moving = np.nonzero(v > 0.05)[0]
     t_move = t[moving[0]] if len(moving) else 0.0
+    rate = float(os.environ.get('GHOST_RATE', '1.0'))
     rclpy.init()
     n = rclpy.create_node('ghost_replay')
     pub = n.create_publisher(Float64MultiArray, '/sim/rival_state', 10)
@@ -37,17 +40,17 @@ def main():
 
     def tick():
         now = time.time()
-        tr = t_move + (now - st['start']) if st['start'] is not None else t[0]
+        tr = t_move + rate * (now - st['start']) if st['start'] is not None else t[0]
         tr = min(max(tr, t[0]), t[-1])
         px, py = float(np.interp(tr, t, x)), float(np.interp(tr, t, y))
         pyaw = float(math.atan2(math.sin(np.interp(tr, t, yaw)), math.cos(np.interp(tr, t, yaw))))
-        pv = float(np.interp(tr, t, v)) if st['start'] is not None else 0.0
+        pv = rate * float(np.interp(tr, t, v)) if st['start'] is not None else 0.0
         m = Float64MultiArray()
         m.data = [float(int(now)), float((now % 1) * 1e9), px, py, pyaw, float(tr), 0.0, 1.0, 0.0,
                   0.0, 0.0, 0.0, 0.0, pv, 0.0, 0.0, 0.0]
         pub.publish(m)
     n.create_timer(0.02, tick)
-    n.get_logger().info(f'ゴースト: {sys.argv[1]} ({t[-1]:.0f} s、動き出し {t_move:.1f} s)。スタート位置 ({x[0]:.2f}, {y[0]:.2f})')
+    n.get_logger().info(f'ゴースト: {sys.argv[1]} ({t[-1]:.0f} s、動き出し {t_move:.1f} s、再生の速さ ×{rate:g})。スタート位置 ({x[0]:.2f}, {y[0]:.2f})')
     try:
         rclpy.spin(n)
     except KeyboardInterrupt:
