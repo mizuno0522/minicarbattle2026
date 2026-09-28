@@ -169,9 +169,12 @@ parking_controller:
     slot_center_x_m: [2.48, 3.72, 4.96]   # P1 / P2 / P3
     slot_back_y_m: 0.0
     lane_y_m: 1.20
-    turn_radius_m: 0.55            # 後退の旋回半径 (最小 0.47 m)
-    rear_overhang_m: 0.15          # 後軸から後端 (★実車で測る)
-    rear_gap_m: 0.03
+    # 枠の長手に沿って横向き (東向き) に止める縦列駐車 (縦向きだと奥行き 50 cm に前後 3 cm しか余らない)。
+    # 寸法は車体の掃く範囲から決めた: 全長 0.40 (LiDAR を前端に載せた実機の見込み) 〜 0.47 m (規約の上限) の
+    # どれでも、途中で壁まで 0.13 m 以上・止まった後の枠内の余裕 0.13 m
+    turn_radius_m: 0.55            # 後退の S 字の半径 (最小 0.47 m)
+    end_y_m: 0.26                  # 止める後軸の y (車体 y 0.15〜0.37)
+    end_dx_m: -0.23                # 止める後軸の x (枠の中心から)
     lane_speed_mps: 0.8
     lane_decel_mps2: 2.5
     reverse_speed_mps: 0.30

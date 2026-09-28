@@ -16,17 +16,20 @@
 sim でカメラ方式を一度も通せておらず (sim の車両スタックが駐車のノードを起動していなかった)、
 実機のテープの色の見え方にも依らない方がよい。
 
-枠 (幅 50 cm × 長さ 124 cm) は下辺のピットに x 方向へ 3 つ並び、奥 (y 0) と左右に壁、北が開いている。
-車は L1 (y ≈ 1.2) を東へ走ってくる。
-  LANE      枠の手前で BT から引き継ぎ、車線に沿って前進し、停止点 (枠の中心 x + 旋回半径) で止まる
+枠 (奥行き 50 cm × 長さ 124 cm) は下辺のピットに x 方向へ 3 つ並び、奥 (y 0) と両端に仕切りの壁、北が開いている。
+車は L1 (y ≈ 1.2) を東へ走ってくる。**枠の長手に沿って横向き (東向き) に止める** (縦列駐車)。
+縦向き (北向き) では奥行き 50 cm に全長 47 cm を入れることになり、前後の余裕が 3 cm しかない。
+横向きなら前後 77 cm・左右 28 cm 余る。
+  LANE      枠の手前で BT から引き継ぎ、車線に沿って前進し、停止点で止まる
   STOP      止まるのを待つ
   PRESET    後退の舵を切っておく
-  REVERSE   右へ 90 度バックして北向きになり (後ろが枠)、そのまままっすぐ南へバック。
-            経路 (円弧 + 直線) を後退の Pure Pursuit で追う
-  SETTLE    後軸が目標に着いた・後ろの超音波が壁を見た・下がれなくなった (壁に当たった) で止め、静定を待つ
+  REVERSE   後退の S 字 (右へ θ → 左へ θ、半径 turn_radius_m) で L1 から枠の中へ横に寄せ、東向きのまま止まる。
+            経路を後退の Pure Pursuit で追う
+  SETTLE    後軸が終点に着いた・後ろの超音波が仕切りを見た・下がれなくなった で止め、静定を待つ
   DONE      ESC をディスアーム (自律停止) して完了を通知
-枠の左右は車幅 22 cm に対して片側 50 cm 近く余るが、奥行きは全長 47 cm に対して 50 cm しかない。
-後ろを奥の壁に着けて止める (壁への接触は OK、白線の上も OK)。
+経路の寸法は車体 (全長 0.47 m・後軸から前 0.32 / 後ろ 0.15、幅 0.22) の掃く範囲を計算して決めた
+(2026-09-28): 終点の後軸 y 0.26 (車体 y 0.15〜0.37)、x は枠の中心 −0.23、半径 0.55 m で、
+途中で車体が壁に最も近づくのが 0.13 m、止まった後の枠内の余裕が 0.13 m (どちらも最大になる所)。
 
 BT は駐車のフェーズでも、枠の手前に来るまでは通常走行 (MPPI) を続ける (/behavior/parking_ready)。
 駐車に入った瞬間の位置はコースのどこでもあり得るので、ここまで低速で走ると 1 分に間に合わない。
@@ -75,9 +78,9 @@ class ParkingController(ControllerBase):
         d('slot_back_y_m', 0.0)                    # 奥の壁
         d('lane_y_m', 1.20)                        # L1 の車線中央
         # --- 形 ---
-        d('turn_radius_m', 0.55)       # 後退の旋回半径 (最小 0.47 m に余裕)
-        d('rear_overhang_m', 0.15)     # 後軸 (base_link) から後端まで
-        d('rear_gap_m', 0.03)          # 後端を奥の壁からこれだけ手前で止める目標
+        d('turn_radius_m', 0.55)       # 後退の S 字の半径 (最小 0.47 m に余裕)
+        d('end_y_m', 0.26)             # 止める後軸の y (車体 y 0.15〜0.37)
+        d('end_dx_m', -0.23)           # 止める後軸の x (枠の中心から。車体は後軸より前が長いので西へ寄せる)
         d('wheelbase_m', 0.21)
         d('max_steer_rad', 0.42)
         d('steer_norm_per_rad', 2.38)
@@ -105,8 +108,8 @@ class ParkingController(ControllerBase):
         self.back_y = float(g('slot_back_y_m'))
         self.lane_y = float(g('lane_y_m'))
         self.R = float(g('turn_radius_m'))
-        self.rear_oh = float(g('rear_overhang_m'))
-        self.rear_gap = float(g('rear_gap_m'))
+        self.end_y = float(g('end_y_m'))
+        self.end_dx = float(g('end_dx_m'))
         self.L = float(g('wheelbase_m'))
         self.max_steer = float(g('max_steer_rad'))
         self.steer_scale = float(g('steer_norm_per_rad'))
@@ -181,27 +184,32 @@ class ParkingController(ControllerBase):
     def _cx(self):
         return self.slot_cx[self.slot - 1]
 
-    def _x_stop(self):
-        return self._cx() + self.R
+    def _theta(self):
+        """S 字の片側の曲がる角: 横の寄せ = 2R(1 - cos θ)。"""
+        c = 1.0 - (self.lane_y - self.end_y) / (2.0 * self.R)
+        return math.acos(max(-1.0, min(1.0, c)))
 
-    def _y_end(self):
-        return self.back_y + self.rear_oh + self.rear_gap
+    def _x_end(self):
+        return self._cx() + self.end_dx
+
+    def _x_stop(self):
+        """前進で止まる点 (後退の S 字の始まり) = 終点 + 2R sin θ。"""
+        return self._x_end() + 2.0 * self.R * math.sin(self._theta())
 
     def _make_path(self):
-        """後退の経路: 停止点から右へ 90 度の円弧 (中心は南) → 枠の中心 x をまっすぐ南へ。"""
-        xs, R, yl = self._x_stop(), self.R, self.lane_y
-        cx, cy = xs, yl - R
-        pts = []
-        n = 24
-        for k in range(n + 1):
-            a = math.pi / 2 + (math.pi / 2) * k / n          # 90° → 180° (反時計回り)
-            pts.append((cx + R * math.cos(a), cy + R * math.sin(a)))
-        y0 = yl - R
-        y1 = self._y_end() - 0.3                             # 先まで伸ばして追従点が尽きないように
-        m = max(2, int((y0 - y1) / 0.03))
-        for k in range(1, m + 1):
-            pts.append((self._cx(), y0 + (y1 - y0) * k / m))
-        return pts
+        """
+        後退の経路 (後軸)。終点 (x_end, end_y) 東向きの手前は左へ曲がる円弧 (中心は北)、
+        その前は変曲点について点対称な右へ曲がる円弧 (中心は南 = 停止点の真南)。
+        """
+        R, th = self.R, self._theta()
+        xe, ye = self._x_end(), self.end_y
+        n = 30
+        second = [(xe + R * math.cos(a), ye + R + R * math.sin(a))
+                  for a in (-math.pi / 2 + th * (1 - k / n) for k in range(n + 1))]  # 変曲点 → 終点
+        mx, my = second[0]
+        first = [(2 * mx - x, 2 * my - y) for x, y in reversed(second)]             # 始点 → 変曲点
+        tail = [(xe - 0.03 * k, ye) for k in range(1, 11)]   # 先まで伸ばして追従点が尽きないように
+        return first + second[1:] + tail
 
     def _ready_now(self):
         """枠の手前で、L1 を東へ走っているか (BT が引き継ぐ条件)。"""
@@ -290,9 +298,9 @@ class ParkingController(ControllerBase):
 
         if self.state == ST_REVERSE:
             reason = None
-            if y <= self._y_end():
-                reason = f"後軸が目標 y {self._y_end():.2f} に着いた"
-            elif math.isfinite(self.rear) and self.rear < self.rear_stop and y < self.lane_y - self.R:
+            if x <= self._x_end() and y < self.end_y + 0.15:
+                reason = f"後軸が終点 x {self._x_end():.2f} に着いた"
+            elif math.isfinite(self.rear) and self.rear < self.rear_stop and y < 0.6:
                 reason = f"後ろの超音波 {self.rear:.2f} m"
             elif t > 1.0 and abs(self.speed) < self.stall_v:
                 if self.t_stall is None:
