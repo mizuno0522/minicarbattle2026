@@ -58,6 +58,18 @@ class RouteGuide(Node):
         d('odom_timeout_s', 0.5)
         d('search_window_m', 2.0)     # 弧長の探索窓 (隣レーンへの吸着防止)
         d('jump_reset_m', 0.5)        # 1 回の自己位置の更新でこれ以上飛んだら全域から取り直す
+        # 本線 (route_name) を外れて、もう一方のルート (外周) にしか無い区間へ入ったとき
+        # (他車に押されてショートカットの入口を外した等) は、そのルートに乗り換える。
+        # 本線だけだと、壁の向こうの本線へ向けて参照を出し、さまよって逆走した
+        # (sim 2026-09-28: 12 s さまよい 5.3 s 逆走)。進捗 (cost) は本線の弧長に直して出す
+        # (共通の区間は本線の位置、外周だけの区間は本線の対応区間へ線形に写す) ので、
+        # lap_counter の周回はずれない。空で無効。
+        # ★既定は無効: 本線から 0.8 m 離れたら乗り換えるので、自己位置が 0.8 m ずれるだけで誤って
+        #   外周の線を追う。実機の自己位置は sim より大きくずれる (9/12 の試走: S 字・トンネルで壁を越える)。
+        #   試走 (10/10〜) の rosbag で自己位置のずれを測ってから有効にする。sim は alt_route_name:=outer
+        d('alt_route_name', '')
+        d('alt_switch_out_m', 0.8)    # 本線からこれ以上離れ、代わりのルートの方が 0.3 m 以上近ければ乗り換え
+        d('alt_switch_in_m', 0.35)    # 本線にこれ以内まで戻ったら本線へ戻る
         # 地図の上の速度の上限 "x0,y0,x1,y1,v;..." (空で無効)。参照点が箱に入る所の上限を、
         # zone_decel で手前へ伸ばした値を PlanStatus.target_speed_mps に載せる (0 = 上限なし)。
         # sim 2026-09-27: 速い構成は④の北西の角を 1.9 m/s で抜けて南へふくらみ、⑤の仕切りの先端に向く。
@@ -72,7 +84,8 @@ class RouteGuide(Node):
         self.timeout = float(p('odom_timeout_s').value)
         self.search_window = float(p('search_window_m').value)
         self.jump_reset = float(p('jump_reset_m').value)
-        self.s_prev = None
+        self.switch_out = float(p('alt_switch_out_m').value)
+        self.switch_in = float(p('alt_switch_in_m').value)
 
         share = get_package_share_directory('minicar_planning')
         path = os.path.join(share, 'config', str(p('route_file').value))
@@ -81,11 +94,14 @@ class RouteGuide(Node):
         name = str(p('route_name').value)
         if name not in data:
             raise RuntimeError(f"route '{name}' が {path} にありません")
-        self.route = np.asarray(data[name]['waypoints'], dtype=float)
-        seg = np.diff(self.route, axis=0)
-        self.seg_len = np.hypot(seg[:, 0], seg[:, 1])
-        self.cum = np.concatenate([[0.0], np.cumsum(self.seg_len)])
-        self.total = float(self.cum[-1])
+        self.main = self._make_track(name, data[name]['waypoints'])
+        alt = str(p('alt_route_name').value)
+        self.alt = None
+        if alt and alt != name and alt in data:
+            self.alt = self._make_track(alt, data[alt]['waypoints'])
+            self.alt['map_s'] = self._map_to_main(self.alt)
+        self.active = self.main
+        self.total = self.main['total']
 
         self.x = self.y = self.yaw = 0.0
         self.t_odom = 0.0
@@ -111,7 +127,57 @@ class RouteGuide(Node):
         self.create_timer(1.0 / self.rate, self.update)
         self.get_logger().info(
             f"RouteGuide started (ルート='{name}' 全長 {self.total:.2f}m, "
-            f"{len(self.route)}点)")
+            f"{len(self.main['route'])}点"
+            + (f"、外れたときの乗り換え先 '{self.alt['name']}' {self.alt['total']:.2f}m" if self.alt else '') + ")")
+
+    # -----------------------------------------------------------------
+    @staticmethod
+    def _make_track(name, waypoints):
+        r = np.asarray(waypoints, dtype=float)
+        seg = np.diff(r, axis=0)
+        seg_len = np.hypot(seg[:, 0], seg[:, 1])
+        cum = np.concatenate([[0.0], np.cumsum(seg_len)])
+        return dict(name=name, route=r, seg_len=seg_len, cum=cum,
+                    total=float(cum[-1]), s_prev=None)
+
+    def _map_to_main(self, tr, near_m=0.3):
+        """
+        代わりのルートの各点を、本線の弧長に写す (進捗を本線の座標で出すため)。
+        本線から near_m 以内の点は本線上の最寄りの弧長。それより離れた区間
+        (外周だけの寄り道) は、区間の両端の本線の弧長のあいだを、代わりの
+        ルートの弧長の比で線形に埋める。
+        """
+        m = self.main
+        a, b = m['route'][:-1], m['route'][1:]
+        ab = b - a
+        L2 = np.maximum(1e-9, np.sum(ab * ab, axis=1))
+        n = len(tr['route'])
+        ms = np.full(n, np.nan)
+        for j, p in enumerate(tr['route']):
+            t = np.clip(((p - a) * ab).sum(axis=1) / L2, 0.0, 1.0)
+            q = a + t[:, None] * ab
+            d = np.hypot(q[:, 0] - p[0], q[:, 1] - p[1])
+            i = int(np.argmin(d))
+            if d[i] < near_m:
+                ms[j] = m['cum'][i] + t[i] * m['seg_len'][i]
+        ok = np.nonzero(~np.isnan(ms))[0]
+        if len(ok) < 2:
+            return None
+        T = m['total']
+        for k in range(len(ok)):
+            j0, j1 = ok[k], ok[(k + 1) % len(ok)]
+            gap = (j1 - j0) % n
+            if gap <= 1:
+                continue
+            s0, s1 = ms[j0], ms[j1]
+            ds = (s1 - s0) % T
+            c0 = tr['cum'][j0]
+            span = (tr['cum'][j1] - c0) % tr['total']
+            for g in range(1, gap):
+                j = (j0 + g) % n
+                f = ((tr['cum'][j] - c0) % tr['total']) / max(1e-9, span)
+                ms[j] = (s0 + f * ds) % T
+        return ms
 
     # -----------------------------------------------------------------
     def _now(self):
@@ -131,9 +197,10 @@ class RouteGuide(Node):
         # 自己位置が飛んだ (sensor_fusion の再位置決め) ときは、前回の弧長の近傍に
         # 限った探索をやめて全域から取り直す。窓 (±search_window_m) のままだと
         # 飛ぶ前の誤った弧長の近くに吸着し続ける
-        if (self.s_prev is not None
-                and math.hypot(x - self.x, y - self.y) > self.jump_reset):
-            self.s_prev = None
+        if math.hypot(x - self.x, y - self.y) > self.jump_reset:
+            for tr in (self.main, self.alt):
+                if tr is not None:
+                    tr['s_prev'] = None
         self.x, self.y = x, y
         q = msg.pose.pose.orientation
         self.yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y),
@@ -141,7 +208,7 @@ class RouteGuide(Node):
         self.t_odom = self._now()
 
     # -----------------------------------------------------------------
-    def _nearest(self):
+    def _nearest(self, tr):
         """
         ルート上で最も近い点の (弧長, 距離, 接線方位)。
 
@@ -151,39 +218,71 @@ class RouteGuide(Node):
         大きく化ける (実測: 逆走判定 65%)。進んだぶんだけ窓を進める。
         """
         p = np.array([self.x, self.y])
-        a = self.route[:-1]
-        b = self.route[1:]
+        a = tr['route'][:-1]
+        b = tr['route'][1:]
         ab = b - a
         L2 = np.maximum(1e-9, np.sum(ab * ab, axis=1))
         t = np.clip(((p - a) * ab).sum(axis=1) / L2, 0.0, 1.0)
         proj = a + t[:, None] * ab
         dist = np.hypot(proj[:, 0] - self.x, proj[:, 1] - self.y)
 
-        if self.s_prev is not None:
+        cum, seg_len, total = tr['cum'], tr['seg_len'], tr['total']
+        if tr['s_prev'] is not None:
             # 前回位置から ±window の弧長だけを候補にする (周回をまたぐ)
-            ds = np.abs(((self.cum[:-1] - self.s_prev + self.total * 0.5)
-                         % self.total) - self.total * 0.5)
+            ds = np.abs(((cum[:-1] - tr['s_prev'] + total * 0.5)
+                         % total) - total * 0.5)
             near = ds < self.search_window
             if np.any(near):
                 masked = np.where(near, dist, np.inf)
                 i = int(np.argmin(masked))
                 if dist[i] < self.lost_dist * 2.0:
-                    s = self.cum[i] + t[i] * self.seg_len[i]
-                    self.s_prev = s
+                    s = cum[i] + t[i] * seg_len[i]
+                    tr['s_prev'] = s
                     return s, float(dist[i]), math.atan2(ab[i, 1], ab[i, 0])
         # 初回、または見失ったとき: 全域から取り直す
         i = int(np.argmin(dist))
-        s = self.cum[i] + t[i] * self.seg_len[i]
-        self.s_prev = s
+        s = cum[i] + t[i] * seg_len[i]
+        tr['s_prev'] = s
         return s, float(dist[i]), math.atan2(ab[i, 1], ab[i, 0])
 
-    def _point_at(self, s):
-        s = s % self.total
-        i = int(np.searchsorted(self.cum, s) - 1)
-        i = max(0, min(i, len(self.seg_len) - 1))
-        t = (s - self.cum[i]) / max(1e-9, self.seg_len[i])
-        p = self.route[i] + (self.route[i + 1] - self.route[i]) * t
+    def _point_at(self, s, tr=None):
+        tr = tr or self.active
+        cum, seg_len, r = tr['cum'], tr['seg_len'], tr['route']
+        s = s % tr['total']
+        i = int(np.searchsorted(cum, s) - 1)
+        i = max(0, min(i, len(seg_len) - 1))
+        t = (s - cum[i]) / max(1e-9, seg_len[i])
+        p = r[i] + (r[i + 1] - r[i]) * t
         return float(p[0]), float(p[1])
+
+    def _choose(self):
+        """本線と代わりのルートのどちらに乗るか決め、(ルート, 弧長, 距離, 方位) を返す。"""
+        s, dist, psi = self._nearest(self.main)
+        if self.alt is None or self.alt.get('map_s') is None:
+            return self.main, s, dist, psi
+        sa, da, pa = self._nearest(self.alt)
+        if self.active is self.main:
+            if dist > self.switch_out and da < dist - 0.3:
+                self.active = self.alt
+                self.get_logger().warn(
+                    f"本線 '{self.main['name']}' を外れた ({dist:.2f} m): '{self.alt['name']}' に乗り換え")
+        elif dist < self.switch_in:
+            self.active = self.main
+            self.get_logger().info(f"本線 '{self.main['name']}' に戻った")
+        if self.active is self.alt:
+            return self.alt, sa, da, pa
+        return self.main, s, dist, psi
+
+    def _progress(self, tr, s):
+        """進捗 [0,1) を本線の弧長で。"""
+        if tr is self.main:
+            return (s % self.total) / self.total
+        ms, cum = tr['map_s'], tr['cum']
+        j = int(np.searchsorted(cum, s % tr['total']) - 1)
+        j = max(0, min(j, len(ms) - 2))
+        f = (s % tr['total'] - cum[j]) / max(1e-9, cum[j + 1] - cum[j])
+        d = (ms[j + 1] - ms[j] + self.total * 0.5) % self.total - self.total * 0.5
+        return ((ms[j] + f * d) % self.total) / self.total
 
     # =================================================================
     def update(self):
@@ -197,7 +296,7 @@ class RouteGuide(Node):
             self.pub_status.publish(st)
             return
 
-        s0, dist, psi = self._nearest()
+        tr, s0, dist, psi = self._choose()
 
         # --- 車体座標へ変換した参照経路 ---
         c, sn = math.cos(-self.yaw), math.sin(-self.yaw)
@@ -230,7 +329,7 @@ class RouteGuide(Node):
         gx, gy = self._point_at(s0)
         st.lateral_offset_m = float(-((self.x - gx) * nx + (self.y - gy) * ny))
         st.clearance_m = float(dist)
-        st.cost = float((s0 % self.total) / self.total)
+        st.cost = float(self._progress(tr, s0))
         st.blocked = bool(abs(head_err) > math.pi / 2.0)      # 逆走
         st.valid = bool(dist < self.lost_dist)
         st.reason = 'lost' if not st.valid else ('wrong_way' if st.blocked else '')
