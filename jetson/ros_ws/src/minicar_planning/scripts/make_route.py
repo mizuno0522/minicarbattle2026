@@ -66,7 +66,29 @@ MU_TARGET_X = round((_PLATE[2] + 10.28) / 2, 3)   # 滑り板の外縁と外壁 
 #   ⑦: 外壁 0.00 と でこぼこ 0.92 の間
 ROUGH_TARGET_X = 0.46     # でこぼこから 0.35m / 外壁から 0.35m
 SLOPE_CROSS_X = round((SLOPE[0] + SLOPE[2]) / 2, 3)   # 坂道を直角に横断する x (坂道の中央)
-SLOPE_APPROACH = 0.55     # 坂道の上下でこれだけ直進してから曲がる (直角進入)
+SLOPE_APPROACH = 0.55     # 坂道の上下でこれだけ直進してから曲がる (直角進入)。x 方向の判定幅にも使う
+# ✎ 2026-09-28: y 方向 (進入側・退出側) の直進は車の寸法から決める。参照線は後軸中心 (base_link) なので、
+#   前輪が坂の手前の縁に掛かる時 (後軸は縁の WHEELBASE 手前) から後軸が奥の縁を抜けるまで真っ直ぐなら、
+#   片輪から乗り上げない。進入側 = ホイールベース 0.21 + 余裕 0.05、退出側 = 余裕 0.05。
+#   0.55 のままだと、坂道を 5.95〜7.05 に直した新しいコースでは直進が y 2.45〜4.15 となって L2・L3 の
+#   車線中心 (2.6・4.0) を越え、曲がる余地が無くなる (参照線の曲率 4.4 = 半径 0.23 m、車の限界 0.47 m。
+#   Pure Pursuit は曲がり切れず坂道を外した)。ショートカットは南 (L2) → 北 (L3) に渡る
+SLOPE_WHEELBASE_M = 0.21
+SLOPE_APPROACH_IN = SLOPE_WHEELBASE_M + 0.05     # 進入側 (南)
+SLOPE_APPROACH_OUT = 0.05                        # 退出側 (北)
+# 坂道の前後の曲がり角は、円弧で明示的に作る (寄せ＋平滑化だけだと角が尖って曲率 3.6〜4.4 になり、
+# Pure Pursuit が曲がり切れない)。車の最小回転半径は 0.47 m (曲率 2.13)。
+#   進入: L2 を西へ走り、y = SLOPE_ENTRY_Y で右へ 90 度曲がって北へ。直進は後軸 y 2.74 から始めるので、
+#         半径 = 2.74 - SLOPE_ENTRY_Y。L1/L2 の仕切り (y 1.90) から参照線の壁余裕 0.30 m の y 2.20 まで寄せて
+#         半径 0.54 m。
+#   退出: 後軸が y 3.65 を抜けたら右へ 90 度曲がって東へ。L3 の北壁 (y 4.70) の余裕 0.30 m までは 0.75 m
+#         あるが、余裕を残して 0.55 m。そのあと L3 の参照線へ戻す。
+#   寄せと戻しは余弦の遷移 (最大曲率 = 寄せ幅 π² / (2 L²))
+SLOPE_ENTRY_Y = 1.90 + 0.30
+SLOPE_R_IN = SLOPE[1] - SLOPE_APPROACH_IN - SLOPE_ENTRY_Y       # 0.54
+SLOPE_R_OUT = 0.55
+SLOPE_BLEND_IN_M = 1.2
+SLOPE_BLEND_OUT_M = 1.0
 
 
 def in_box(x, y, box, margin=0.0):
@@ -135,7 +157,8 @@ def shift_region(pts, box, target_x, taper_m=1.6):
     return out
 
 
-def perpendicular_slope(pts, box, cross_x, approach, taper_m=1.2):
+def perpendicular_slope(pts, box, cross_x, approach, taper_m=1.2,
+                        approach_in=None, approach_out=None):
     """
     坂道を直角に横断する形に差し替える。
 
@@ -147,7 +170,10 @@ def perpendicular_slope(pts, box, cross_x, approach, taper_m=1.2):
     別レーンを巻き込む)。
     """
     p = list(pts)
-    inside = [in_box(x, y, box, margin=approach) and (box[0] - 0.6 <= x <= box[2] + 0.6)
+    y0 = box[1] - (approach if approach_in is None else approach_in)
+    y1 = box[3] + (approach if approach_out is None else approach_out)
+    inside = [(box[0] - approach <= x <= box[2] + approach) and (y0 <= y <= y1)
+              and (box[0] - 0.6 <= x <= box[2] + 0.6)
               for x, y in p]
     if not any(inside):
         return p
@@ -171,6 +197,53 @@ def perpendicular_slope(pts, box, cross_x, approach, taper_m=1.2):
             x, y = out[k]
             out[k] = (x + w * (cross_x - x), y)
     return out
+
+
+def _blend(p0, p1, step=0.03, along='x'):
+    """p0 → p1 を、along 方向に等速・横方向は余弦で移る点列 (両端で向きが along に平行)。"""
+    n = max(2, int(math.ceil(math.hypot(p1[0] - p0[0], p1[1] - p0[1]) / step)))
+    out = []
+    for k in range(n + 1):
+        t = k / n
+        w = 0.5 - 0.5 * math.cos(math.pi * t)
+        if along == 'x':
+            out.append((p0[0] + t * (p1[0] - p0[0]), p0[1] + w * (p1[1] - p0[1])))
+        else:
+            out.append((p0[0] + w * (p1[0] - p0[0]), p0[1] + t * (p1[1] - p0[1])))
+    return out
+
+
+def _arc(c, r, a0, a1, step=0.03):
+    n = max(2, int(math.ceil(abs(a1 - a0) * r / step)))
+    return [(c[0] + r * math.cos(a0 + (a1 - a0) * k / n),
+             c[1] + r * math.sin(a0 + (a1 - a0) * k / n)) for k in range(n + 1)]
+
+
+def slope_fillet(pts):
+    """
+    坂道の区間 (L2 西向き → 坂道を北へ直進 → L3 東向き) を、直線と円弧で作り直す。
+    寸法は SLOPE_* の説明を参照。前後は元の参照線へ余弦で戻す。
+    """
+    p = list(pts)
+    cx = SLOPE_CROSS_X
+    ya = SLOPE_ENTRY_Y
+    y_in = SLOPE[1] - SLOPE_APPROACH_IN          # 坂道の直進の始まり (後軸)
+    y_out = SLOPE[3] + SLOPE_APPROACH_OUT        # 直進の終わり
+    xe = cx + SLOPE_R_IN                         # 進入の円弧の始まり
+    xo = cx + SLOPE_R_OUT                        # 退出の円弧の終わり
+    yo = y_out + SLOPE_R_OUT
+    # 置き換える区間: L2 の車線で (xe + 寄せ長, 2.6) に一番近い点 〜 L3 の車線で (xo + 戻し長, 4.0) に一番近い点
+    def nearest(tx, ty, ylo, yhi, start=0):
+        c = [i for i in range(start, len(p)) if ylo < p[i][1] < yhi]
+        return min(c, key=lambda i: math.hypot(p[i][0] - tx, p[i][1] - ty))
+    i0 = nearest(xe + SLOPE_BLEND_IN_M, 2.6, 1.95, 3.25)           # L2 の車線
+    i1 = nearest(xo + SLOPE_BLEND_OUT_M, 4.0, 3.35, 4.65, i0)      # L3 の車線
+    seg = _blend(p[i0], (xe, ya), along='x')
+    seg += _arc((xe, y_in), SLOPE_R_IN, -math.pi / 2, -math.pi)[1:]
+    seg += [(cx, y_in + k * 0.03) for k in range(1, int((y_out - y_in) / 0.03))] + [(cx, y_out)]
+    seg += _arc((xo, y_out), SLOPE_R_OUT, math.pi, math.pi / 2)[1:]
+    seg += _blend((xo, yo), p[i1], along='x')[1:-1]
+    return p[:i0] + seg + p[i1:]
 
 
 def shift_region_y(pts, box, target_y, taper_m=0.9):
@@ -303,9 +376,12 @@ def build(use_shortcut):
     pts = shift_region(pts, ROUGH, ROUGH_TARGET_X)
     # ② 坂道: 直角に入って直角に出る (ショートカット経路のときだけ通る)
     if use_shortcut:
-        pts = perpendicular_slope(pts, SLOPE, SLOPE_CROSS_X, SLOPE_APPROACH)
+        pts = perpendicular_slope(pts, SLOPE, SLOPE_CROSS_X, SLOPE_APPROACH,
+                                  approach_in=SLOPE_APPROACH_IN, approach_out=SLOPE_APPROACH_OUT)
 
     pts = smooth(resample(pts, 0.06), iters=10, w=0.2)
+    if use_shortcut:
+        pts = slope_fillet(pts)
     # 参照線の壁余裕を保証する (上の寄せで角が壁側へ出た所を押し戻す)
     pts, n_pushed, clr_before = push_off_walls(pts)
     if n_pushed:
