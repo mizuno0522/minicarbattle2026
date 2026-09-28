@@ -12,6 +12,8 @@
 再生のきっかけは sim の描画状態から取る (/odom は車両側の推定なので読まない。2026-09-28)。
 環境変数 GHOST_RATE で再生の速さを変えられる (既定 1.0)。1 より大きくすると記録より速く走り、
 後ろから自車に追いついて押す場面を作れる (他車に押された後の脱出の試験用)。
+ファイルの 1 行目が '#hidden' なら相手を出さない (1 台で走らせるとき。コースの外に置くと
+Unity のミニマップが相手の点を画面の決まった位置に描き、自車と一緒に動いて見える)。
 """
 import csv, math, os, sys, time
 import numpy as np
@@ -20,6 +22,16 @@ from std_msgs.msg import Float64MultiArray
 
 
 def main():
+    if open(sys.argv[1]).readline().startswith('#hidden'):
+        rclpy.init()
+        n = rclpy.create_node('ghost_replay')
+        n.get_logger().info(f'ゴースト: {sys.argv[1]} は #hidden。相手を出さない (1 台で走る)')
+        try:
+            rclpy.spin(n)
+        except KeyboardInterrupt:
+            pass
+        rclpy.try_shutdown()
+        return
     rows = list(csv.DictReader(open(sys.argv[1])))
     t = np.array([float(r['t']) for r in rows]); t -= t[0]
     x = np.array([float(r['x']) for r in rows]); y = np.array([float(r['y']) for r in rows])

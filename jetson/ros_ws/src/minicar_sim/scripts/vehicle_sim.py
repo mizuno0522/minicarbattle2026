@@ -346,6 +346,15 @@ class VehicleSim(Node):
         _sxy = os.environ.get('MINICAR_STUCK_AT_XY', '')
         if _sxy:
             self._stuck_xy = tuple(float(v) for v in _sxy.split(','))
+        # 位置指定のスピン注入 (検証用): MINICAR_SPIN_AT_XY="x,y,t_min,角度rad,秒"。
+        # 他車に押されて回された場面を 1 台で作る (逆向きにされた後の復帰の試験)。
+        # ヨーレートに足すので、ジャイロ (/imu/yaw_rate) にもそのまま出る
+        self._spin_xy = None
+        self._spin_w = 0.0
+        self._spin_until = -1.0
+        _spn = os.environ.get('MINICAR_SPIN_AT_XY', '')
+        if _spn:
+            self._spin_xy = tuple(float(v) for v in _spn.split(','))
         self.debug_motion = bool(p('debug_motion').value)
         self._dbg_t = 0.0
         self._dbg_wall0 = None
@@ -852,6 +861,10 @@ class VehicleSim(Node):
         else:
             self.vy -= math.copysign(damp, self.vy)
 
+        # --- スピン注入 (検証用) ---
+        if self.sim_time < self._spin_until:
+            yaw_rate += self._spin_w
+
         # --- 積分 ---
         self.v = v + a_x * dt
         if not self.armed:
@@ -1044,6 +1057,14 @@ class VehicleSim(Node):
             self.stuck_at = self.sim_time
             self.get_logger().warn(f'スタック注入 @({self.x:.2f},{self.y:.2f}) t={self.sim_time:.1f}')
             self._stuck_xy = None
+        if self._spin_xy is not None and self.sim_time >= self._spin_xy[2] \
+                and math.hypot(self.x - self._spin_xy[0], self.y - self._spin_xy[1]) < 0.30:
+            ang, dur = self._spin_xy[3], max(0.05, self._spin_xy[4])
+            self._spin_w = ang / dur
+            self._spin_until = self.sim_time + dur
+            self.v *= 0.3
+            self.get_logger().warn(f'スピン注入 @({self.x:.2f},{self.y:.2f}) {math.degrees(ang):.0f} 度 / {dur:.1f} s')
+            self._spin_xy = None
         stuck = (self.stuck_at > 0.0
                  and self.stuck_at <= self.sim_time < self.stuck_at + self.stuck_dur)
 
