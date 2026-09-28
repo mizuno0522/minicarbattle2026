@@ -28,6 +28,7 @@ from collections import deque
 import numpy as np
 
 import rclpy
+import minicar_common.rclpy_lean  # noqa: F401  QoS イベントを作らない (rclpy の CPU 対策)
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy
 
@@ -58,6 +59,10 @@ class ZoneEstimator(Node):
         super().__init__('zone_estimator')
 
         self.declare_parameter('rate_hz', 20.0)
+        # 区間・手がかりが変わったらすぐ出し、変わらない間はこの間隔で出し直す (✎ 2026-09-28)。
+        # /zone_state は 10 ノードが購読しており、20 Hz で出すと毎秒 200 回ノードを起こしていた
+        # (rclpy は起こされるたびの手間が大きい)。受け取る側は区間の種類しか使わない。0 で毎周期
+        self.declare_parameter('republish_s', 0.2)
 
         # ①トンネル
         self.declare_parameter('tunnel_enter_brightness', 42.0)
@@ -149,6 +154,9 @@ class ZoneEstimator(Node):
         self.pub = self.create_publisher(ZoneState, '/zone_state', 10)
         self.pub_exposure = self.create_publisher(String, '/camera/exposure_profile', 10)
 
+        self.republish_s = float(p('republish_s').value)
+        self._last_key = None
+        self._last_pub = 0.0
         self.create_timer(1.0 / float(p('rate_hz').value), self.update)
         self.get_logger().info("ZoneEstimator started.")
 
@@ -306,7 +314,13 @@ class ZoneEstimator(Node):
             self.surface is not None
             and self.surface.surface == SurfaceState.SURF_ROUGH)
         msg.cue_odom = False
-        self.pub.publish(msg)
+        key = (msg.zone, msg.previous_zone, msg.cue_dark, msg.cue_color_unstable,
+               msg.cue_narrow, msg.cue_pitch, msg.cue_vibration)
+        now = self.get_clock().now().nanoseconds * 1e-9
+        if key != self._last_key or now - self._last_pub >= self.republish_s:
+            self._last_key = key
+            self._last_pub = now
+            self.pub.publish(msg)
 
     def _request_exposure(self, zone):
         profile = 'normal'

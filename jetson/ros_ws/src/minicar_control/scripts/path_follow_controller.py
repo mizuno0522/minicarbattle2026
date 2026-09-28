@@ -17,6 +17,7 @@ import os
 import sys
 
 import rclpy
+import minicar_common.rclpy_lean  # noqa: F401  QoS イベントを作らない (rclpy の CPU 対策)
 from std_msgs.msg import Float32
 
 from minicar_msgs.msg import (SurfaceState, ZoneState, PlanStatus)

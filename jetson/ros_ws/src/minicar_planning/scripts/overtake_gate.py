@@ -20,6 +20,7 @@ MPPI が安全コスト (壁 0.123 m 下限・他車カプセル) で寄らな�
 """
 
 import rclpy
+import minicar_common.rclpy_lean  # noqa: F401  QoS イベントを作らない (rclpy の CPU 対策)
 from rclpy.node import Node
 
 from std_msgs.msg import Float32, Float32MultiArray

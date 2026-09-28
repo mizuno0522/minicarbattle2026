@@ -42,6 +42,7 @@ import threading
 import numpy as np
 
 import rclpy
+import minicar_common.rclpy_lean  # noqa: F401  QoS イベントを作らない (rclpy の CPU 対策)
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy, QoSDurabilityPolicy
 
@@ -336,7 +337,7 @@ class SensorFusion(Node):
         self.create_subscription(Float32, '/perception/ground_speed',
                                  self.cb_ground_speed, 10)
         self.create_subscription(Imu, '/imu/data_raw', self.cb_imu_raw, 50)
-        self.create_subscription(SurfaceState, '/surface_state', self.cb_surface, 10)
+        self.create_subscription(SurfaceState, '/surface_state/fast', self.cb_surface, 10)  # 滑り率を毎周期
         for topic, name, ang, mx in (
                 ('/sensors/tof_left', 'tof_left', math.pi / 2, 1.3),
                 ('/sensors/tof_right', 'tof_right', -math.pi / 2, 1.3),

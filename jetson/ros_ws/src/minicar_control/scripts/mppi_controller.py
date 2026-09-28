@@ -37,6 +37,7 @@ import numpy as np
 import cv2
 
 import rclpy
+import minicar_common.rclpy_lean  # noqa: F401  QoS イベントを作らない (rclpy の CPU 対策)
 from std_msgs.msg import Bool, Float32, Float32MultiArray, Int8
 from nav_msgs.msg import OccupancyGrid, Path
 from geometry_msgs.msg import PoseStamped

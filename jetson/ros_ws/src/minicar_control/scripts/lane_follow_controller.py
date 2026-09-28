@@ -102,11 +102,11 @@ class LaneFollowController(ControllerBase):
 
         self.activate_time = None
 
-        self.create_subscription(LaneInfo, '/lane_info', self.cb_lane, 10)
-        self.create_subscription(SurfaceState, '/surface_state', self.cb_surface, 10)
-        self.create_subscription(ZoneState, '/zone_state', self.cb_zone, 10)
-        self.create_subscription(Odometry, '/odom', self.cb_odom, 10)
-        self.create_subscription(Int8, '/behavior/gate_direction', self.cb_gate, 10)
+        self.create_input(LaneInfo, '/lane_info', self.cb_lane, 10)
+        self.create_input(SurfaceState, '/surface_state', self.cb_surface, 10)
+        self.create_input(ZoneState, '/zone_state', self.cb_zone, 10)
+        self.create_input(Odometry, '/odom', self.cb_odom, 10)
+        self.create_input(Int8, '/behavior/gate_direction', self.cb_gate, 10)
 
         self.pub_steer_dbg = self.create_publisher(Float32, '/control/steer_rad', 10)
 

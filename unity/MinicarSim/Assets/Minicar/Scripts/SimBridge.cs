@@ -145,7 +145,9 @@ namespace Minicar
         void Awake()
         {
             QualitySettings.vSyncCount = 0;       // 垂直同期に縛られると配信レートが 60/n Hz に丸まる
-            Application.targetFrameRate = 120;
+            // 描画の上限。カメラは 30 Hz で配るので 60 で足りる (1 コマおきに配る)。120 では描画だけで CPU を
+            // 使い、3 台レースで PC が詰まった (✎ 2026-09-28)。-fps で変えられる
+            Application.targetFrameRate = int.Parse(Arg("-fps", "60"));
             m_Course = GetComponent<CourseBuilder>();
             m_Course.Build();
 

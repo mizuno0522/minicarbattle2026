@@ -54,6 +54,7 @@ class TurnaroundController(ControllerBase):
     def __init__(self):
         super().__init__('turnaround_controller', 'turnaround',
                          PRIORITY_RECOVERY, rate_hz=30.0)
+        self.required_inputs = {'/route/reference', '/sensors/tof_left', '/sensors/tof_right'}  # 選ばれてからそろうまで待つ入力 (controller_base)
         d = self.declare_parameter
         d('look_ahead_m', 0.6)          # 進むべき方向を取る参照点の距離
         d('done_angle_rad', 0.78)       # 約 45 度以内になったら完了
@@ -96,14 +97,14 @@ class TurnaroundController(ControllerBase):
 
         q = QoSProfile(reliability=QoSReliabilityPolicy.BEST_EFFORT,
                        history=QoSHistoryPolicy.KEEP_LAST, depth=1)
-        self.create_subscription(Path, '/route/reference', self.cb_ref, 1)
-        self.create_subscription(Range, '/sensors/sonar_front',
+        self.create_input(Path, '/route/reference', self.cb_ref, 1)
+        self.create_input(Range, '/sensors/sonar_front',
                                  lambda m: setattr(self, 'front', m.range), q)
-        self.create_subscription(Range, '/sensors/sonar_rear',
+        self.create_input(Range, '/sensors/sonar_rear',
                                  lambda m: setattr(self, 'rear', m.range), q)
-        self.create_subscription(Range, '/sensors/tof_left',
+        self.create_input(Range, '/sensors/tof_left',
                                  lambda m: setattr(self, 'tof_l', m.range), q)
-        self.create_subscription(Range, '/sensors/tof_right',
+        self.create_input(Range, '/sensors/tof_right',
                                  lambda m: setattr(self, 'tof_r', m.range), q)
         self.pub_done = self.create_publisher(Bool, '/behavior/turnaround_done', 10)
         self.pub_state = self.create_publisher(String, '/behavior/turnaround_state', 10)

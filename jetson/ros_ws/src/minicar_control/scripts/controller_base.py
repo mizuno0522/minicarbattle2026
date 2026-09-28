@@ -12,6 +12,7 @@ cmd_arbiter 側の優先度は、BT を経由しない安全系の割り込み
 """
 
 import rclpy
+import minicar_common.rclpy_lean  # noqa: F401  QoS イベントを作らない (rclpy の CPU 対策)
 from rclpy.node import Node
 from std_msgs.msg import String
 
@@ -41,28 +42,97 @@ class ControllerBase(Node):
 
         self.active = self.always_active
         self._was_active = False
+        # 選ばれている間だけ購読する入力 (create_input)。✎ 2026-09-28: 使われていない制御器も
+        # センサを 20〜50 Hz で購読し続けていて、rclpy は受け取るたびの手間が大きいので、1 台あたり
+        # 約 60% の CPU を何もせずに使っていた。選ばれたら購読を始め、required_inputs がそろうか
+        # activate_wait_s が過ぎるまでブレーキで待ってから on_activate を呼ぶ
+        self.declare_parameter('activate_wait_s', 0.3)
+        self._activate_wait = float(self.get_parameter('activate_wait_s').value)
+        self.required_inputs = set()
+        self._inputs = []                  # (msg_type, topic, callback, qos)
+        self._input_subs = []
+        self._got = set()
+        self._pending_activate = False
+        self._t_activate = 0.0
 
         self.create_subscription(String, '/active_controller',
                                  self._cb_active, 10)
         self._pub_cmd = self.create_publisher(DriveCommand, '/drive_cmd', 10)
 
-        self.create_timer(1.0 / rate_hz, self._tick)
+        # 使われていない間はタイマーを止める (✎ 2026-09-28)。rclpy は起こされるたびに購読・タイマーを全部
+        # 並べ直すので、何もしない 30 Hz のタイマーでも 1 ノードあたり数 % の CPU を使っていた (7 つの制御器で
+        # ほぼ 1 コアの一部)。選ばれた瞬間 (_cb_active) に再開する
+        self._timer = self.create_timer(1.0 / rate_hz, self._tick)
+        if not self.active:
+            self._timer.cancel()
 
     # -----------------------------------------------------------------
+    def create_input(self, msg_type, topic, callback, qos):
+        """選ばれている間だけ購読する入力を登録する (create_subscription の代わり)。"""
+        self._inputs.append((msg_type, topic, callback, qos))
+        if self.active:
+            self._subscribe_one(msg_type, topic, callback, qos)
+
+    def _subscribe_one(self, msg_type, topic, callback, qos):
+        def cb(m, _t=topic, _cb=callback):
+            self._got.add(_t)
+            _cb(m)
+        self._input_subs.append(self.create_subscription(msg_type, topic, cb, qos))
+
+    def _open_inputs(self):
+        self._got.clear()
+        for spec in self._inputs:
+            self._subscribe_one(*spec)
+
+    def _close_inputs(self):
+        for s in self._input_subs:
+            self.destroy_subscription(s)
+        self._input_subs = []
+
+    def _now_s(self):
+        return self.get_clock().now().nanoseconds * 1e-9
+
     def _cb_active(self, msg: String):
         active = self.always_active or (msg.data == self.controller_name)
         if active != self.active:
             self.active = active
             if active:
                 self.get_logger().info(f"{self.controller_name}: ACTIVE")
-                self.on_activate()
+                if self._inputs and not self._input_subs:
+                    self._open_inputs()
+                    self._pending_activate = True
+                    self._t_activate = self._now_s()
+                else:
+                    self.on_activate()
+                self._timer.reset()
             else:
                 self.get_logger().info(f"{self.controller_name}: inactive")
-                self.on_deactivate()
+                self._timer.cancel()
+                if not self.always_active:
+                    self._close_inputs()
+                if self._pending_activate:
+                    self._pending_activate = False     # on_activate 前に外れた
+                else:
+                    self.on_deactivate()
 
     def _tick(self):
         if not self.active:
             return
+        if self._pending_activate:
+            if (self.required_inputs <= self._got
+                    or self._now_s() - self._t_activate > self._activate_wait):
+                missing = self.required_inputs - self._got
+                if missing:
+                    self.get_logger().warn(f"{self.controller_name}: 入力がそろわないまま開始 ({sorted(missing)})")
+                self._pending_activate = False
+                self.on_activate()
+            else:
+                cmd = make_cmd(speed_mps=0.0, brake=True)      # 入力がそろうまで止まって待つ
+                cmd.header.stamp = self.get_clock().now().to_msg()
+                cmd.source = self.controller_name
+                cmd.priority = self.priority
+                self._pub_cmd.publish(cmd)
+                return
         cmd = self.compute()
         if cmd is None:
             return

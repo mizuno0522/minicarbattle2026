@@ -20,6 +20,7 @@ import sys
 import time
 
 import rclpy
+import minicar_common.rclpy_lean  # noqa: F401  QoS イベントを作らない (rclpy の CPU 対策)
 from rclpy.context import Context
 from std_msgs.msg import Bool, Int32
 

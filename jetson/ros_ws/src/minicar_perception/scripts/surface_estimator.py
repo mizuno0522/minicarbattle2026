@@ -25,6 +25,7 @@ from collections import deque
 import numpy as np
 
 import rclpy
+import minicar_common.rclpy_lean  # noqa: F401  QoS イベントを作らない (rclpy の CPU 対策)
 from rclpy.node import Node
 
 from std_msgs.msg import Float32
@@ -120,6 +121,14 @@ class SurfaceEstimator(Node):
         self.create_subscription(DriveCommand, '/actuator_cmd', self.cb_cmd, 10)
 
         self.pub = self.create_publisher(SurfaceState, '/surface_state', 10)
+        # 滑り率など刻々と変わる値を使う 3 ノード (cmd_arbiter のトラクション制御・odometry_node・sensor_fusion)
+        # 向けに毎周期出す。/surface_state は路面の種類・坂・スリップの旗が変わったときと republish_s ごと
+        # (✎ 2026-09-28: 9 ノードが 20 Hz で購読していて、路面の種類しか見ない 6 ノードも毎回起こされていた)
+        self.pub_fast = self.create_publisher(SurfaceState, '/surface_state/fast', 10)
+        self.declare_parameter('republish_s', 0.2)
+        self.republish_s = float(self.get_parameter('republish_s').value)
+        self._last_key = None
+        self._last_pub = 0.0
         self.create_timer(1.0 / float(p('rate_hz').value), self.update)
 
         self.get_logger().info("SurfaceEstimator started.")
@@ -295,7 +304,13 @@ class SurfaceEstimator(Node):
         msg.on_slope = bool(self.on_slope)
         msg.wheel_slip = bool(self.slip_latched)
         msg.confidence = float(conf)
-        self.pub.publish(msg)
+        self.pub_fast.publish(msg)
+        key = (msg.surface, msg.on_slope, msg.wheel_slip)
+        t = now.nanoseconds * 1e-9
+        if key != self._last_key or t - self._last_pub >= self.republish_s:
+            self._last_key = key
+            self._last_pub = t
+            self.pub.publish(msg)
 
     @staticmethod
     def _name(s):

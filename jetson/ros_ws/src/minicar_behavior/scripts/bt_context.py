@@ -222,14 +222,16 @@ class BTContext:
         # 位置と速度は sensor_fusion の推定 (LiDAR で補正した位置、空転を除いた速度)。
         # /odom (推測航法) は空転で速度・距離を多く数え、スタック判定が誤発火した (2026-09-28)
         node.create_subscription(Odometry, '/fusion/odom', self._cb_odom, 20)
-        node.create_subscription(Imu, '/imu/data_raw', self._cb_imu, 20)
+        # 衝突検知: 水平加速度が大きいサンプルだけ imu_filter_node が出す (50 Hz の生データは購読しない。CPU 対策)
+        node.create_subscription(Float32, '/imu/accel_peak', self._cb_accel_peak, 20)
         # センサ (ToF / 超音波) は実機ドライバに合わせ BEST_EFFORT で購読する
         sensor_qos = QoSProfile(reliability=QoSReliabilityPolicy.BEST_EFFORT,
                                 history=QoSHistoryPolicy.KEEP_LAST, depth=1)
         node.create_subscription(Range, '/sensors/sonar_front', self._cb_front, sensor_qos)
         node.create_subscription(Range, '/sensors/tof_left', self._cb_tof_l, sensor_qos)
         node.create_subscription(Range, '/sensors/tof_right', self._cb_tof_r, sensor_qos)
-        node.create_subscription(DriveCommand, '/actuator_cmd', self._cb_actuator, 10)
+        # 前後進の入れ替わり: 符号が変わったときだけ cmd_arbiter が出す (50 Hz の /actuator_cmd は購読しない)
+        node.create_subscription(Int8, '/arbiter/throttle_sign', self._cb_throttle_sign, 10)
         node.create_subscription(Bool, '/behavior/recovery_done',
                                  self._cb_recovery_done, 10)
         node.create_subscription(Bool, '/behavior/parking_done',
@@ -348,13 +350,9 @@ class BTContext:
     def _cb_tof_r(self, msg):
         self.tof_right = msg.range
 
-    def _cb_actuator(self, msg):
-        # 実際に ESC へ出ている指令の符号を前後進の反転検出に使う
-        sign = 0
-        if msg.throttle_norm > 0.05:
-            sign = 1
-        elif msg.throttle_norm < -0.05:
-            sign = -1
+    def _cb_throttle_sign(self, msg):
+        # 実際に ESC へ出ている指令の符号を前後進の反転検出に使う (cmd_arbiter が ±0.05 で決めた符号)
+        sign = int(msg.data)
         now = time.monotonic()
         if sign != 0 and sign != self._last_dir:
             self._dir_hist.append((now, sign))
@@ -373,8 +371,8 @@ class BTContext:
     def _cb_parking_done(self, msg):
         self.parking_done = bool(msg.data)
 
-    def _cb_imu(self, msg):
-        a = math.hypot(msg.linear_acceleration.x, msg.linear_acceleration.y)
+    def _cb_accel_peak(self, msg):
+        a = float(msg.data)
         if a > self._imu_peak:
             self._imu_peak = a
 

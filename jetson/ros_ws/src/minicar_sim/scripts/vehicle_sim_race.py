@@ -28,6 +28,7 @@ import time
 
 import numpy as np
 import rclpy
+import minicar_common.rclpy_lean  # noqa: F401  QoS イベントを作らない (rclpy の CPU 対策)
 from std_msgs.msg import Float64MultiArray
 
 SRC = os.path.dirname(os.path.realpath(__file__))     # vehicle_sim.py と同じ場所
@@ -225,14 +226,18 @@ class VehicleSimCC(base.VehicleSim):
             sy = self.y + self.lidar_mx * s + self.lidar_my * c
             ang = self.yaw + self.lidar_angles
             r_all = raycast_multi(allsegs, sx, sy, ang, self.lidar_max)
-            r_wall = raycast_multi(base, sx, sy, ang, self.lidar_max)
-            m = (r_all < r_wall - 1e-4) & (r_all >= self.lidar_min)   # 壁より手前で相手に当たった光線
-            hits = (self.lidar_angles[m], r_all[m])
+            if self.rival_opp_info:
+                # 壁だけの距離は /opponent_info (既定で無効) を作るときだけ要る
+                r_wall = raycast_multi(base, sx, sy, ang, self.lidar_max)
+                m = (r_all < r_wall - 1e-4) & (r_all >= self.lidar_min)   # 壁より手前で相手に当たった光線
+                hits = (self.lidar_angles[m], r_all[m])
             self.segs = allsegs
+            self._lidar_ranges_pre = r_all      # 元の publish_lidar で同じ計算をもう一度しない
         try:
             super().publish_lidar()
         finally:
             self.segs = base
+            self._lidar_ranges_pre = None
         if self.rival_opp_info:
             self._publish_detected_opponent(hits, pose)
 

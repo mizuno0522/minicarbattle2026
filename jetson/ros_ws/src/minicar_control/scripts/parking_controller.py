@@ -149,9 +149,10 @@ class ParkingController(ControllerBase):
                              reliability=QoSReliabilityPolicy.RELIABLE)
         sensor_qos = QoSProfile(reliability=QoSReliabilityPolicy.BEST_EFFORT,
                                 history=QoSHistoryPolicy.KEEP_LAST, depth=1)
-        self.create_subscription(Odometry, '/fusion/odom', self.cb_odom, 20)
-        self.create_subscription(Range, '/sensors/sonar_rear',
-                                 lambda m: setattr(self, 'rear', m.range), sensor_qos)
+        # 自己位置と後ろの超音波は駐車のフェーズの間だけ購読する (✎ 2026-09-28、CPU 対策。
+        # 予選とレース中の 3 分は要らない)。cb_status がフェーズに合わせて開け閉めする
+        self._sensor_qos = sensor_qos
+        self._phase_subs = []
         self.create_subscription(UInt8, '/parking/target_slot', self.cb_slot, latched)
         self.create_subscription(RaceStatus, '/race_status', self.cb_status, 10)
 
@@ -175,6 +176,17 @@ class ParkingController(ControllerBase):
         if msg.phase != RaceStatus.PHASE_PARKING and self.phase == RaceStatus.PHASE_PARKING:
             self.engaged = False          # 次の駐車フェーズは最初から
             self.state = ST_LANE
+        parking = msg.phase == RaceStatus.PHASE_PARKING
+        if parking and not self._phase_subs:
+            self._phase_subs = [
+                self.create_subscription(Odometry, '/fusion/odom', self.cb_odom, 20),
+                self.create_subscription(Range, '/sensors/sonar_rear',
+                                         lambda m: setattr(self, 'rear', m.range), self._sensor_qos)]
+        elif not parking and self._phase_subs and msg.phase != RaceStatus.PHASE_FINISHED:
+            for s in self._phase_subs:
+                self.destroy_subscription(s)
+            self._phase_subs = []
+            self.pose = None
         self.phase = msg.phase
 
     def _now(self):

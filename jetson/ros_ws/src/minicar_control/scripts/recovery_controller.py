@@ -73,6 +73,7 @@ class RecoveryController(ControllerBase):
     def __init__(self):
         super().__init__('recovery_controller', 'recovery',
                          PRIORITY_RECOVERY, rate_hz=30.0)
+        self.required_inputs = {'/odom'}  # 選ばれてからそろうまで待つ入力 (controller_base)
 
         self.declare_parameter('back_time_s', 0.55)
         self.declare_parameter('turn_time_s', 0.70)
@@ -212,23 +213,23 @@ class RecoveryController(ControllerBase):
         # センサ (ToF / 超音波) は実機ドライバに合わせ BEST_EFFORT で購読する
         sensor_qos = QoSProfile(reliability=QoSReliabilityPolicy.BEST_EFFORT,
                                 history=QoSHistoryPolicy.KEEP_LAST, depth=1)
-        self.create_subscription(Range, '/sensors/sonar_front', self.cb_front, sensor_qos)
-        self.create_subscription(Range, '/sensors/tof_left', self.cb_left, sensor_qos)
-        self.create_subscription(Range, '/sensors/tof_right', self.cb_right, sensor_qos)
+        self.create_input(Range, '/sensors/sonar_front', self.cb_front, sensor_qos)
+        self.create_input(Range, '/sensors/tof_left', self.cb_left, sensor_qos)
+        self.create_input(Range, '/sensors/tof_right', self.cb_right, sensor_qos)
         if bool(p('use_rear_sensors').value):
-            self.create_subscription(Range, '/sensors/sonar_rear',
+            self.create_input(Range, '/sensors/sonar_rear',
                                      self.cb_rear_sonar, sensor_qos)
-        self.create_subscription(Odometry, '/odom', self.cb_odom, 10)
+        self.create_input(Odometry, '/odom', self.cb_odom, 10)
         from nav_msgs.msg import Path
-        self.create_subscription(Path, '/route/reference',
+        self.create_input(Path, '/route/reference',
                                  lambda m: setattr(self, 'ref', [(q.pose.position.x, q.pose.position.y) for q in m.poses]), 1)
-        self.create_subscription(LaneInfo, '/lane_info', self.cb_lane, 10)
-        self.create_subscription(ZoneState, '/zone_state', self.cb_zone, 10)
+        self.create_input(LaneInfo, '/lane_info', self.cb_lane, 10)
+        self.create_input(ZoneState, '/zone_state', self.cb_zone, 10)
         if bool(p('use_scan_rear').value):
             from sensor_msgs.msg import LaserScan
             sensor_qos = QoSProfile(reliability=QoSReliabilityPolicy.BEST_EFFORT,
                                     history=QoSHistoryPolicy.KEEP_LAST, depth=1)
-            self.create_subscription(LaserScan, '/scan', self.cb_scan, sensor_qos)
+            self.create_input(LaserScan, '/scan', self.cb_scan, sensor_qos)
 
         self.pub_done = self.create_publisher(Bool, '/behavior/recovery_done', 10)
         self.pub_state = self.create_publisher(String, '/behavior/recovery_state', 10)

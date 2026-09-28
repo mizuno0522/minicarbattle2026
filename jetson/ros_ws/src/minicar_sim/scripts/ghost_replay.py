@@ -18,6 +18,7 @@ Unity のミニマップが相手の点を画面の決まった位置に描き�
 import csv, math, os, sys, time
 import numpy as np
 import rclpy
+import minicar_common.rclpy_lean  # noqa: F401  QoS イベントを作らない (rclpy の CPU 対策)
 from std_msgs.msg import Float64MultiArray
 
 

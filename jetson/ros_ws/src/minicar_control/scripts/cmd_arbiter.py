@@ -19,10 +19,11 @@
 import time
 
 import rclpy
+import minicar_common.rclpy_lean  # noqa: F401  QoS イベントを作らない (rclpy の CPU 対策)
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy
 
-from std_msgs.msg import Bool, Float32, String
+from std_msgs.msg import Bool, Float32, Int8, String
 from sensor_msgs.msg import Range
 
 from minicar_msgs.msg import (DriveCommand, SurfaceState, VehicleStatus,
@@ -142,7 +143,7 @@ class CmdArbiter(Node):
         self.fusion_speed = None
         self.t_fusion = None
         self.create_subscription(FusionState, '/fusion/state', self.cb_fusion, 10)
-        self.create_subscription(SurfaceState, '/surface_state', self.cb_surface, 10)
+        self.create_subscription(SurfaceState, '/surface_state/fast', self.cb_surface, 10)  # 滑り率を毎周期
         # 超音波は実機ドライバに合わせ BEST_EFFORT で購読する
         sensor_qos = QoSProfile(reliability=QoSReliabilityPolicy.BEST_EFFORT,
                                 history=QoSHistoryPolicy.KEEP_LAST, depth=1)
@@ -151,6 +152,10 @@ class CmdArbiter(Node):
 
         # --- Publisher ---
         self.pub = self.create_publisher(DriveCommand, '/actuator_cmd', 10)
+        # スロットルの符号 (+1 前 / -1 後 / 0) が変わったときだけ出す。BT は前後進の入れ替わりを数えるのに
+        # 50 Hz の /actuator_cmd を購読していた (✎ 2026-09-28、CPU 対策)。符号の決め方は BT と同じ ±0.05
+        self.pub_sign = self.create_publisher(Int8, '/arbiter/throttle_sign', 10)
+        self._last_sign = None
         self.pub_active = self.create_publisher(String, '/arbiter/selected_source', 10)
         self.pub_speed_target = self.create_publisher(Float32, '/arbiter/speed_target', 10)
 
@@ -231,7 +236,7 @@ class CmdArbiter(Node):
             out.steer_norm = self.out_steer
             out.throttle_norm = self.out_throttle
             out.disarm = (not self.run_enabled) and abs(self.out_throttle) < 0.02
-            self.pub.publish(out)
+            self._publish_out(out)
             self._publish_debug('<none>' if cmd is None else cmd.source, 0.0)
             return
 
@@ -241,7 +246,7 @@ class CmdArbiter(Node):
             out.steer_norm = self.out_steer
             out.throttle_norm = 0.0
             out.disarm = True
-            self.pub.publish(out)
+            self._publish_out(out)
             self._publish_debug(cmd.source, 0.0)
             return
 
@@ -283,7 +288,7 @@ class CmdArbiter(Node):
         out.steer_norm = float(self.out_steer)
         out.throttle_norm = float(self.out_throttle)
         out.brake = bool(cmd.brake)
-        self.pub.publish(out)
+        self._publish_out(out)
         self._publish_debug(cmd.source, speed_target)
 
     # =================================================================
@@ -354,6 +359,14 @@ class CmdArbiter(Node):
         if delta < -max_delta:
             return current - max_delta
         return target
+
+    def _publish_out(self, out):
+        self.pub.publish(out)
+        t = out.throttle_norm
+        sign = 1 if t > 0.05 else (-1 if t < -0.05 else 0)
+        if sign != self._last_sign:
+            self._last_sign = sign
+            self.pub_sign.publish(Int8(data=sign))
 
     def _publish_debug(self, source, speed_target):
         s = String()

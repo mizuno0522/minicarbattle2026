@@ -21,6 +21,7 @@ from collections import deque
 import numpy as np
 
 import rclpy
+import minicar_common.rclpy_lean  # noqa: F401  QoS イベントを作らない (rclpy の CPU 対策)
 from rclpy.node import Node
 from sensor_msgs.msg import Imu, MagneticField
 from geometry_msgs.msg import Quaternion
@@ -39,6 +40,10 @@ class ImuFilterNode(Node):
         self.declare_parameter('vibration_window', 50)      # 0.5s @100Hz
         self.declare_parameter('vibration_hp_alpha', 0.85)  # ハイパスの係数
         self.declare_parameter('frame_id', 'imu_link')
+        # 水平加速度 |a_xy| がこれを超えたサンプルだけ /imu/accel_peak に出す (BT の衝突検知用)。
+        # BT は 50 Hz の /imu/data_raw を購読して最大値を取っていた (✎ 2026-09-28、CPU 対策)。
+        # BT の閾値 collision_accel_th (20) より十分低く
+        self.declare_parameter('accel_peak_report_mps2', 10.0)
 
         p = self.get_parameter
         self.use_mag = bool(p('use_magnetometer').value)
@@ -65,6 +70,8 @@ class ImuFilterNode(Node):
         self.pub_yaw = self.create_publisher(Float32, '/imu/yaw', 20)
         self.pub_pitch = self.create_publisher(Float32, '/imu/pitch', 20)
         self.pub_vib = self.create_publisher(Float32, '/imu/vibration_rms', 10)
+        self.pub_peak = self.create_publisher(Float32, '/imu/accel_peak', 10)
+        self.peak_report = float(self.get_parameter('accel_peak_report_mps2').value)
         self.pub_lat = self.create_publisher(Float32, '/imu/lateral_accel', 20)
 
         self.get_logger().info(
@@ -92,6 +99,9 @@ class ImuFilterNode(Node):
         ax = msg.linear_acceleration.x
         ay = msg.linear_acceleration.y
         az = msg.linear_acceleration.z
+        a_xy = math.hypot(ax, ay)
+        if a_xy > self.peak_report:
+            self.pub_peak.publish(Float32(data=float(a_xy)))
 
         if self.use_mag and self.mag is not None:
             self.ahrs.update_marg(gx, gy, gz, ax, ay, az, *self.mag, dt=dt)

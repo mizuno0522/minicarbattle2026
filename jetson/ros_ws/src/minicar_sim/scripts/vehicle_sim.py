@@ -38,6 +38,7 @@ for _v in ('OPENBLAS_NUM_THREADS', 'OMP_NUM_THREADS', 'MKL_NUM_THREADS',
 import numpy as np
 
 import rclpy
+import minicar_common.rclpy_lean  # noqa: F401  QoS イベントを作らない (rclpy の CPU 対策)
 from rclpy.node import Node
 from rclpy.qos import (QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy,
                        QoSDurabilityPolicy)
@@ -1098,7 +1099,8 @@ class VehicleSim(Node):
         ds_ground = self._integrate_motion(dt, target_v, stuck)
 
         # 車輪はグリップの使用率だけ空転し、オドメトリが多めに出る
-        gim = self.course.gimmick_at(self.course.progress(self.x, self.y))
+        prog = self.course.progress(self.x, self.y)      # 1 刻みに 1 回 (下の矢印の周回判定でも使う)
+        gim = self.course.gimmick_at(prog)
         slip = self._slip_ratio
         if stuck:
             slip = 0.9        # 空転している状態
@@ -1116,7 +1118,6 @@ class VehicleSim(Node):
 
         # --- 周回をまたいだら矢印信号を引き直す (本番は毎周指示が変わる) ---
         if self.arrow_random and self.arrow_each_lap:
-            prog = self.course.progress(self.x, self.y)
             prev = getattr(self, '_prev_prog', prog)
             if prev > 0.8 and prog < 0.2:       # 1周した
                 new_dir = (3 - self.arrow_dir) if self.arrow_alternate else int(self.rng.integers(1, 3))
@@ -1948,8 +1949,9 @@ class VehicleSim(Node):
         c, s = math.cos(self.yaw), math.sin(self.yaw)
         sx = self.x + self.lidar_mx * c - self.lidar_my * s
         sy = self.y + self.lidar_mx * s + self.lidar_my * c
-        ranges = raycast_multi(self.segs, sx, sy,
-                               self.yaw + self.lidar_angles, self.lidar_max)
+        pre = getattr(self, '_lidar_ranges_pre', None)     # 派生 (vehicle_sim_race) が同じ線分で計算済みなら使う
+        ranges = pre if pre is not None else raycast_multi(self.segs, sx, sy,
+                                                           self.yaw + self.lidar_angles, self.lidar_max)
         if not self._sees_wall['lidar']:          # スキャン面が板の帯の外
             ranges = np.full_like(ranges, self.lidar_max)
         # 仮想他車の車体 (M-05 0.40 × 0.19 m の四角形) も LiDAR に写す。

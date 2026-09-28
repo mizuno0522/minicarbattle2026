@@ -18,6 +18,7 @@ Unity が繋がっているドメインへ /sim/rival_state として転送す�
 import argparse
 
 import rclpy
+import minicar_common.rclpy_lean  # noqa: F401  QoS イベントを作らない (rclpy の CPU 対策)
 from rclpy.context import Context
 from rclpy.executors import SingleThreadedExecutor
 from nav_msgs.msg import OccupancyGrid

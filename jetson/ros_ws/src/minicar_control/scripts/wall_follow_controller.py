@@ -91,12 +91,12 @@ class WallFollowController(ControllerBase):
         # センサ (ToF / 超音波) は実機ドライバに合わせ BEST_EFFORT で購読する
         sensor_qos = QoSProfile(reliability=QoSReliabilityPolicy.BEST_EFFORT,
                                 history=QoSHistoryPolicy.KEEP_LAST, depth=1)
-        self.create_subscription(Range, '/sensors/tof_left', self.cb_left, sensor_qos)
-        self.create_subscription(Range, '/sensors/tof_right', self.cb_right, sensor_qos)
-        self.create_subscription(Range, '/sensors/tof_fl', self.cb_fl, sensor_qos)
-        self.create_subscription(Range, '/sensors/tof_fr', self.cb_fr, sensor_qos)
-        self.create_subscription(Range, '/sensors/sonar_front', self.cb_front, sensor_qos)
-        self.create_subscription(ZoneState, '/zone_state', self.cb_zone, 10)
+        self.create_input(Range, '/sensors/tof_left', self.cb_left, sensor_qos)
+        self.create_input(Range, '/sensors/tof_right', self.cb_right, sensor_qos)
+        self.create_input(Range, '/sensors/tof_fl', self.cb_fl, sensor_qos)
+        self.create_input(Range, '/sensors/tof_fr', self.cb_fr, sensor_qos)
+        self.create_input(Range, '/sensors/sonar_front', self.cb_front, sensor_qos)
+        self.create_input(ZoneState, '/zone_state', self.cb_zone, 10)
 
         self.pub_dbg = self.create_publisher(Float32, '/control/wall_error', 10)
 

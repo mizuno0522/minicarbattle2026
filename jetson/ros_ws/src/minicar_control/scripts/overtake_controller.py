@@ -109,9 +109,9 @@ class OvertakeController(ControllerBase):
         self.cur_offset = 0.0       # 現在の横オフセット [m] (スルー制限付き)
         self.last_update = None
 
-        self.create_subscription(LaneInfo, '/lane_info', self.cb_lane, 10)
-        self.create_subscription(OpponentInfo, '/opponent_info', self.cb_opp, 10)
-        self.create_subscription(Odometry, '/odom', self.cb_odom, 10)
+        self.create_input(LaneInfo, '/lane_info', self.cb_lane, 10)
+        self.create_input(OpponentInfo, '/opponent_info', self.cb_opp, 10)
+        self.create_input(Odometry, '/odom', self.cb_odom, 10)
 
         self.pub_state = self.create_publisher(String, '/behavior/overtake_state', 10)
         self.pub_offset = self.create_publisher(Float32, '/control/overtake_offset', 10)

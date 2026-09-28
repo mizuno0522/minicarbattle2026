@@ -19,6 +19,7 @@ Publish:
 import math
 
 import rclpy
+import minicar_common.rclpy_lean  # noqa: F401  QoS イベントを作らない (rclpy の CPU 対策)
 from rclpy.node import Node
 from rclpy.qos import (QoSProfile, QoSDurabilityPolicy,
                        QoSHistoryPolicy, QoSReliabilityPolicy)
@@ -89,7 +90,7 @@ class OdometryNode(Node):
         self.create_subscription(Float32, '/sensors/wheel_distance', self.cb_ds, 20)
         self.create_subscription(Float32, '/imu/yaw', self.cb_yaw, 20)
         self.create_subscription(Float32, '/imu/yaw_rate', self.cb_yaw_rate, 20)
-        self.create_subscription(SurfaceState, '/surface_state', self.cb_surface, 10)
+        self.create_subscription(SurfaceState, '/surface_state/fast', self.cb_surface, 10)  # 滑り率を毎周期
         self.create_subscription(Bool, '/odom/reset', self.cb_reset, LATCHED)
 
         # --- Publisher ---
