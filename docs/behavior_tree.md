@@ -95,6 +95,18 @@ PlannedDrive ─── Sequence
 > MPPI は `/plan` を使わず参照線と局所格子で解き、障害物も自分で避ける。
 > 前に他車がいて `/plan` がふさがった瞬間に反応制御へ落ち、当たっていたため。
 > 形は `IsFusionHealthy → Selector[ IsMppiHealthy→mppi , IsPlanValid→path_follow ]`。
+> ⚠️ 既知の課題 (2026-09-28 sim、未対策): **PP の枝は④滑り板の北東の角で経路計画がふさがり、壁沿いへ落ちて迷う**。
+> sensor_fusion は滑り板の境界を仮想の壁 (keepout) として格子に置くが、北東の角では滑り板の箱の角と外周の斜めの
+> 壁のすき間が約 0.49 m しかなく、参照線は箱の角から 0.09 m (壁の余裕 0.40 m に押されて)。PP が角を内側へ切ると
+> local_planner の円弧 15 本すべてが不可 (`blocked`) → IsPlanValid 不成立 → lane_follow (予選はカメラ無し) →
+> **FallbackToF の wall_follow が広い区間で仕切りの先端を回り込み、南の L3 へ迷い込む** (PP・safe 単独 3 周で 83〜116 s、
+> 壁接触 5〜19)。MPPI の枝は /plan を見ないので起きない。sim から真値を外した 2df78d2 から (その前は 40.5 s で
+> 通る。二分探索)。keepout を切ると PP は 43.12 s・接触 0。参照線を滑り板からも 0.30 m 離す案 (壁と箱の間の中央へ)
+> は、すき間が足りず改善しきれなかった (線 2 76.3 s・壁沿い 10 回)。対策の候補: ① local_planner で keepout の
+> 境界を硬い壁でなく費用として扱う (格子で keepout と超音波・ToF が同じ 99 なので値を分ける必要がある)、
+> ② 経路計画がふさがっても参照線が有効なら、壁沿いではなく参照線を PP で追う縮退を挟む、③ 北東の角だけ keepout を
+> 置かない。PP は MPPI が不健全なときの縮退先なので、実機の試走前にどれにするか決める。
+
 `overtake_via_mppi: true` のとき OvertakeOrFollow 枝は外れ、追い越しは
 MPPI + `overtake_gate` (`/overtake/offset`) が受け持つ。
 
