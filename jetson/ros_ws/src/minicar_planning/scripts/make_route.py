@@ -397,7 +397,11 @@ def build(use_shortcut):
 # route_guide が看板に近づく間の検出で決める。
 _DIV = WALLS_M[NARROW_DIVIDER_INDEX]                     # (4.964, 5.40, 3.104, 5.40)
 ARROW_LEFT_Y = round((4.70 + _DIV[1]) / 2, 3)            # 南側の車線の中央 (L3/L4 の壁 4.70 と仕切りの間) 5.05
-ARROW_HOLD_M = 0.15                                      # 仕切りの両端の外まで車線の中央に保つ
+# 仕切りの端の外まで車線の中央に保つ長さ。入口 (東) は 0.15 → 0.6 m (✎ 2026-09-28): MPPI は 2.5 m/s で寄せに
+# 入り、参照線から北へ 0.3 m ほど遅れる。0.15 m では遅れを取り戻す前に仕切りの東の先端に来て、13 周中 3 回
+# 車体をかすめた。出口 (西) は左上の角と重ならないよう 0.15 m のまま
+ARROW_HOLD_IN_M = 0.6
+ARROW_HOLD_OUT_M = 0.15
 ARROW_BLEND_IN_M = 2.0                                   # 寄せ (曲率 0.43)。1.35 (曲率 1.0) では 2.5 m/s の MPPI が
                                                          # 寄り切れず、仕切りの先端の手前で詰まった (sim 6 回中 5 回)
 ARROW_BLEND_OUT_M = 1.6                                 # 1.2 だと左上の角の曲がり始めと重なって曲率 2.19 (限界 2.13)。1.6 で 1.46
@@ -405,7 +409,7 @@ ARROW_BLEND_OUT_M = 1.6                                 # 1.2 だと左上の角
 
 def arrow_branch(pts):
     """本線の点列から、狭い道を仕切りの南側で通る分岐を作る (上の車線を西へ走る区間だけ y を寄せる)。"""
-    x_w, x_e = min(_DIV[0], _DIV[2]) - ARROW_HOLD_M, max(_DIV[0], _DIV[2]) + ARROW_HOLD_M
+    x_w, x_e = min(_DIV[0], _DIV[2]) - ARROW_HOLD_OUT_M, max(_DIV[0], _DIV[2]) + ARROW_HOLD_IN_M
     out = []
     for x, y in pts:
         if not (4.75 < y < 6.10):

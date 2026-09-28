@@ -83,6 +83,8 @@ class RouteGuide(Node):
         d('arrow_branch_route', 'shortcut_arrow_left')
         d('arrow_window_m', 2.0)
         d('arrow_heading_tol_rad', 0.6)   # 看板に向かっている (西向き) ときだけ。北東の角で北を向く間は誤りが出た
+        # 左の分岐に乗っている間の速さの上限 [m/s] (0 で無効)。寄せの遅れを小さくして仕切りの先端を避ける
+        d('arrow_branch_speed_mps', 1.8)
         # 地図の上の速度の上限 "x0,y0,x1,y1,v;..." (空で無効)。参照点が箱に入る所の上限を、
         # zone_decel で手前へ伸ばした値を PlanStatus.target_speed_mps に載せる (0 = 上限なし)。
         # sim 2026-09-27: 速い構成は④の北西の角を 1.9 m/s で抜けて南へふくらみ、⑤の仕切りの先端に向く。
@@ -119,6 +121,7 @@ class RouteGuide(Node):
         self.arrow = None
         self.arrow_window = float(p('arrow_window_m').value)
         self.arrow_head_tol = float(p('arrow_heading_tol_rad').value)
+        self.arrow_branch_speed = float(p('arrow_branch_speed_mps').value)
         br = str(p('arrow_branch_route').value)
         if br and br != name and br in data:
             self.arrow = self._make_track(br, data[br]['waypoints'])
@@ -436,6 +439,8 @@ class RouteGuide(Node):
             ds = math.hypot(x3 - x1, y3 - y1)
             st.curvature_1pm = float(dth / max(0.1, ds))
         st.length_m = float(self.preview)
+        if tr is self.arrow and self.arrow_branch_speed > 0.0:
+            cap = min(cap, self.arrow_branch_speed)
         st.target_speed_mps = float(cap) if math.isfinite(cap) else 0.0
         self.pub_status.publish(st)
 
