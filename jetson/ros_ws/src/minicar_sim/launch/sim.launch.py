@@ -44,6 +44,8 @@ HOST_ARGS = {
     'camera_lane': 'off',
     'narrow_divider': 'true',
     'arrow_dir': 'random',
+    'arrow_follow': 'false',
+    'arrow_sign_from_sim': 'false',
     'use_shortcut': 'true',
     'camera_backend': 'opencv',
     'start_lateral_m': '0.0',
@@ -52,6 +54,7 @@ HOST_ARGS = {
 }
 VEHICLE_ARGS = {
     'mode': 'qualify',
+    'start_lane': '1',
     'use_mppi': '',
     'profile': 'safe',
     'vehicle': 'm05',

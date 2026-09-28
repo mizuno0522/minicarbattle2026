@@ -101,43 +101,66 @@ class VehicleSimCC(base.VehicleSim):
         self.rival_front = self.L + (L - self.L) * 0.5          # 後軸から前端 (sim_viz と同じ置き方)
         self.rival_rear = (L - self.L) * 0.5
         self.rival_half_w = float(p('rival_width_m')) * 0.5
-        self._rival = None                 # (x, y, yaw, v, 受信時刻, stamp)
-        self._rival_w = 0.0                # 相手のヨーレートの見積もり [rad/s]
-        self._car_contact = False
+        # 相手はトピックごと (✎ 2026-09-28 に 3 台対応: 2 台目の相手は /sim/rival2_state)
+        self.declare_parameter('rival_topics', ['/sim/rival_state', '/sim/rival2_state'])
+        self._rivals = {}                  # topic → (x, y, yaw, v, 受信時刻, stamp)
+        self._rival_ws = {}                # topic → 相手のヨーレートの見積もり [rad/s]
+        self._car_contact = {}             # topic → 接触中か
         self._car_hits = 0
-        self.create_subscription(Float64MultiArray, '/sim/rival_state', self._cb_rival, 10)
+        self._last_rival_age = 0.0
+        for topic in self.get_parameter('rival_topics').value:
+            self.create_subscription(Float64MultiArray, topic,
+                                     lambda m, t=topic: self._cb_rival(m, t), 10)
         # 相手の対地速度 (自車速 - 接近速度) の自車速は、実機の検出器と同じく /odom (車両側の推定) から取る
         self._odom_v = 0.0
         if self.rival_opp_info:
             from nav_msgs.msg import Odometry
             self.create_subscription(Odometry, '/odom', self._cb_odom_v, 10)
-        self.get_logger().info('車どうしの衝突: 有効 (相手の姿勢 = /sim/rival_state)' if self.car_col else '車どうしの衝突: 無効')
+        self.get_logger().info(f'車どうしの衝突: 有効 (相手の姿勢 = {list(self.get_parameter("rival_topics").value)})' if self.car_col else '車どうしの衝突: 無効')
         self.get_logger().info(f'相手を LiDAR・超音波・ToF に写す: {self._rival_vis} / /opponent_info (LiDAR の検出から): {self.rival_opp_info}')
 
     def _cb_odom_v(self, m):
         self._odom_v = m.twist.twist.linear.x
 
-    def _cb_rival(self, m):
+    def _cb_rival(self, m, topic):
         d = m.data
         if len(d) < 14:
             return
         # stamp (相手の sim の壁時計。同じ PC なので自分の時計と比べられる) も持つ
         st = d[0] + d[1] * 1e-9
         # 相手のヨーレートを、続けて届いた姿勢の差から見積もる (render_state にヨーレートが無いため)
-        prev = self._rival
+        prev = self._rivals.get(topic)
+        w = self._rival_ws.get(topic, 0.0)
         if prev is not None and 1e-3 < st - prev[5] < 0.2:
             dy = math.atan2(math.sin(d[4] - prev[2]), math.cos(d[4] - prev[2]))
-            self._rival_w = 0.7 * self._rival_w + 0.3 * dy / (st - prev[5])
-        self._rival = (d[2], d[3], d[4], d[13], time.monotonic(), st)
+            w = 0.7 * w + 0.3 * dy / (st - prev[5])
+        self._rival_ws[topic] = w
+        self._rivals[topic] = (d[2], d[3], d[4], d[13], time.monotonic(), st)
 
     def _resolve_wall_contact(self, dt):
         super()._resolve_wall_contact(dt)
         if self.car_col:
             self._resolve_car_contact(dt)
 
+    def _rival_poses(self):
+        """届いている相手すべての、中継の遅れぶん進めた姿勢 {topic: (x, y, yaw, v)}。"""
+        out = {}
+        for topic in list(self._rivals):
+            pose = self._pose_of(topic)
+            if pose is not None:
+                out[topic] = pose
+        return out
+
     def _rival_pose(self):
+        """一番近い相手の姿勢 (記録と /opponent_info 用)。いなければ None。"""
+        poses = list(self._rival_poses().values())
+        if not poses:
+            return None
+        return min(poses, key=lambda p: math.hypot(p[0] - self.x, p[1] - self.y))
+
+    def _pose_of(self, topic):
         """中継の遅れぶん進めた相手の姿勢 (x, y, yaw, v)。古ければ None。"""
-        r = self._rival
+        r = self._rivals.get(topic)
         if r is None or time.monotonic() - r[4] > self.rival_timeout:
             return None
         rx, ry, ryaw, rv = r[0], r[1], r[2], r[3]
@@ -146,7 +169,7 @@ class VehicleSimCC(base.VehicleSim):
         age = time.time() - r[5]
         age = min(max(age, 0.0), self.rival_timeout)
         # 旋回中は向きも変わるので、ヨーレート一定の円弧で進める (直線近似だとヘアピンで片側だけ外れた)
-        w = self._rival_w
+        w = self._rival_ws.get(topic, 0.0)
         if abs(w) > 1e-3:
             ny = ryaw + w * age
             rx += rv / w * (math.sin(ny) - math.sin(ryaw))
@@ -159,7 +182,7 @@ class VehicleSimCC(base.VehicleSim):
         return rx, ry, ryaw, rv
 
     def _log_pose(self):
-        pose = self._rival_pose()
+        pose = self._rival_pose()          # 一番近い相手
         t = time.time()
         if pose is None:
             self._pose_log.write(f'{t:.3f},{self.x:.3f},{self.y:.3f},{self.yaw:.3f},{self.v:.3f},,,,,,\n')
@@ -175,15 +198,19 @@ class VehicleSimCC(base.VehicleSim):
         self._pose_log.flush()
 
     def _rival_segments(self):
-        pose = self._rival_pose()
-        if pose is None:
+        """相手全員の車体の 4 辺 (線分) と、一番近い相手の姿勢。"""
+        poses = list(self._rival_poses().values())
+        if not poses:
             return None, None
-        rx, ry, ryaw, rv = pose
-        c, s = math.cos(ryaw), math.sin(ryaw)
         f, b, hw = self.rival_front, self.rival_rear, self.rival_half_w
         pts = [(f, hw), (f, -hw), (-b, -hw), (-b, hw)]
-        P = [(rx + c * u - s * v, ry + s * u + c * v) for u, v in pts]
-        return np.array([[*P[i], *P[(i + 1) % 4]] for i in range(4)], float), pose
+        segs = []
+        for rx, ry, ryaw, rv in poses:
+            c, s = math.cos(ryaw), math.sin(ryaw)
+            P = [(rx + c * u - s * v, ry + s * u + c * v) for u, v in pts]
+            segs += [[*P[i], *P[(i + 1) % 4]] for i in range(4)]
+        near = min(poses, key=lambda p: math.hypot(p[0] - self.x, p[1] - self.y))
+        return np.array(segs, float), near
 
     def publish_lidar(self):
         """相手の車体 (四角形) も LiDAR に写し、当たった光線から /opponent_info を作る。
@@ -299,9 +326,13 @@ class VehicleSimCC(base.VehicleSim):
         return super()._pub_range(pub, stamp, frame, value, max_r, *args, **kw)
 
     def _resolve_car_contact(self, dt):
-        pose = self._rival_pose()
-        if pose is None:
-            return
+        for topic, pose in self._rival_poses().items():
+            self._resolve_contact_one(topic, pose)
+        for topic in self._rivals:
+            if topic not in self._rival_poses():
+                self._car_contact[topic] = False
+
+    def _resolve_contact_one(self, topic, pose):
         rx, ry, ryaw, rv = pose
         R2 = 2.0 * self.car_r
         offs = self.car_offsets
@@ -325,7 +356,7 @@ class VehicleSimCC(base.VehicleSim):
 
         cs = contacts()
         if not cs:
-            self._car_contact = False
+            self._car_contact[topic] = False
             return
         c, s = math.cos(self.yaw), math.sin(self.yaw)
         v0, vy0 = self.v, self.vy
@@ -373,8 +404,8 @@ class VehicleSimCC(base.VehicleSim):
         self.yaw_rate = w
         self._imu_dv[0] += self.v - v0
         self._imu_dv[1] += self.vy - vy0
-        if not self._car_contact:
-            self._car_contact = True
+        if not self._car_contact.get(topic, False):
+            self._car_contact[topic] = True
             if vn_first < -0.05:          # 触れて止まっているだけ (相対速度ほぼ 0) は数えない
                 self._car_hits += 1
                 self.get_logger().info(

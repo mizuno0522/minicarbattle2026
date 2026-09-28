@@ -42,7 +42,7 @@ from rclpy.node import Node
 from rclpy.qos import (QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy,
                        QoSDurabilityPolicy)
 
-from std_msgs.msg import Float32, Float64, Bool, Float64MultiArray
+from std_msgs.msg import Float32, Float64, Bool, Float64MultiArray, Int32
 from sensor_msgs.msg import Range, LaserScan, Image, MagneticField, Imu
 from nav_msgs.msg import Odometry
 from geometry_msgs.msg import Quaternion, Point, TransformStamped
@@ -268,6 +268,12 @@ class VehicleSim(Node):
         self.declare_parameter('arrow_dir', 'random')
         # random のとき、周回ごとに引き直すか (本番は毎周指示が変わる想定)
         self.declare_parameter('arrow_random_each_lap', True)
+        # 複数台のレース (race3.sh) で信号を 1 つにそろえる (✎ 2026-09-28)。どの sim も今の向きを
+        # /sim/arrow_dir に出し、arrow_follow の sim は中継で届いた /sim/arrow_master に従う (自分では変えない)
+        self.declare_parameter('arrow_follow', False)
+        # カメラの無い車 (race3.sh の相手役) に、看板に向かっている間だけ sim の矢印を /arrow_sign で渡す
+        # (カメラで見えている状態のまね)。自車 (青) はカメラの arrow_detector で読むので使わない
+        self.declare_parameter('arrow_sign_from_sim', False)
 
         p = self.get_parameter
         self.dt = 1.0 / float(p('rate_hz').value)
@@ -540,6 +546,7 @@ class VehicleSim(Node):
 
         self.pub_lane = self.create_publisher(LaneInfo, '/lane_info', 10)
         self.pub_arrow = self.create_publisher(ArrowSign, '/arrow_sign', 10)
+        self.pub_arrow_dir = self.create_publisher(Int32, '/sim/arrow_dir', 10)
         self.pub_bright = self.create_publisher(Float32, '/camera/brightness', 10)
         self.pub_gs = self.create_publisher(Float32, '/perception/ground_speed', 10)
         self.pub_opp = self.create_publisher(OpponentInfo, '/opponent_info', 10)
@@ -596,6 +603,12 @@ class VehicleSim(Node):
             self.arrow_dir = int(self.rng.integers(1, 3))
         self.arrow_random = self.arrow_dir not in _ARROW_DIR_CODES.values() or \
             want in ('', 'random')
+        self.arrow_follow = bool(p('arrow_follow').value)
+        self.arrow_from_sim = bool(p('arrow_sign_from_sim').value)
+        if self.arrow_follow:
+            self.arrow_random = False          # 向きは /sim/arrow_master に従う
+            self.create_subscription(Int32, '/sim/arrow_master', self._cb_arrow_master, 10)
+        self.create_timer(0.5, self._publish_arrow_dir)
 
         if self.unity_camera:
             self.get_logger().info(
@@ -2112,7 +2125,35 @@ class VehicleSim(Node):
         self.pub_lane.publish(lane)
         self._publish_arrow(stamp, gim)
 
+    def _cb_arrow_master(self, m):
+        if m.data in (1, 2, 3) and m.data != self.arrow_dir:
+            self.arrow_dir = int(m.data)
+            self.get_logger().info(f"矢印信号を更新 (先頭の sim に合わせる): {_ARROW_DIR_NAMES[self.arrow_dir]}")
+
+    def _publish_arrow_dir(self):
+        self.pub_arrow_dir.publish(Int32(data=int(self.arrow_dir)))
+
+    def _arrow_from_sim(self, stamp):
+        """看板の手前 5 m 以内で看板の方 (±60°) を向いている間だけ、sim の矢印を出す。"""
+        s = ARROW_SIGN
+        dx, dy = s['x'] - self.x, 0.5 * (s['post_y'][0] + s['post_y'][1]) - self.y
+        ang = math.atan2(dy, dx) - self.yaw
+        ang = math.atan2(math.sin(ang), math.cos(ang))
+        seen = math.hypot(dx, dy) < 5.0 and abs(ang) < math.radians(60.0)
+        a = ArrowSign()
+        a.header.stamp = stamp
+        a.detected = bool(seen)
+        a.direction = self.arrow_dir if seen else ArrowSign.DIR_UNKNOWN
+        a.stable_direction = a.direction
+        a.stable_count = 10 if seen else 0
+        a.confidence = 0.9 if seen else 0.0
+        a.distance_m = float(math.hypot(dx, dy))
+        self.pub_arrow.publish(a)
+
     def _publish_arrow(self, stamp, gim):
+        if self.arrow_from_sim and not self.use_camera:
+            self._arrow_from_sim(stamp)
+            return
         if not self.truth_topics:
             return                          # 真値の矢印は実機に無い (実機はカメラの arrow_detector)
         # use_camera のときは本物の arrow_detector が /arrow_sign を出すので
