@@ -44,7 +44,7 @@
 import math
 
 from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy
-from std_msgs.msg import Bool, String
+from std_msgs.msg import Bool, Float32, String
 from sensor_msgs.msg import Range
 from nav_msgs.msg import Odometry
 
@@ -220,6 +220,11 @@ class RecoveryController(ControllerBase):
             self.create_input(Range, '/sensors/sonar_rear',
                                      self.cb_rear_sonar, sensor_qos)
         self.create_input(Odometry, '/odom', self.cb_odom, 10)
+        # 次の脱出で下がる距離の指定 (BT。狭い道で前の車が止まったまま動かず、もう一方の車線へ入り直すとき)。
+        # 選ばれる前に届くので、選ばれている間だけの購読 (create_input) にはしない
+        self._back_req = None             # (距離 m, 受信時刻)
+        self.create_subscription(Float32, '/behavior/recovery_back_m',
+                                 lambda m: setattr(self, '_back_req', (float(m.data), self.get_clock().now().nanoseconds * 1e-9)), 10)
         from nav_msgs.msg import Path
         self.create_input(Path, '/route/reference',
                                  lambda m: setattr(self, 'ref', [(q.pose.position.x, q.pose.position.y) for q in m.poses]), 1)
@@ -301,6 +306,10 @@ class RecoveryController(ControllerBase):
                 self.streak = 0
             self.sb_target = min(self.sb_dist * (1.0 + self.esc_k * self.streak),
                                  max(self.sb_dist, self.esc_max))
+            if self._back_req is not None and now_s - self._back_req[1] < 2.0:
+                self.sb_target = max(self.sb_dist, self._back_req[0])
+                self.get_logger().warn(f"下がる距離の指定: {self.sb_target:.2f} m (狭い道の入り直し)")
+            self._back_req = None
             self._publish_done(False)
             self.get_logger().warn(
                 f"スタック脱出開始: 後退 {self.sb_target:.2f} m (連続 {self.streak}) → MPPI で前進")

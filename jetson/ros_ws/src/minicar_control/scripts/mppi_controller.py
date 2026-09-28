@@ -324,6 +324,12 @@ class MppiController(ControllerBase):
                                  self.cb_finish, 10)
 
         self.pub_health = self.create_publisher(Bool, '/mppi/healthy', 10)
+        # 他の車の後ろについているか [後ろにつく 1/0, 前の車の推定速度 m/s, 車間 s m] (✎ 2026-09-28)。
+        # BT が「前の車を待っている」のをスタックと取り違えないため、と、狭い道で前の車が止まったままの
+        # ときにもう一方の車線へ入り直すため。変わったときと 0.1 s ごと
+        self.pub_follow = self.create_publisher(Float32MultiArray, '/mppi/follow_state', 10)
+        self._follow_pub_t = 0.0
+        self._follow_last = None
         self.pub_diag = self.create_publisher(Float32MultiArray,
                                               '/mppi/diag', 10)
         self.pub_pred = self.create_publisher(Path, '/mppi/predicted_path', 1)
@@ -442,9 +448,11 @@ class MppiController(ControllerBase):
         params = dict(self.core_params)
         if corridor is not None:
             params['corridor_half_m'] = corridor
+        self._v_follow_now = None
         if self.avoid_enable:
             self._v_ref_now = getattr(self, '_v_plan', self.v_max)
             obs_rivals, v_follow, pas = self._path_obstacles(now, ref)
+            self._v_follow_now = v_follow
             if obs_rivals:
                 rivals = (rivals or []) + obs_rivals
             if v_follow is not None:
@@ -521,6 +529,12 @@ class MppiController(ControllerBase):
             v = min(v, v_fin)          # ゴール後は 0 まで下げてよい (v_min の下限を外す)
         else:
             v = max(self.v_min, v)
+            # 他の車の後ろについているときは v_min の下限を外して車間の上限まで下げる (止まってよい)。
+            # ✎ 2026-09-28: 上限は地平の目標にしか効いておらず、指令は v_min 0.35 m/s で押し上げられて、
+            # ⑤で止まった車に 0.28〜0.35 m/s で押し当て続けていた
+            vf = getattr(self, '_v_follow_now', None)
+            if vf is not None:
+                v = min(v, max(0.0, vf))
         self.v_cmd_prev = v
         steer = float(res.steer_rad)
         if self.steer_ema > 0.0:
@@ -675,7 +689,10 @@ class MppiController(ControllerBase):
                 and abs(block['s'] - self._obs_track[1]) < 0.3:
             self._block_n += 1
         else:
-            self._block_n = 1 if block is not None else 0
+            # 見えない周期は 0 に戻さず 1 つ減らす (✎ 2026-09-28)。⑤の手前で車線へ寄せている最中は、止まった
+            # 車が 1 周期ごとに見える・見えないをくり返し、続けて見えた回数が毎回 0 に戻るので、見失ったときに
+            # つなぐ (_last_block) 対象にならず、見えない周期ごとに上限が外れて止まりきれずにぶつかった
+            self._block_n = 1 if block is not None else max(0, self._block_n - 1)
         # 一瞬見失っても推定は捨てない (avoid_track_hold 秒まで)。以前は見失うたびに
         # 0 から出直し、EMA で戻る前にまた見失うので v_obs が 1.0〜1.3 m/s (相手の実速度
         # 約 2.4) に張りつき、必要以上に減速して離されていた (ゴースト対戦 A 4 本目)
@@ -691,7 +708,11 @@ class MppiController(ControllerBase):
                     # 上側の外れ値 (差分のちらつきで 5 m/s 級が出た) は自車 +1.5 m/s で頭打ち
                     v = min(max(0.0, self.speed_est + ds / dt), self.speed_est + 1.5)
                     if self._obs_fresh:
-                        self.obs_speed = v          # 初回は差分そのまま (0 から立ち上げない)
+                        # 初回は差分そのまま (0 から立ち上げない)。ただし自車の速さまで: 見え始めた車体の範囲が
+                        # 広がると車間が大きく変わり、止まっている車でも 2.4〜3.0 m/s と出た。前の車が自車より
+                        # 速いなら追いつかないので、低めに見積もっても危なくない
+                        v = min(v, max(0.0, self.speed_est))
+                        self.obs_speed = v
                         self.obs_speed_slow = v
                         self._obs_fresh = False
                     else:
@@ -800,7 +821,10 @@ class MppiController(ControllerBase):
                 # (9/27 夜 ゴースト A v2・v8)
                 margin += self.avoid_follow_headway * max(self.speed_est, 0.0)
                 d = max(0.0, block['s'] - margin)
-                v_follow = self.obs_speed + math.sqrt(2.0 * decel * d)
+                # 車間が詰まるほど、前の車の推定速度を使う割合を下げ、車間 0 で止まる (✎ 2026-09-28)。
+                # 止まっている車の推定速度が差分のちらつきで 0.2〜0.7 m/s になり、車間がなくなっても
+                # その速さで押し続けてぶつかっていた (⑤で止まった車の後ろ、18 回接触)
+                v_follow = self.obs_speed * min(1.0, d / 0.3) + math.sqrt(2.0 * decel * d)
         elif self.avoid_mode == 'pass' and now < self.avoid_until:
             mode, off = 'pass', self.avoid_offset     # 一瞬見えなくなっても続ける
         if mode != self.avoid_mode:
@@ -825,6 +849,12 @@ class MppiController(ControllerBase):
             self._avoid_dump.write(f"{now:.3f},{len(obs)},{mode},{px:.2f},{py:.2f},"
                                    f"{self._v_ref_now:.2f},{self.obs_speed:.2f},{int(self._ahead_straight(ref))},"
                                    + ";".join(f"{o['s']:.2f}/{o['lat']:+.2f}" for o in obs) + "\n")
+        follow = [1.0 if mode == 'follow' else 0.0, float(self.obs_speed),
+                  float((block or {}).get('s', -1.0)) if mode == 'follow' else -1.0]
+        if (follow[0] != (self._follow_last or [None])[0]) or now - self._follow_pub_t >= 0.1:
+            self._follow_pub_t = now
+            self._follow_last = follow
+            self.pub_follow.publish(Float32MultiArray(data=follow))
         if mode != 'pass':
             caps = []
         return caps, v_follow, off

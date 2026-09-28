@@ -39,6 +39,7 @@ from nav_msgs.msg import Odometry, Path
 from geometry_msgs.msg import PoseStamped
 from ament_index_python.packages import get_package_share_directory
 
+from std_msgs.msg import Int8
 from minicar_msgs.msg import PlanStatus, ArrowSign, RaceStatus
 
 
@@ -85,6 +86,7 @@ class RouteGuide(Node):
         d('arrow_heading_tol_rad', 0.6)   # 看板に向かっている (西向き) ときだけ。北東の角で北を向く間は誤りが出た
         # 左の分岐に乗っている間の速さの上限 [m/s] (0 で無効)。寄せの遅れを小さくして仕切りの先端を避ける
         d('arrow_branch_speed_mps', 1.8)
+        d('lane_swap_hold_s', 20.0)
         # 地図の上の速度の上限 "x0,y0,x1,y1,v;..." (空で無効)。参照点が箱に入る所の上限を、
         # zone_decel で手前へ伸ばした値を PlanStatus.target_speed_mps に載せる (0 = 上限なし)。
         # sim 2026-09-27: 速い構成は④の北西の角を 1.9 m/s で抜けて南へふくらみ、⑤の仕切りの先端に向く。
@@ -152,7 +154,14 @@ class RouteGuide(Node):
             self.create_subscription(Odometry, fallback_topic,
                                      self.cb_odom_fallback, 20)
 
+        # 狭い道の入り直し (BT、✎ 2026-09-28): 前の車が止まったまま動かないとき、もう一方の車線へ
+        # 乗り換える指示 (+1 = 左の分岐 / -1 = 本線 (右))。矢印の決定より優先し、予選でも効く。
+        # 狭い道を抜ける (分岐の区間の後ろ) か、lane_swap_hold_s が過ぎたら解除
+        self.lane_swap = 0
+        self.t_lane_swap = -1e9
+        self.lane_swap_hold = float(p('lane_swap_hold_s').value)
         if self.arrow is not None:
+            self.create_subscription(Int8, '/route/lane_swap', self.cb_lane_swap, 10)
             self.create_subscription(ArrowSign, '/arrow_sign', self.cb_arrow, 10)
             self.create_subscription(RaceStatus, '/race_status', self.cb_race, 10)
             self.get_logger().info(
@@ -300,6 +309,13 @@ class RouteGuide(Node):
                 and msg.direction in (ArrowSign.DIR_LEFT, ArrowSign.DIR_RIGHT)):
             self.arrow_votes[msg.direction] += 1
 
+    def cb_lane_swap(self, msg):
+        if msg.data in (1, -1):
+            self.lane_swap = int(msg.data)
+            self.t_lane_swap = self._now()
+            self.get_logger().warn(
+                f"狭い道の入り直し: {'左の車線 (分岐)' if msg.data > 0 else '右の車線 (本線)'} へ乗り換える")
+
     def cb_race(self, msg):
         self.is_final = (msg.mode == RaceStatus.MODE_FINAL)
 
@@ -326,6 +342,12 @@ class RouteGuide(Node):
         ds = (s - self.arrow_s0 + T * 0.5) % T - T * 0.5       # 分岐の始まりからの弧長 (手前が負)
         span = (self.arrow_s1 - self.arrow_s0) % T
         L, R = ArrowSign.DIR_LEFT, ArrowSign.DIR_RIGHT
+        if self.lane_swap != 0:
+            if self._now() - self.t_lane_swap > self.lane_swap_hold or ds > span + 1.5:
+                self.lane_swap = 0                      # 抜けた / 時間切れ
+            else:
+                self.arrow_choice = 'left' if self.lane_swap > 0 else 'main'
+                return self.arrow_choice == 'left'
         if -self.arrow_window <= ds < 0.0:
             self.arrow_choice = None
             # 分岐の始まりでの本線の向き (看板に向かう向き) に近いときだけ票を数える

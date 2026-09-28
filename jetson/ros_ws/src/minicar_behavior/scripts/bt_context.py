@@ -21,7 +21,7 @@ import time
 from collections import deque
 
 from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy
-from std_msgs.msg import Bool, String, Int8, Float32
+from std_msgs.msg import Bool, String, Int8, Float32, Float32MultiArray
 from sensor_msgs.msg import Range, Imu
 from nav_msgs.msg import Odometry
 
@@ -82,6 +82,18 @@ class BTContext:
         # 上限は recovery_controller の total_timeout_s (6.0 s) より長くし、
         # 通常は脱出側のタイムアウト (完了を返す) が先に効くようにする。
         d('stuck_latch_max_s', 7.0)
+        # 他の車の後ろで待っている間 (MPPI の /mppi/follow_state) はスタック判定 A〜D を止める (衝突 E は止めない)。
+        # ✎ 2026-09-28: ⑤狭い道で前の車の後ろで少し待つと、止まったままの判定 D でスタックとして後退していた
+        d('follow_suppress_max_s', 12.0)   # 止める上限 (前の車が動かないまま待ち続けない)
+        d('follow_timeout_s', 0.5)
+        d('follow_hold_s', 1.5)            # 後ろにつくが途切れても、この間は続いているとみなす (近いと LiDAR から見えなくなる)
+        # ⑤狭い道で前の車が止まったまま動かないとき、下がってもう一方の車線へ入り直す
+        d('narrow_block_wait_s', 4.0)      # 前の車も自分も止まったままこれだけ続いたら
+        d('narrow_block_box', [2.6, 4.7, 7.8, 6.1])   # 狭い道とその手前 (x0, y0, x1, y1)
+        d('narrow_divider_y', 5.40)        # 仕切りの y (北 = 右の車線 = 本線、南 = 左の車線 = 分岐)
+        d('narrow_reentry_x', 6.5)         # ここ (後軸) まで下がれば、仕切りの先端 (x 4.96) の手前で車線を移れる
+        d('narrow_back_max_m', 2.5)
+        d('narrow_latch_s', 12.0)          # 入り直しの長い後退の間は脱出を保持する上限を延ばす
         # --- 逆向きにされたときの切り返し (2026-09-28) ---
         # route_guide が「ルートの接線と車の向きが 90 度超ずれている」(wrong_way) を
         # この時間続けて出したら、切り返し (turnaround_controller) に入る。
@@ -125,6 +137,20 @@ class BTContext:
         self.collision_min_speed = float(g('collision_min_speed').value)
         self.collision_cooldown = float(g('collision_cooldown_s').value)
         self.stuck_latch_max = float(g('stuck_latch_max_s').value)
+        self._latch_cur = self.stuck_latch_max
+        self.follow_suppress_max = float(g('follow_suppress_max_s').value)
+        self.follow_timeout = float(g('follow_timeout_s').value)
+        self.follow_hold = float(g('follow_hold_s').value)
+        self._follow_last_t = -1e9
+        self.narrow_wait = float(g('narrow_block_wait_s').value)
+        self.narrow_box = [float(v) for v in g('narrow_block_box').value]
+        self.narrow_div_y = float(g('narrow_divider_y').value)
+        self.narrow_reentry_x = float(g('narrow_reentry_x').value)
+        self.narrow_back_max = float(g('narrow_back_max_m').value)
+        self.narrow_latch = float(g('narrow_latch_s').value)
+        self.follow = None                 # (後ろにつく, 前の車の速度, 車間, 受信時刻)
+        self._follow_since = None
+        self._nblock_since = None
         self._stuck_since = None         # 脱出に入った時刻 (保持の上限用)
         self.wrong_way_time = float(g('wrong_way_time_s').value)
         self.wrong_way_max_offset = float(g('wrong_way_max_offset_m').value)
@@ -205,6 +231,9 @@ class BTContext:
         self.pub_drive = node.create_publisher(DriveCommand, '/drive_cmd', 10)
         self.pub_gate = node.create_publisher(Int8, '/behavior/gate_direction', 10)
         self.pub_state = node.create_publisher(String, '/behavior/state', 10)
+        self.pub_lane_swap = node.create_publisher(Int8, '/route/lane_swap', 10)
+        self.pub_back_req = node.create_publisher(Float32, '/behavior/recovery_back_m', 10)
+        node.create_subscription(Float32MultiArray, '/mppi/follow_state', self._cb_follow, 10)
         self.pub_recovery_started = node.create_publisher(
             Bool, '/behavior/recovery_started', 10)
         self.pub_stuck = node.create_publisher(Bool, '/behavior/stuck', 10)
@@ -371,6 +400,11 @@ class BTContext:
     def _cb_parking_done(self, msg):
         self.parking_done = bool(msg.data)
 
+    def _cb_follow(self, msg):
+        d = list(msg.data)
+        if len(d) >= 3:
+            self.follow = (d[0] > 0.5, d[1], d[2], time.monotonic())
+
     def _cb_accel_peak(self, msg):
         a = float(msg.data)
         if a > self._imu_peak:
@@ -491,8 +525,12 @@ class BTContext:
         # A/B/C が素通しなら同じことが起きる。
         # 一度でも動けば以降は通常どおり。動かないまま猶予が切れた場合は
         # 本当にスタートラインで嵌まっているので、そこからは発火してよい。
+        # 駐車のフェーズでも、駐車を引き継ぐまでは普段どおり走っているので判定を効かせる (✎ 2026-09-28:
+        # ⑤で止まった車の後ろで待っている間に駐車のフェーズに入ると、入り直しもスタック判定も止まって
+        # 待ち続け、枠へ向かえなかった)。引き継いだ後は駐車の枝が脱出より上なので関係しない
         racing = (self.run and self.race is not None
-                  and self.race.phase == RaceStatus.PHASE_RACING)
+                  and (self.race.phase == RaceStatus.PHASE_RACING
+                       or (self.race.phase == RaceStatus.PHASE_PARKING and not self.parking_ready)))
         if not racing:
             self._racing_since = None
             self._ever_moved = False
@@ -526,9 +564,9 @@ class BTContext:
             if not racing:
                 self.log.info("走行停止のため脱出を中断")
                 self.clear_stuck()
-            elif now - self._stuck_since > self.stuck_latch_max:
+            elif now - self._stuck_since > self._latch_cur:
                 self.log.error(
-                    f"脱出が {self.stuck_latch_max:.1f} s で完了しない。通常走行へ戻す")
+                    f"脱出が {self._latch_cur:.1f} s で完了しない。通常走行へ戻す")
                 self.clear_stuck()
             else:
                 self._imu_peak = 0.0     # 脱出中の衝撃で、完了直後に再発火させない
@@ -593,11 +631,49 @@ class BTContext:
                 stuck_e = True
                 self.collision_accel = peak
 
+        # --- 他の車の後ろで待っている (MPPI が後ろにつく) 間は A〜D を止める ---
+        if (self.follow is not None and self.follow[0]
+                and now - self.follow[3] < self.follow_timeout):
+            self._follow_last_t = now
+        following = now - self._follow_last_t < self.follow_hold
+        if following:
+            if self._follow_since is None:
+                self._follow_since = now
+        else:
+            self._follow_since = None
+        if following and now - self._follow_since < self.follow_suppress_max:
+            stuck_a = stuck_b = stuck_c = stuck_d = False
+        # --- ⑤狭い道で前の車が止まったまま動かない → 下がって、もう一方の車線へ入り直す ---
+        stuck_n = False
+        x0, y0, x1, y1 = self.narrow_box
+        in_narrow = x0 <= self.pos[0] <= x1 and y0 <= self.pos[1] <= y1
+        # 前の車の推定速度は使わない (止まっている車でも 0.2〜0.7 m/s にちらつく)。前の車が動いていれば
+        # 自分もついて動くので、後ろについたまま自分が止まり続けること自体が「前の車が動かない」の印
+        if racing and started and following and in_narrow and not moving:
+            if self._nblock_since is None:
+                self._nblock_since = now
+            elif now - self._nblock_since > self.narrow_wait:
+                stuck_n = True
+        else:
+            self._nblock_since = None
+
         new_stuck = (((stuck_a or stuck_b or stuck_c) and not progressing)
-                     or stuck_d or stuck_e)
+                     or stuck_d or stuck_e or stuck_n)
         if new_stuck and not self.stuck:
+            self._latch_cur = self.stuck_latch_max
+            if stuck_n and not stuck_e:
+                lane = +1 if self.pos[1] > self.narrow_div_y else -1     # 今の車線の反対側
+                back = max(0.4, min(self.narrow_back_max, self.narrow_reentry_x - self.pos[0]))
+                self._pub_int8(self.pub_lane_swap, lane)
+                self.pub_back_req.publish(Float32(data=float(back)))
+                self._latch_cur = self.narrow_latch
+                self._nblock_since = None
+                self.log.warn(
+                    f"狭い道で前の車が {self.narrow_wait:.0f} s 動かない @({self.pos[0]:.2f},{self.pos[1]:.2f}): "
+                    f"{back:.2f} m 下がって{'左' if lane > 0 else '右'}の車線へ入り直す")
             self.stuck_reason = (
                 'collision' if stuck_e else
+                'narrow_blocked' if stuck_n else
                 'no_wheel_motion' if stuck_a else
                 'no_progress' if stuck_b else
                 'oscillation' if stuck_c else 'deadlock'
@@ -727,6 +803,12 @@ class BTContext:
         m = String()
         m.data = text
         self.pub_state.publish(m)
+
+    @staticmethod
+    def _pub_int8(pub, value):
+        m = Int8()
+        m.data = int(value)
+        pub.publish(m)
 
     @staticmethod
     def _pub_bool(pub, value):
