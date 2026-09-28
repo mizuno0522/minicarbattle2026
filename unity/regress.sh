@@ -1,0 +1,54 @@
+#!/bin/bash
+# 回帰の固定の場面を PC だけで流す (青 = MPPI の車両スタックも PC、相手はゴースト、3 周の予選)。
+#   ./unity/regress.sh [attack|safe|both] [場面 ...]      既定: both、全部の場面
+#   場面: solo  単独 (相手なし)
+#         slow  遅い先行車 (ゴーストを 0.5 倍で。動画の分析の課題 1: 後ろで止まらず抜けるか)
+#         static トンネル出口の止まった車 (課題 2: 横を速さを保って通れるか)
+#         gB    ゴースト B (同じ速さの先行車)   gB12  ゴースト B の 1.2 倍 (後ろから追われる)
+#         nb    ⑤狭い道の北の車線を止まった車がふさぐ (下がって南へ入り直すか)
+#   結果: $OUT (既定 ~/.ros/log/regress/<日時>/) の summary.txt。1 本 1〜2 分。
+#   ✎ 2026-09-29: scratchpad の lrun.sh / batch_*.sh を固定のツールにした。
+#   指標: 3 周のタイム (単独との差 = 1 回のやり取りあたりの損失)、自動復帰・接触の回数、真値の周回との一致、逆走
+REPO=$(cd "$(dirname "$0")/.." && pwd)
+PROFILES=${1:-both}; shift
+[ "$PROFILES" = both ] && PROFILES="attack safe"
+SCNS=${*:-solo slow static gB gB12 nb}
+OUT=${OUT:-$HOME/.ros/log/regress/$(date +%Y%m%d_%H%M)}; mkdir -p "$OUT"
+G=$REPO/unity/ghosts; SC=$REPO/unity/scenarios
+export PYTHONNOUSERSITE=1 RMW_IMPLEMENTATION=rmw_cyclonedds_cpp ROS_LOCALHOST_ONLY=0 \
+  CYCLONEDDS_URI=${CYCLONEDDS_URI:-file://$SC/cyclonedds-local.xml} DISPLAY=${DISPLAY:-:0}
+pat='unity/race|install/minicar|MinicarSim\.x86_64 -rosip|ghost_replay|default_server|vehicle_stack'
+
+one() {  # one <名前> <profile> <ゴースト> <倍率>
+  local N=$1 P=$2 GH=$3 RATE=$4 O=$OUT/$1; mkdir -p "$O"
+  [ "$(ps -eo args | grep -E "$pat" | grep -vc grep)" != 0 ] && { echo "★$N: 前の sim が残っている。止める"; exit 1; }
+  rm -f ~/.ros/log/race2_blue.log ~/.ros/log/race2_pose_*.csv
+  (cd "$REPO" && GHOST_RATE=$RATE GHOST_CSV=$GH BLUE_AHEAD_M=3.847 UNITY_ARGS="-screen-width 1280 -screen-height 720 -screen-fullscreen 0" \
+    exec setsid bash unity/race_ghost.sh 3) > "$O/host.log" 2>&1 &
+  local HP=$! S=$SECONDS
+  until grep -q "Jetson の車両スタック" "$O/host.log" 2>/dev/null || [ $((SECONDS-S)) -gt 60 ]; do sleep 2; done
+  ( source /opt/ros/humble/setup.bash; source "$REPO/jetson/ros_ws/install/setup.bash"; export ROS_DOMAIN_ID=81
+    exec setsid ros2 launch minicar_sim vehicle_stack.launch.py use_camera:=false use_mppi:=true profile:=$P \
+      start_offset_m:=3.847 start_lateral_m:=0.0 ) > "$O/stack.log" 2>&1 &
+  local SPID=$!; S=$SECONDS
+  until grep -q "=== 結果 ===" "$O/host.log" || grep -q "予選終了" "$O/stack.log" || [ $((SECONDS-S)) -gt 900 ]; do sleep 3; done; sleep 2
+  cp ~/.ros/log/race2_blue.log ~/.ros/log/race2_pose_81.csv "$O/" 2>/dev/null
+  kill -TERM $HP 2>/dev/null; kill -INT -$SPID 2>/dev/null; S=$SECONDS
+  while (kill -0 $HP || kill -0 $SPID) 2>/dev/null && [ $((SECONDS-S)) -lt 40 ]; do sleep 1; done
+  kill -KILL -$SPID 2>/dev/null; sleep 1
+  (cd "$REPO" && git checkout -- unity/MinicarSim/Assets/Scenes/Minicar.unity 2>/dev/null)
+  python3 "$REPO/unity/regress_sum.py" "$O" | tee -a "$OUT/summary.txt"
+}
+
+for P in $PROFILES; do for s in $SCNS; do
+  case $s in
+    solo)   one ${P}_solo   $P $SC/none.csv 1.0 ;;
+    slow)   one ${P}_slow   $P $G/yellow_mppi_safe_line2_solo.csv 0.5 ;;
+    static) one ${P}_static $P $SC/static_tunnel_exit.csv 1.0 ;;
+    gB)     one ${P}_gB     $P $G/yellow_mppi_safe_line2_solo.csv 1.0 ;;
+    gB12)   one ${P}_gB12   $P $G/yellow_mppi_safe_line2_solo.csv 1.2 ;;
+    nb)     one ${P}_nb     $P $SC/block_narrow_north.csv 1.0 ;;
+    *) echo "★知らない場面 $s" ;;
+  esac
+done; done
+echo "まとめ: $OUT/summary.txt"

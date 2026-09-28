@@ -87,7 +87,11 @@ class ParkingController(ControllerBase):
         # --- 速さ ---
         d('lane_speed_mps', 0.8)
         d('lane_decel_mps2', 2.5)      # 停止点までに止まる減速度
-        d('reverse_speed_mps', 0.30)
+        # ✎ 2026-09-29: 一定 0.30 m/s では S 字 (約 1.6 m) に 5 s 以上かかっていた (動画の分析の課題 4)。
+        # 最高 0.5 m/s で下がり、終点までの残りに合わせて reverse_min_speed_mps まで落とす
+        d('reverse_speed_mps', 0.50)
+        d('reverse_min_speed_mps', 0.18)
+        d('reverse_decel_mps2', 0.40)
         d('lookahead_fwd_m', 0.6)
         d('lookahead_rev_m', 0.30)
         # --- 引き継ぎの範囲 (停止点からの手前距離) ---
@@ -118,6 +122,8 @@ class ParkingController(ControllerBase):
         self.v_lane = float(g('lane_speed_mps'))
         self.a_dec = float(g('lane_decel_mps2'))
         self.v_rev = float(g('reverse_speed_mps'))
+        self.v_rev_min = float(g('reverse_min_speed_mps'))
+        self.a_rev = float(g('reverse_decel_mps2'))
         self.ld_fwd = float(g('lookahead_fwd_m'))
         self.ld_rev = float(g('lookahead_rev_m'))
         self.ready_from = float(g('ready_from_m'))
@@ -148,6 +154,7 @@ class ParkingController(ControllerBase):
         self.t_engage = 0.0
         self.t_stall = None
         self.path = []
+        self.i_end = 0              # path の終点 (これより後は追従点のための延長)
 
         latched = QoSProfile(depth=1, durability=QoSDurabilityPolicy.TRANSIENT_LOCAL,
                              reliability=QoSReliabilityPolicy.RELIABLE)
@@ -225,6 +232,7 @@ class ParkingController(ControllerBase):
         mx, my = second[0]
         first = [(2 * mx - x, 2 * my - y) for x, y in reversed(second)]             # 始点 → 変曲点
         tail = [(xe - 0.03 * k, ye) for k in range(1, 11)]   # 先まで伸ばして追従点が尽きないように
+        self.i_end = len(first) + len(second) - 2
         return first + second[1:] + tail
 
     def _ready_now(self):
@@ -355,7 +363,11 @@ class ParkingController(ControllerBase):
                                 self.path[j + 1][1] - self.path[j][1])
                 j += 1
             k = pursuit_curvature(self.path[j][0], self.path[j][1], x, y, yaw)
-            return make_cmd(speed_mps=-self.v_rev, steer_norm=self._steer(k))
+            rem = sum(math.hypot(self.path[m + 1][0] - self.path[m][0],
+                                 self.path[m + 1][1] - self.path[m][1])
+                      for m in range(i, self.i_end))
+            v = max(self.v_rev_min, min(self.v_rev, math.sqrt(2.0 * self.a_rev * max(0.0, rem))))
+            return make_cmd(speed_mps=-v, steer_norm=self._steer(k))
 
         if self.state == ST_HOLD:
             # 後ろが空いたら (または hold_s 待ったら) 後退を続ける
