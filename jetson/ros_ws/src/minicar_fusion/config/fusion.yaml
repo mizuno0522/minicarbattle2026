@@ -53,5 +53,7 @@ sensor_fusion:
     # 境界を占有格子に置き、プランナに能動的に避けさせる。
     # 自己位置が怪しい (スキャンマッチ適合度 < keepout_min_fit) ときは置かない。
     use_keepout_areas: true
-    keepout_names: ['MU_LOW', 'ROUGH']
+    # ✎ 2026-09-29: ⑦でこぼこ道は外した (ユーザー: 走行への影響は小さく、次の直線につながる所なので
+    # 追い越しに使う)。参照線は今までどおりでこぼこ道を避けて外壁寄りを通り、回り込むときだけ上を通れる
+    keepout_names: ['MU_LOW']
     keepout_min_fit: 0.5

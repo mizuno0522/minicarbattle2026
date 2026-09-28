@@ -136,6 +136,16 @@ class MppiController(ControllerBase):
         d('avoid_pass_turn_rad', 0.35)
         d('avoid_pass_speed_frac', 0.8)  # 相手の速度 < これ × 自分の目標速度 のときだけ抜く
         d('avoid_corridor_half_m', 0.55)  # 回り込み中のコリドー帯
+        # 回り込みの寄せ先の上限 [m] (✎ 2026-09-29)。寄せ先は「相手の端 + 空きの半分」で、L1 の南は駐車枠の
+        # ピットへ開いているので空きが大きく見え、寄せ先が車線の外 (y 0.66) になって壁項・帯と引き合い、
+        # 横に ±0.25 m 揺れて 1.1〜2.2 m/s しか出ず、3.5 s かけても並べなかった。車線 1.4 m の中の 0.35 m に
+        d('avoid_pass_offset_max_m', 0.35)
+        # 広く回り込んでよい区域と、その中の寄せ先の上限 (✎ 2026-09-29)。⑦でこぼこ道の左の縦の区間
+        # (外壁 x 0〜仕切り x 1.70、幅 1.7 m) は内側のでこぼこ道の上を通って抜ける (次の L1 の直線につながる)。
+        # まっすぐな所は約 2.8 m しかなく「前方 2 m がまっすぐ」を満たす間が 0.8 m しかない ── 区域の中では
+        # まっすぐの条件を外し、下の左の角で曲がり始めても回り込みを続けて L1 の直線で抜き切る
+        d('avoid_wide_pass_boxes', '0.0,0.5,1.9,4.9')
+        d('avoid_wide_pass_offset_m', 0.6)
         d('avoid_cte_frac', 0.4)       # 回り込み中の横誤差・方位の重みの倍率
         d('avoid_sigma_steer', 0.16)   # 回り込み中の操舵サンプルの標準偏差
         d('avoid_hold_s', 0.5)         # 障害物が一瞬見えなくなっても回り込みを続ける時間
@@ -148,7 +158,12 @@ class MppiController(ControllerBase):
         d('avoid_return_s', 0.4)
         d('avoid_follow_headway_s', 0.25)
         # ⑤狭い道とその手前: 回り込みを始めると仕切りの先端に当たった (9/27 夜 ゴースト A v10 2 本目)
-        d('avoid_no_pass_boxes', '2.5,4.6,7.0,6.2')   # 後ろにつくときの車間時間 (車間 = margin + これ × 自車速度)       # 回り込みをやめたとき、寄せ先を 0 へ戻すのにかける時間   # 認めた障害物が見えなくなっても、この時間は推定速度で先読みして保つ
+        # ✎ 2026-09-29: ②坂道 (幅 1.1 m、回り込むと車輪が坂から外れる) も足した。区域は、自車・相手に加えて
+        # 参照線の先 (始めるとき avoid_no_pass_ahead_m、回り込み中は avoid_no_pass_abort_m) も見る:
+        # 北東の広い所で回り込みを始め、そのまま⑤の入口まで続けて仕切りの先端に 1.9 m/s で当たった
+        d('avoid_no_pass_ahead_m', 2.5)
+        d('avoid_no_pass_abort_m', 1.5)
+        d('avoid_no_pass_boxes', '2.5,4.6,7.0,6.2;5.8,2.7,7.2,3.9')   # 後ろにつくときの車間時間 (車間 = margin + これ × 自車速度)       # 回り込みをやめたとき、寄せ先を 0 へ戻すのにかける時間   # 認めた障害物が見えなくなっても、この時間は推定速度で先読みして保つ
         # --- ゴール後の減速と端への寄せ (/behavior/finish_cooldown) ---
         d('finish_offset_m', 0.35)     # 参照線から端側へ寄せる量 (壁項の下限はそのまま効く)
         d('finish_decel_mps2', 1.5)    # 速度上限を下げる減速度 (急ブレーキにしない)
@@ -236,6 +251,15 @@ class MppiController(ControllerBase):
         self.avoid_pass_straight = float(g('avoid_pass_straight_m'))
         self.avoid_pass_turn = float(g('avoid_pass_turn_rad'))
         self.avoid_pass_speed_frac = float(g('avoid_pass_speed_frac'))
+        self.avoid_pass_off_max = float(g('avoid_pass_offset_max_m'))
+        self.wide_pass_off = float(g('avoid_wide_pass_offset_m'))
+        self.wide_pass_boxes = []
+        for b in str(g('avoid_wide_pass_boxes')).split(';'):
+            v = [float(t) for t in b.split(',')] if b.strip() else []
+            if len(v) == 4:
+                self.wide_pass_boxes.append((min(v[0], v[2]), min(v[1], v[3]), max(v[0], v[2]), max(v[1], v[3])))
+        self.no_pass_ahead = float(g('avoid_no_pass_ahead_m'))
+        self.no_pass_abort = float(g('avoid_no_pass_abort_m'))
         self._v_ref_now = self.v_max  # 障害物が無いときの目標速度 (compute で入れる)
         self.avoid_switch = int(g('avoid_switch_cycles'))
         self._want_n = 0               # 今の判断と違う判断が続いた周期数
@@ -465,7 +489,7 @@ class MppiController(ControllerBase):
                 # 回り込み: 仮想の帯と参照線への引き戻しを緩め、空きの大きい側へ寄せる。
                 # 障害物はカプセルのコスト、壁は SDF の壁項が守る
                 params['corridor_half_m'] = max(params.get('corridor_half_m', 0.0),
-                                                self.avoid_corridor)
+                                                self.avoid_corridor, abs(pas) + 0.15)
                 params['w_cte'] = mppi_core.DEFAULT_PARAMS['w_cte'] * self.avoid_cte_frac
                 params['w_head'] = mppi_core.DEFAULT_PARAMS['w_head'] * self.avoid_cte_frac
                 params['sigma_steer'] = max(params['sigma_steer'], self.avoid_sigma)
@@ -777,7 +801,9 @@ class MppiController(ControllerBase):
             # 曲がり始めたら、すぐ後ろにつくへ戻す。コリドーを広げたまま角に入り、
             # 左上の角の外壁に当たった (ゴースト対戦 A 3 本目、2 回とも回り込み中)
             abort = (self.avoid_mode == 'pass' and block['s'] > 0.2
-                     and not self._ahead_straight(ref))
+                     and not self._ahead_straight(ref) and not self._in_wide_pass())
+            if self.avoid_mode == 'pass' and self._ref_in_no_pass(ref, self.no_pass_abort):
+                abort = True                       # この先が回り込まない区域 (⑤・坂道) → 後ろにつく
             if abort:
                 sides = []
             want = 'pass' if (sides and not narrow) else 'follow'
@@ -803,7 +829,10 @@ class MppiController(ControllerBase):
                 gap = block['gap_left'] if side > 0 else block['gap_right']
                 if gap >= 0.7 * self.avoid_pass_gap:
                     off = edge + side * 0.5 * min(gap, 0.9)
-                    off = max(-self.avoid_corridor, min(self.avoid_corridor, off))
+                    lim = min(self.avoid_corridor, self.avoid_pass_off_max)
+                    if self._in_wide_pass():
+                        lim = max(lim, self.wide_pass_off)          # でこぼこ道の上を通って抜ける
+                    off = max(-lim, min(lim, off))
                 else:
                     off = self.avoid_offset         # 空きが見えない周期は直前の寄せ先
                 mode = 'pass'
@@ -865,12 +894,14 @@ class MppiController(ControllerBase):
         相手の速度は平滑の遅い方で見る: 速く追う obs_speed は周期ごとに 0.1〜1.7 と
         ばらつき、同じ速さの相手を「遅い」と誤判定して⑤の直前で回り込んだ (v10 A 2 本目)。
         """
-        if not (self._ahead_straight(ref)
+        if not ((self._ahead_straight(ref) or self._in_wide_pass())
                 and self.obs_speed_slow < self.avoid_pass_speed_frac * self._v_ref_now):
             return False
         if self.no_pass_boxes:
             if self._dump_pose is None:
                 return False
+            if self._ref_in_no_pass(ref, self.no_pass_ahead):
+                return False                    # 回り込み終える前に、回り込まない区域に入る
             px, py, pyaw = self._dump_pose
             pts = [(px, py)]
             if block is not None:
@@ -881,6 +912,31 @@ class MppiController(ControllerBase):
                 if any(x0 <= x <= x1 and y0 <= y <= y1 for x, y in pts):
                     return False
         return True
+
+    def _in_wide_pass(self):
+        """自車が、広く回り込んでよい区域 (⑦でこぼこ道の縦の区間〜下の左の角) にいるか。"""
+        if self._dump_pose is None:
+            return False
+        x, y = self._dump_pose[0], self._dump_pose[1]
+        return any(x0 <= x <= x1 and y0 <= y <= y1 for x0, y0, x1, y1 in self.wide_pass_boxes)
+
+    def _ref_in_no_pass(self, ref, dist_m):
+        """自車の位置か、参照線の先 dist_m までの点が、回り込まない区域に入るか。"""
+        if not self.no_pass_boxes or self._dump_pose is None or ref is None:
+            return False
+        px, py, pyaw = self._dump_pose
+        c, s_ = math.cos(pyaw), math.sin(pyaw)
+        pts = [(px, py)]
+        arc, prev = 0.0, None
+        for rx, ry in ref:
+            if prev is not None:
+                arc += math.hypot(rx - prev[0], ry - prev[1])
+                if arc > dist_m:
+                    break
+            prev = (rx, ry)
+            pts.append((px + c * rx - s_ * ry, py + s_ * rx + c * ry))
+        return any(x0 <= x <= x1 and y0 <= y <= y1
+                   for x0, y0, x1, y1 in self.no_pass_boxes for x, y in pts)
 
     def _ahead_straight(self, ref):
         """参照線が前方 avoid_pass_straight_m でほぼまっすぐか。"""
