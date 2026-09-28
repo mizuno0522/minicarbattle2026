@@ -230,6 +230,9 @@ LiDAR スキャンマッチ (壁地図) ──┘        │                    
   適合度 0.70 未満・水平加速度 20 m/s² 以上の衝撃から 3 s) だけ、±2 m・±0.35 rad を別スレッドで
   広域探索 (`ScanMatcher.search_wide`) し、適合度 0.75 以上かつ 2 番目の候補より 0.15 以上良いときだけ
   飛ばす (平行な壁の通路のような曖昧な所では飛ばない)。`route_guide` は 0.5 m 以上の飛びで弧長を全域から取り直す。
+  ✎ 2026-09-28 (強い衝突の後に向きが 33 度ずれたまま 130 s 戻らなかった): 位置が近くても向きが 8 度以上ずれていれば
+  直す。疑わしい間は上の探し方と「向き ±60 度・位置 ±1.0 m・適合度 0.85 以上」を交互に使う (机上で向き 25〜50 度の
+  ずれ 52/52・誤り 0、位置 0.5〜2 m のずれでも誤り 0)。
   進入回避領域 (でこぼこ道・滑り板) の仮想の壁は、通常のマッチが 3 回続けて採用され疑いが無いときだけ置く
   (ずれた位置に置くと実際の走路をふさいで引き返す。逆走よりでこぼこ道を通るほうがよい)。
 - **周回** (lap_counter、✎ 2026-09-28): `route_guide` の進捗 (`/route/status` の cost。ルート始点 = スタートライン) を
@@ -252,6 +255,34 @@ LiDAR スキャンマッチ (壁地図) ──┘        │                    
 以前 (〜9/27) は sim が真値の `/odom`・対地速度・ピッチを車両スタックに渡していたので、上の穴はどれも sim では見えていなかった。
 sim は `truth_topics:=false` (既定) で真値を `/sim/odom_truth`・`/sim/distance_truth` (採点・表示専用) にだけ出し、
 車両スタック側は実機と同じ imu_filter_node・odometry_node で推定する。
+
+### ⑥矢印・⑤狭い道・⑧駐車 (✎ 2026-09-28)
+
+- **矢印の分岐**: 参照線を狭い道の左右の車線へ分岐させる。`route.yaml` / `route_attack.yaml` の `shortcut` は仕切りの北
+  (西へ走るときの右)、`shortcut_arrow_left` は南を通る (`make_route.py --add-arrow-branch`、仕切りの先端の 0.6 m 手前で
+  寄せ終える)。`route_guide` が分岐の手前 2.0 m、看板に向かって (西向き) 走る間だけ `/arrow_sign` の 1 フレームごとの向きの
+  票を数え、分岐の始まりで決めて抜けるまで固定する (看板に向かっていないときの検出は誤りが多い)。左の分岐の間は 1.8 m/s まで。
+  予選では使わない。MPPI の `gate_offset_m` は 0 (分岐と重ねると狭い車線で壁へ寄りすぎる)
+- **狭い道の入り直し**: BT が `/route/lane_swap` (+1 左 / −1 本線) を出すと、route_guide は矢印の決定より優先して乗り換える
+  (予選でも効く)。前の車が動かないときだけ (behavior_tree.md)
+- **駐車**: `parking_controller` が地図と自己位置でバック駐車する (枠の位置は `control.yaml` の `slot_center_x_m`)。
+  枠の手前 (L1 を東へ、停止点の 1.2〜3.5 m 手前) で `/behavior/parking_ready` を出して BT から引き継ぎ、停止点まで前進 →
+  後退の S 字 (半径 0.55 m) で枠の長手に沿って横向きに入れる (終点の後軸 y 0.26・枠の中心から x −0.23、車体の掃く範囲から
+  決めた。全長 0.40〜0.47 m で途中の壁まで 0.13 m 以上)。カメラの `parking_detector` は使わない
+
+### CPU (rclpy の手間) (✎ 2026-09-28)
+
+py-spy で測ると、全ノードの CPU の 78% が rclpy の待ち・取り出し (起こされるたびに購読・タイマー・QoS イベントを
+並べ直す) で、自前の処理は 14% だった。起こされる回数と持ち物を減らす:
+- 全ノードで `import minicar_common.rclpy_lean` (新パッケージ `minicar_common`): 既定の QoS イベントを作らない
+- `controller_base`: 使われていない制御器はタイマーを止め、`create_input` の入力は選ばれている間だけ購読する
+  (選ばれたら `required_inputs` がそろうまで最長 0.3 s ブレーキで待つ)。駐車の制御器は駐車のフェーズの間だけ
+- `/zone_state`・`/surface_state` は変わったときと 0.2 s ごと。滑り率を毎周期使う cmd_arbiter・odometry_node・
+  sensor_fusion は `/surface_state/fast` (20 Hz)
+- BT は 50 Hz の `/imu/data_raw`・`/actuator_cmd` を購読しない。`/imu/accel_peak` (imu_filter_node が水平加速度
+  10 m/s² を超えたサンプルだけ) と `/arbiter/throttle_sign` (cmd_arbiter が符号の変わったときだけ)
+1 台構成の sim で ROS ノードの CPU 414% → 約 310%、3 台の sim でロードアベレージ 50 → 17。Jetson では
+`minicar_common` の colcon build が 1 回要る。
 
 ### 区間推定 (zone_estimator)
 

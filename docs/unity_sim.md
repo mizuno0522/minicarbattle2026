@@ -192,6 +192,27 @@ ros2 launch minicar_sim sim.launch.py use_lidar:=true use_camera:=true camera_ba
 - 相手の占有格子は `race_relay.py --msg grid` で `/fusion/local_map@82` → `/sim/rival_local_map@81` に転送する
   (race2.sh が起動。ログ `race2_relay_grid.log`)。
 
+## 3 台レース (決勝、✎ 2026-09-28)
+
+```bash
+./unity/race3.sh                                   # 決勝 (3 分 + 駐車 1 分)・矢印は周回ごとに左右を入れ替え
+RECORD=~/Videos/final3.mp4 ./unity/race3.sh        # 録画 (カウントダウンから)
+MODE=qualify LAPS=3 ./unity/race3.sh               # 予選の 3 周
+BAG=/tmp/final3_bag ./unity/race3.sh               # 青の自己位置を rosbag に (真値は race3_pose_81.csv)
+```
+
+- 青 (81): MPPI・カメラあり (矢印を読む)、黄 (82)・緑 (83): Pure Pursuit の相手役 (`YELLOW_MPPI=true` で MPPI)・カメラなし。
+  スタートはライン 1/2/3、駐車枠は P1/P2/P3。黄・緑は矢印を sim から受け取る (`arrow_sign_from_sim`、看板に向かう間だけ)
+- 信号は 1 つ: 青の sim が周回ごとに切り替え (`arrow_dir:=alternate`)、黄・緑の sim は中継の `/sim/arrow_master` に従う
+  (`arrow_follow`)。3 つの sim が別々に切り替えていた
+- 車どうしの衝突と LiDAR・超音波・ToF への映り込みは、各車の sim が他の 2 台 (`/sim/rival_state`・`/sim/rival2_state`) で判定
+- Unity の画面は自動運転 AI チャレンジの 3 台の構成: 上段 左 P2 / 右 P3、下段 P1 (横幅いっぱい)、どれも追従視点。
+  パネルは P2 左上・P3 右上・P1 左下、ミニマップは画面の中央。決勝では `-laps 0` (3 周の結果表を出さない)
+- 起動待ちは各車のログで判定する (以前は ros2 topic で順に問い合わせていて 183 s → 11 s)
+- PC 1 台の負荷: 最適化 (architecture.md「CPU」) の後でロードアベレージ 17・Unity 60 FPS (`-fps`、既定 60)・録画 30 fps
+- 検証用の仕掛け: `MINICAR_YAW_KICK_AT_XY="x,y,t_min,角度deg"` (向きだけを一瞬で回し、ジャイロには出さない = 推定の向きの
+  大きなずれを作る)。止まった車は位置を 2 行だけ書いたゴーストの CSV で置ける
+
 ## sim の物理・センサの直し (2026-09-28、真値なし検証で発見)
 
 sim から真値を外してスタックを車載センサの推定だけで走らせる検証 (ブランチ `wip/no-truth`) を、PC の 1 台構成

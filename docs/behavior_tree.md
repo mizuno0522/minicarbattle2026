@@ -14,19 +14,21 @@ RaceRoot (Selector, reactive)
 │     ├─ Inverter(IsRunning)          /run=false または走行終了
 │     └─ StopVehicle(disarm=true)     停止 + ESCディスアーム
 │
-├─ 2. StuckRecovery ───────────────── Sequence
-│     ├─ IsStuck                      0.8秒で発火 (救済ラインは3秒)。★脱出の完了まで保持 (下の注)
-│     └─ RunRecovery                  recovery_controller を起動 (既定: まっすぐ後退 → MPPI で前進)
-│
-├─ 2b. WrongWayTurn ───────────────── Sequence (2026-09-28)
-│     ├─ IsTurnaround                 route_guide の wrong_way が 0.7 s 続いた (ルートから 0.6 m 以内)
-│     └─ RunTurnaround                turnaround_controller (全舵の前後進で ±45° まで戻す、8 s で打ち切り)
-│
-├─ 3. ParkingChallenge ────────────── Sequence
+├─ 2. ParkingChallenge ────────────── Sequence (✎ 2026-09-28: 脱出より上。引き継ぐまでは不成立)
 │     ├─ IsParkingPhase               決勝3分経過
 │     └─ ParkingSelect (Selector)
 │           ├─ AlreadyParked          駐車完了 → 停止を維持
-│           └─ RunParking             parking_controller を起動
+│           └─ ParkingManeuver (Sequence)
+│                 ├─ IsParkingReady   parking_controller が枠の手前 (L1 を東へ) で引き継ぐ / 引き継ぎ済み
+│                 └─ RunParking       地図と自己位置でのバック駐車 (横向き)
+│
+├─ 3. StuckRecovery ───────────────── Sequence
+│     ├─ IsStuck                      0.8秒で発火 (救済ラインは3秒)。★脱出の完了まで保持 (下の注)
+│     └─ RunRecovery                  recovery_controller を起動 (既定: まっすぐ後退 → MPPI で前進)
+│
+├─ 3b. WrongWayTurn ───────────────── Sequence (2026-09-28)
+│     ├─ IsTurnaround                 route_guide の wrong_way が 0.7 s 続いた (ルートから 0.6 m 以内)
+│     └─ RunTurnaround                turnaround_controller (全舵の前後進で ±45° まで戻す、8 s で打ち切り)
 │
 └─ 4. RaceDrive (Selector, reactive)
       │   ★ 各区間の枝は「経路計画 (Plan) → 反応制御」の順 (_planner_first)。
@@ -151,11 +153,17 @@ Selector も Sequence も毎ティック条件を先頭から再評価する。
 | 順位 | 枝 | 理由 |
 |---|---|---|
 | 1 | NotRunning | 安全。人が止めたら必ず止まる |
-| 2 | StuckRecovery | 3秒で救済 + ペナルティ。時間制約が最も厳しい |
-| 3 | ParkingChallenge | +2周。1周あたりの価値が最大 |
+| 2 | ParkingChallenge | +2周。**駐車の制御器が枠の手前で引き継いだ後だけ** 成立 (IsParkingReady) |
+| 3 | StuckRecovery | 3秒で救済 + ペナルティ。時間制約が最も厳しい |
+| 3b | WrongWayTurn | 逆向きにされた → 切り返し |
 | 4 | RaceDrive | 通常走行。内部で 他車 > 各ギミック の順 |
 
-駐車中でもスタック脱出が優先される (テスト済み)。
+✎ 2026-09-28: 駐車は **地図と自己位置でのバック駐車** (規約: 枠へのアプローチはバックのみ、頭から入れると駐車に
+ならない)。枠の長手に沿って横向きに止める縦列駐車 (縦向きだと奥行き 50 cm に前後 3 cm しか余らない)。
+駐車のフェーズに入っても、枠の手前 (L1 を東へ) に来るまでは IsParkingReady が不成立で下の脱出・通常走行へ
+落ちる (駐車に入った瞬間の位置はコースのどこでもあり得る)。引き継いだ後は脱出・切り返しより上 (バック中の
+北向き・止まって舵を切る間を、逆走・スタックと取り違えない)。駐車の制御器は、枠の外で「下がれない」
+(隣の枠へバックしてくる車にふさがれた) を完了にせず止まって待つ。
 
 ★**スタックは脱出が終わるまで保持する** (2026-09-28、`bt_context.update_stuck`)。判定を毎ティック作り直すと、
 脱出を始めた結果で入力が変わって解けていた (判定E は衝撃の 1 ティックだけ、判定A/B は脱出の PRESET の指令 0 で、
@@ -164,13 +172,21 @@ Selector も Sequence も毎ティック条件を先頭から再評価する。
 切り返し (2b) の間はスタック判定を止める (前後進のくり返しで判定C が立つため)。
 試験は `test_stuck.py` (本物の BTContext とツリーで、脱出を始めた結果の入力の変化まで通す)。
 
+**他の車の後ろで待つ** (✎ 2026-09-28): MPPI が他の車の後ろについている間 (`/mppi/follow_state`、途切れても
+1.5 s) は、スタック判定 A (車輪が回らない)・B (進まない)・C (前後進のくり返し)・D (止まったまま) を止める。
+衝突 E は止めない。上限 12 s。⑤狭い道で前の車の後ろで少し待つと D でスタックとして後退していた。
+**⑤で前の車が動かないとき** (イリーガルな入り直し): 狭い道とその手前 (`narrow_block_box`) で、後ろについた
+まま自分が 4 s 止まり続けたら、もう一方の車線へ乗り換える指示 (`/route/lane_swap`、route_guide が矢印の決定より
+優先して乗り換える) と下がる距離 (`/behavior/recovery_back_m`、狭い道の手前 x 6.5 まで 0.4〜2.5 m) を出して
+脱出へ (理由 `narrow_blocked`、脱出の保持は 12 s まで)。前の車の推定速度は使わない (止まっている車でも
+ちらつく)。前の車が動いていれば自分もついて動くので、4 s 止まり続けること自体が「動かない」の印。
+駐車のフェーズでも、駐車を引き継ぐまでは判定を効かせる。
+
 **脱出の方式** (`recovery_controller.recovery_style`): 既定 `back_then_mppi` = 舵 0 で 0.40 m まっすぐ下がり
 (後方超音波が塞がる・1.5 s でも終わり)、前進の立て直しは MPPI に任せる (ユーザー方針・自動運転AIチャレンジと同じ分担)。
 従来の「舵を切って下がり回頭 → 前進で確かめる」は `legacy`。AIチャレンジ 2026 実機決勝 F1 の仕様
 (連続したら後退を延ばす・後退中の小さな舵・後方の確認 N1・ストール見張り) は `back_*` の設定で入れられる (既定は無効。
 sim の壁詰まり 4 場面では働く場面が無く、0.6 m 下がるぶん遅かった ── 設計記録 #62)。
-駐車枠付近で他車と絡んで動けなくなったとき、
-駐車ロジックが延々とリトライするより脱出を優先すべきため。
 
 `RaceDrive` の内側では、他車枝 (`OvertakeOrFollow`) を
 トンネルの次・他のギミック枝より上に置いている。他車回避を最優先の
