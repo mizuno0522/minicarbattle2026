@@ -359,6 +359,11 @@ class VehicleSim(Node):
         self._spin_xy = None
         self._spin_w = 0.0
         self._spin_until = -1.0
+        # 向きの飛び (検証用): MINICAR_YAW_KICK_AT_XY="x,y,t_min,角度deg"
+        self._yaw_kick = None
+        _yk = os.environ.get('MINICAR_YAW_KICK_AT_XY', '')
+        if _yk:
+            self._yaw_kick = tuple(float(v) for v in _yk.split(','))
         _spn = os.environ.get('MINICAR_SPIN_AT_XY', '')
         if _spn:
             self._spin_xy = tuple(float(v) for v in _spn.split(','))
@@ -1083,6 +1088,14 @@ class VehicleSim(Node):
             self.v *= 0.3
             self.get_logger().warn(f'スピン注入 @({self.x:.2f},{self.y:.2f}) {math.degrees(ang):.0f} 度 / {dur:.1f} s')
             self._spin_xy = None
+        # 向きの飛び (検証用、✎ 2026-09-28): 実際の向きだけを一瞬で回し、ジャイロには出さない。
+        # 自己位置の推定の向きがちょうど角度ぶんずれた状態を作り、取り直しで戻れるかを見る
+        if self._yaw_kick is not None and self.sim_time >= self._yaw_kick[2] \
+                and math.hypot(self.x - self._yaw_kick[0], self.y - self._yaw_kick[1]) < 0.30:
+            self.yaw = math.atan2(math.sin(self.yaw + math.radians(self._yaw_kick[3])),
+                                  math.cos(self.yaw + math.radians(self._yaw_kick[3])))
+            self.get_logger().warn(f'向きの飛び注入 @({self.x:.2f},{self.y:.2f}) {self._yaw_kick[3]:+.0f} 度 (ジャイロには出さない)')
+            self._yaw_kick = None
         stuck = (self.stuck_at > 0.0
                  and self.stuck_at <= self.sim_time < self.stuck_at + self.stuck_dur)
 

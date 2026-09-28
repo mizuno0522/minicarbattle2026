@@ -124,6 +124,11 @@ done
 echo "起動まで $((SECONDS - T_WAIT)) s"
 sleep 2
 
+# BAG=<dir>: 青の自己位置・照合の状態を rosbag に (検証用。sim の真値は ~/.ros/log/race3_pose_81.csv)
+if [ -n "${BAG:-}" ]; then
+  ROS_DOMAIN_ID=$D1 ros2 bag record -o "$BAG" /fusion/odom /fusion/state /imu/data_raw /behavior/state /route/status > "$LOG/race3_bag.log" 2>&1 &
+  PIDS+=($!)
+fi
 echo "スタート! (カウントダウン 5 秒)"
 python3 "$REPO/jetson/ros_ws/src/minicar_sim/scripts/race_start.py" $D1 $D2 $D3
 

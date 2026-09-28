@@ -288,6 +288,59 @@ def test_scan_match_wide():
     check(ok >= 0.9 * n, '広域探索で 9 割以上の点を取り戻す', f'{ok}/{n}')
 
 
+def test_scan_match_wide_yaw():
+    """
+    強い衝突の後のように、位置はほぼ合っていて向きだけ 25〜50 度ずれた自己位置を、
+    向きを広げた探し方 (sensor_fusion の reloc_wide_*: ±60 度・1.0 m・適合度 0.85) で取り戻せるか。
+    位置が 0.5〜2 m ずれた場面 (1.0 m の外) で、誤った位置を採らないことも確かめる。
+    """
+    sys.path.insert(0, SIM_SCRIPTS)
+    from course import WALLS_M, default_course
+    from scan_match import DistanceField, ScanMatcher, scan_to_points
+    import random
+    course = default_course(True)
+    matcher = ScanMatcher(DistanceField(WALLS_M, res=0.02))
+
+    def run(kind, seed, step):
+        rnd = random.Random(seed)
+        ok = wrong = amb = 0
+        for k in range(0, len(course.center), step):
+            x, y = course.center[k]
+            nx, ny = course.center[(k + 1) % len(course.center)]
+            th = math.atan2(ny - y, nx - x)
+            ang, r = _sim_scan(WALLS_M, (x, y, th), n=360, max_range=12.0)
+            pts = scan_to_points(ang, r, 12.0, stride=8)
+            pts_fine = scan_to_points(ang, r, 12.0, stride=4)
+            if kind == 'yaw':
+                e = rnd.uniform(0.0, 0.5)
+                dyaw = math.radians(rnd.choice([-1, 1]) * rnd.uniform(25.0, 50.0))
+            else:
+                e = rnd.uniform(0.5, 2.0)
+                dyaw = math.radians(rnd.uniform(-15.0, 15.0))
+            a = rnd.uniform(0.0, 2.0 * math.pi)
+            p0 = (x + e * math.cos(a), y + e * math.sin(a), th + dyaw)
+            cands = matcher.search_wide(p0, pts, pts_fine, radius_m=1.0, yaw_range=1.05)
+            (bx, by, bth), _, bfit = cands[0]
+            fit2 = cands[1][2] if len(cands) > 1 else 0.0
+            if bfit < 0.85 or bfit - fit2 < 0.15:
+                amb += 1
+            elif (math.hypot(bx - x, by - y) < 0.10
+                  and abs(math.atan2(math.sin(bth - th), math.cos(bth - th))) < math.radians(5.0)):
+                ok += 1
+            else:
+                wrong += 1
+        return ok, wrong, amb
+
+    ok, wrong, amb = run('yaw', 3, 9)
+    n = ok + wrong + amb
+    print(f'       向き 25〜50 度のずれ {n} 点: 正しく採用 {ok} / 誤って採用 {wrong} / 曖昧で保留 {amb}')
+    check(wrong == 0, '向きを広げた探し方は誤った位置を採用しない (向きのずれ)', f'{wrong} 件')
+    check(ok >= 0.9 * n, '向きを広げた探し方で 9 割以上を取り戻す', f'{ok}/{n}')
+    ok, wrong, amb = run('pos', 1, 7)
+    print(f'       位置 0.5〜2 m のずれ {ok + wrong + amb} 点: 正しく採用 {ok} / 誤って採用 {wrong} / 曖昧で保留 {amb}')
+    check(wrong == 0, '向きを広げた探し方は、探索半径の外の大きな位置のずれでも誤った位置を採用しない', f'{wrong} 件')
+
+
 # =====================================================================
 if __name__ == '__main__':
     test_gyro_drift_vs_ekf()
@@ -302,6 +355,7 @@ if __name__ == '__main__':
     test_scan_match()
     test_scan_match_rejects_bad()
     test_scan_match_wide()
+    test_scan_match_wide_yaw()
     print()
     if FAILS:
         print(f'=== {len(FAILS)} 件失敗: {FAILS} ===')

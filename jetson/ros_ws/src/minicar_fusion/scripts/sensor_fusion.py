@@ -179,6 +179,15 @@ class SensorFusion(Node):
         d('reloc_min_fit', 0.75)           # 採用する適合度
         d('reloc_fit_margin', 0.15)        # 2 番目の候補との適合度の差がこれ未満なら曖昧として捨てる
         d('reloc_min_jump_m', 0.25)        # 今の推定からこれ以上離れているときだけ飛ばす
+        d('reloc_min_dyaw_rad', 0.14)      # 位置が近くても、向きがこれ以上ずれていれば直す (約 8 度)
+        # 向きの大きなずれ用の探し方 (✎ 2026-09-28)。強い衝突の後に向きが 33 度ずれたまま 130 s 戻らなかった
+        # (3 台の sim)。上の探し方 (±20 度) では向き 25〜50 度のずれを 52 回中 16 回しか直せず、1 回は誤った
+        # 位置を採った。向きを ±60 度に広げ位置を 1.0 m に絞ると 52/52、1 回 33 ms で同じ。ただし位置が
+        # 1 m より大きくずれた場面で誤ることがあるので、適合度 0.85 以上だけ採る (位置 0.5〜2 m の 66 回で誤り 0)。
+        # 疑わしい間は、上の探し方とこれを交互に使う
+        d('reloc_wide_yaw_range_rad', 1.05)
+        d('reloc_wide_radius_m', 1.0)
+        d('reloc_wide_min_fit', 0.85)
         # 仮想の壁は、自己位置が確かなとき (通常のマッチが続けてこの回数採用され、
         # 疑いが無い) だけ置く。ずれた位置で置くと実際の走路をふさぎ、逆走の原因になる
         d('keepout_confirm_n', 3)
@@ -270,6 +279,11 @@ class SensorFusion(Node):
         self.reloc_min_fit = float(p('reloc_min_fit').value)
         self.reloc_margin = float(p('reloc_fit_margin').value)
         self.reloc_min_jump = float(p('reloc_min_jump_m').value)
+        self.reloc_min_dyaw = float(p('reloc_min_dyaw_rad').value)
+        self.reloc_wide_yaw = float(p('reloc_wide_yaw_range_rad').value)
+        self.reloc_wide_radius = float(p('reloc_wide_radius_m').value)
+        self.reloc_wide_min_fit = float(p('reloc_wide_min_fit').value)
+        self._reloc_fail = 0               # 疑わしい間に続けて採れなかった回数 (奇数回目は向きを広げる)
         self.keepout_confirm = int(p('keepout_confirm_n').value)
         self._shock_until = 0.0
         self._t_reloc = 0.0
@@ -622,10 +636,13 @@ class SensorFusion(Node):
             self._run_scan_match()
         if (self.use_match and self.matcher is not None and self.reloc_enable):
             self._apply_reloc()
-            if (ok_lidar and self.scan is not None and self._pose_doubtful(now)
+            doubtful = self._pose_doubtful(now)
+            if not doubtful:
+                self._reloc_fail = 0
+            if (ok_lidar and self.scan is not None and doubtful
                     and (now - self._t_reloc) > self.reloc_period):
                 self._t_reloc = now
-                self._start_reloc()
+                self._start_reloc(wide=(self._reloc_fail % 2 == 1))
 
         free_ahead = self.grid.free_ahead(0.0)
         clr_l, clr_r = self.grid.side_clearance()
@@ -797,8 +814,9 @@ class SensorFusion(Node):
                 or self.match_fit < self.reloc_doubt_fit
                 or now < self._shock_until)
 
-    def _start_reloc(self):
-        """広域探索を別スレッドで始める (Jetson で 100 ms 級なので制御周期を止めない)。"""
+    def _start_reloc(self, wide=False):
+        """広域探索を別スレッドで始める (Jetson で 100 ms 級なので制御周期を止めない)。
+        wide は向きの大きなずれ用 (向き ±reloc_wide_yaw_range_rad・位置 ±reloc_wide_radius_m)。"""
         with self._reloc_lock:
             if self._reloc_busy:
                 return
@@ -815,13 +833,14 @@ class SensorFusion(Node):
         def work():
             try:
                 cands = self.matcher.search_wide(
-                    pose0, pts, pts_fine, radius_m=self.reloc_radius,
-                    yaw_range=self.reloc_yaw_range)
+                    pose0, pts, pts_fine,
+                    radius_m=self.reloc_wide_radius if wide else self.reloc_radius,
+                    yaw_range=self.reloc_wide_yaw if wide else self.reloc_yaw_range)
             except Exception as e:      # noqa: BLE001
                 self.get_logger().error(f"再位置決めで例外: {e}")
                 cands = []
             with self._reloc_lock:
-                self._reloc_result = (pose0, cands)
+                self._reloc_result = (pose0, cands, wide)
                 self._reloc_busy = False
         threading.Thread(target=work, daemon=True).start()
 
@@ -834,20 +853,26 @@ class SensorFusion(Node):
             res, self._reloc_result = self._reloc_result, None
         if res is None:
             return
-        pose0, cands = res
+        pose0, cands, wide = res
         if not cands:
+            self._reloc_fail += 1
             return
         (bx, by, bth), _, bfit = cands[0]
         fit2 = cands[1][2] if len(cands) > 1 else 0.0
         dx, dy = bx - pose0[0], by - pose0[1]
         jump = math.hypot(dx, dy)
-        if bfit < self.reloc_min_fit or bfit - fit2 < self.reloc_margin:
-            return                      # 合わない / 曖昧 (平行な壁の通路など)
-        if jump < self.reloc_min_jump:
-            return                      # 今の推定で合っている
         dyaw = wrap_pi(bth - pose0[2])
+        min_fit = self.reloc_wide_min_fit if wide else self.reloc_min_fit
+        if bfit < min_fit or bfit - fit2 < self.reloc_margin:
+            self._reloc_fail += 1
+            return                      # 合わない / 曖昧 (平行な壁の通路など)
+        if jump < self.reloc_min_jump and abs(dyaw) < self.reloc_min_dyaw:
+            self._reloc_fail = 0
+            return                      # 今の推定で合っている
+        self._reloc_fail = 0
         self.get_logger().warn(
-            f"再位置決め: ({self.x:.2f},{self.y:.2f}) → ({self.x + dx:.2f},{self.y + dy:.2f}) "
+            f"再位置決め{' (向きを広げて)' if wide else ''}: ({self.x:.2f},{self.y:.2f}) → "
+            f"({self.x + dx:.2f},{self.y + dy:.2f}) "
             f"ずれ {jump:.2f} m / {math.degrees(dyaw):+.0f} 度、適合度 {bfit:.2f} (2 番目 {fit2:.2f})")
         self.x += dx
         self.y += dy
