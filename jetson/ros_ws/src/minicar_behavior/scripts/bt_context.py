@@ -73,6 +73,15 @@ class BTContext:
         d('collision_accel_th', 20.0)      # [m/s^2] 水平加速度 |a_xy| の閾値
         d('collision_min_speed', 0.4)      # [m/s] 直前 0.5 s に出ていた速度がこれ以上
         d('collision_cooldown_s', 2.0)     # 脱出完了後、再発火を抑える時間
+        # --- 脱出中はスタック状態を保持する (2026-09-28 ゴースト B3) ---
+        # 判定は毎ティック作り直すので、脱出を始めると入力が変わって解ける:
+        # 判定E は衝撃の 1 ティックだけ、判定A/B は脱出の PRESET (指令 0) で、
+        # 判定D は後退で速度が出た瞬間に False になる。保持しないと脱出が
+        # 0.1 s で打ち切られ、後退に入れないまま壁際で自動復帰をくり返した。
+        # 解くのは脱出の完了 (clear_stuck)・走行停止・この上限のとき。
+        # 上限は recovery_controller の total_timeout_s (6.0 s) より長くし、
+        # 通常は脱出側のタイムアウト (完了を返す) が先に効くようにする。
+        d('stuck_latch_max_s', 7.0)
         # --- 経路計画を使ってよいかの判定 (ヒステリシス付き) ---
         # 格子はセンサノイズで毎フレーム少し変わるので、素で判定すると
         # path_follow と反応制御が 10Hz で入れ替わり、そのたびに
@@ -106,6 +115,8 @@ class BTContext:
         self.collision_th = float(g('collision_accel_th').value)
         self.collision_min_speed = float(g('collision_min_speed').value)
         self.collision_cooldown = float(g('collision_cooldown_s').value)
+        self.stuck_latch_max = float(g('stuck_latch_max_s').value)
+        self._stuck_since = None         # 脱出に入った時刻 (保持の上限用)
         self._imu_peak = 0.0             # 前ティック以降の水平加速度の最大値
         self._imu_peak_all = 0.0         # 走行中の最大値 (閾値決めの目安ログ用)
         self._speed_hist = deque()       # (t, |v|) 直前 0.5 s
@@ -473,7 +484,21 @@ class BTContext:
             self._last_dir = 0
         self._started_prev = started
 
-        # --- 判定A: 動けと指令しているのに車輪が回っていない ---
+        # --- 脱出中は判定を作り直さずに保持する (パラメータ stuck_latch_max_s の説明) ---
+        if self.stuck:
+            if not racing:
+                self.log.info("走行停止のため脱出を中断")
+                self.clear_stuck()
+            elif now - self._stuck_since > self.stuck_latch_max:
+                self.log.error(
+                    f"脱出が {self.stuck_latch_max:.1f} s で完了しない。通常走行へ戻す")
+                self.clear_stuck()
+            else:
+                self._imu_peak = 0.0     # 脱出中の衝撃で、完了直後に再発火させない
+                self._pub_bool(self.pub_stuck, True)
+                return
+
+        # --- 判定A:動けと指令しているのに車輪が回っていない ---
         if wants_to_move and not moving:
             if self._not_moving_since is None:
                 self._not_moving_since = now
@@ -545,6 +570,7 @@ class BTContext:
             else:
                 self.log.warn(f"スタック検出: {self.stuck_reason}")
             self._pub_bool(self.pub_recovery_started, True)
+            self._stuck_since = now
         self.stuck = new_stuck
         self._pub_bool(self.pub_stuck, self.stuck)
 
