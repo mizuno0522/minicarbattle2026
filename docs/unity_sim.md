@@ -202,6 +202,8 @@ BAG=/tmp/final3_bag ./unity/race3.sh               # 青の自己位置を rosba
 ```
 
 - 青 (81): MPPI・カメラあり (矢印を読む)、黄 (82)・緑 (83): Pure Pursuit の相手役 (`YELLOW_MPPI=true` で MPPI)・カメラなし。
+  MPPI 2 台 (青・黄) + PP 1 台 (緑): `YELLOW_MPPI=true YELLOW_PROFILE=attack BLUE_PROFILE=attack ./unity/race3.sh`
+  (2026-09-29: attack 11 周・11 周、safe 10 周・10 周で自動復帰 0・0、4 本とも 2 台とも駐車成功)
   スタートはライン 1/2/3、駐車枠は P1/P2/P3。黄・緑は矢印を sim から受け取る (`arrow_sign_from_sim`、看板に向かう間だけ)
 - 信号は 1 つ: 青の sim が周回ごとに切り替え (`arrow_dir:=alternate`)、黄・緑の sim は中継の `/sim/arrow_master` に従う
   (`arrow_follow`)。3 つの sim が別々に切り替えていた
@@ -212,6 +214,28 @@ BAG=/tmp/final3_bag ./unity/race3.sh               # 青の自己位置を rosba
 - PC 1 台の負荷: 最適化 (architecture.md「CPU」) の後でロードアベレージ 17・Unity 60 FPS (`-fps`、既定 60)・録画 30 fps
 - 検証用の仕掛け: `MINICAR_YAW_KICK_AT_XY="x,y,t_min,角度deg"` (向きだけを一瞬で回し、ジャイロには出さない = 推定の向きの
   大きなずれを作る)。止まった車は位置を 2 行だけ書いたゴーストの CSV で置ける
+
+## 回帰の固定の場面 (✎ 2026-09-29)
+
+```bash
+./unity/regress.sh                     # attack と safe で全部の場面 (1 本 1〜2 分、計 20 分ほど)
+./unity/regress.sh attack slow nb      # 場面を選ぶ
+```
+
+PC だけで青 (MPPI・カメラなし) を 3 周の予選で走らせ、相手はゴースト。結果は `~/.ros/log/regress/<日時>/summary.txt`
+(`unity/regress_sum.py`: タイム・自動復帰・接触・後ろにつく/回り込み/入り直しの回数・真値の周回との一致・逆走・停止時間)。
+単独 (`solo`) との差が、1 回のやり取りあたりの損失。
+
+| 場面 | 相手 | 見るもの | 2026-09-29 (attack / safe) |
+|---|---|---|---|
+| `solo` | なし | 基準 | 35.54 / 42.12 s |
+| `slow` | ゴースト B を 0.5 倍 (遅い先行車) | 後ろで止まらず抜けるか | 39.18 / 41.41 s (対策前 51.25 / 58.02) |
+| `static` | トンネルの出口 (7.28, 3.51) に止まった車 | 横を速さを保って通れるか | 損失なし |
+| `gB` / `gB12` | ゴースト B (1.0 / 1.2 倍) | 同じ速さ・後ろから追われる | 36.02 / 42.57、38.64 / 43.71 s |
+| `nb` | ⑤の北の車線を止まった車がふさぐ | 下がって南へ入り直すか | 72.25 / 76.31 s (入り直し 3 回) |
+
+場面のゴーストは `unity/scenarios/` (止まった車は同じ位置の 2 行だけの CSV)。DDS はループバックだけの
+`unity/scenarios/cyclonedds-local.xml` (既定)。
 
 ## sim の物理・センサの直し (2026-09-28、真値なし検証で発見)
 
