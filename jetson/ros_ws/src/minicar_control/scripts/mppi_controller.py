@@ -146,6 +146,11 @@ class MppiController(ControllerBase):
         # まっすぐの条件を外し、下の左の角で曲がり始めても回り込みを続けて L1 の直線で抜き切る
         d('avoid_wide_pass_boxes', '0.0,0.5,1.9,4.9')
         d('avoid_wide_pass_offset_m', 0.6)
+        # 回り込みを始めるのは、前の車との距離が実際に縮まっているときだけ (直近 avoid_closing_window_s の
+        # 車間の減り方 [m/s])。✎ 2026-09-29: 同じ 2.5 m/s で走る前の車を、角を回る間の推定のずれで 0.65〜1.9 m/s と
+        # 見て回り込みを始め、並べずに戻るのを繰り返して L1 (駐車場の横) で蛇行した (MPPI 2 台の 3 台 safe)
+        d('avoid_pass_min_closing_mps', 0.3)
+        d('avoid_closing_window_s', 0.8)
         d('avoid_cte_frac', 0.4)       # 回り込み中の横誤差・方位の重みの倍率
         d('avoid_sigma_steer', 0.16)   # 回り込み中の操舵サンプルの標準偏差
         d('avoid_hold_s', 0.5)         # 障害物が一瞬見えなくなっても回り込みを続ける時間
@@ -253,6 +258,9 @@ class MppiController(ControllerBase):
         self.avoid_pass_speed_frac = float(g('avoid_pass_speed_frac'))
         self.avoid_pass_off_max = float(g('avoid_pass_offset_max_m'))
         self.wide_pass_off = float(g('avoid_wide_pass_offset_m'))
+        self.pass_min_closing = float(g('avoid_pass_min_closing_mps'))
+        self.closing_window = float(g('avoid_closing_window_s'))
+        self._s_hist = deque(maxlen=64)   # 同じ前の車の (時刻, 車間 s)
         self.wide_pass_boxes = []
         for b in str(g('avoid_wide_pass_boxes')).split(';'):
             v = [float(t) for t in b.split(',')] if b.strip() else []
@@ -723,12 +731,16 @@ class MppiController(ControllerBase):
         if self._obs_track is not None and now - self._obs_track[0] > self.avoid_track_hold:
             self._obs_track = None
             self._obs_fresh = True
+            self._s_hist.clear()
         if block is not None:
             if self._obs_track is not None and now > self._obs_track[0]:
                 dt = now - self._obs_track[0]
                 ds = block['s'] - self._obs_track[1]
                 # 同じ相手か: 推定速度で先読みした位置から 0.5 m 以内
-                if abs(ds - (self.obs_speed - self.speed_est) * dt) < 0.5:
+                same = abs(ds - (self.obs_speed - self.speed_est) * dt) < 0.5
+                if not same:
+                    self._s_hist.clear()
+                if same:
                     # 上側の外れ値 (差分のちらつきで 5 m/s 級が出た) は自車 +1.5 m/s で頭打ち
                     v = min(max(0.0, self.speed_est + ds / dt), self.speed_est + 1.5)
                     if self._obs_fresh:
@@ -750,6 +762,7 @@ class MppiController(ControllerBase):
                 self.obs_speed_slow = self._v_ref_now   # 回り込みの判定では「遅い」と見なさない
                 self._obs_fresh = True
             self._obs_track = (now, block['s'])
+            self._s_hist.append((now, block['s']))
         if self._block_n < self.avoid_confirm:
             block = None
         if block is not None:
@@ -839,6 +852,12 @@ class MppiController(ControllerBase):
                     if self._in_wide_pass():
                         lim = max(lim, self.wide_pass_off)          # でこぼこ道の上を通って抜ける
                     off = max(-lim, min(lim, off))
+                    if self.avoid_mode == 'pass' and side == self.avoid_side:
+                        # 回り込みの途中は寄せ先を保ち、空きが狭く見えたときだけ 1 周期 0.02 m まで中央へ戻す
+                        # (✎ 2026-09-29、ユーザー指摘)。L1 の南は駐車枠の前 (x 1.86〜5.58) だけ壁が無く、枠の短い
+                        # 仕切りが見えたり見えなかったりして空きの読みが周期ごとに 0.5〜0.9 m で揺れ、寄せ先も揺れて蛇行した
+                        prev = self.avoid_offset
+                        off = prev if abs(off) >= abs(prev) else prev + max(-0.02, min(0.02, off - prev))
                 else:
                     off = self.avoid_offset         # 空きが見えない周期は直前の寄せ先
                 mode = 'pass'
@@ -900,9 +919,17 @@ class MppiController(ControllerBase):
         相手の速度は平滑の遅い方で見る: 速く追う obs_speed は周期ごとに 0.1〜1.7 と
         ばらつき、同じ速さの相手を「遅い」と誤判定して⑤の直前で回り込んだ (v10 A 2 本目)。
         """
-        if not ((self._ahead_straight(ref) or self._in_wide_pass())
+        # 始めるのは前方がまっすぐなときだけ (⑦でこぼこ道の区間でも)。角の途中で内側から始めると、L1 に入ったところで
+        # 空きがなくなってやめ、横に 0.3〜0.4 m 振れた (✎ 2026-09-29)。縦の直線で始めた回り込みは角の内側を通って続けてよい
+        if not (self._ahead_straight(ref)
                 and self.obs_speed_slow < self.avoid_pass_speed_frac * self._v_ref_now):
             return False
+        # 距離が縮まっているか、後ろについて自車が目標より明らかに遅く抑えられているときだけ。後ろについている間は
+        # 前の車に速さを合わせるので車間は縮まらない (縮まることだけを条件にすると遅い車を抜けなくなった)
+        held_back = (self.avoid_mode == 'follow'
+                     and self.speed_est < self.avoid_pass_speed_frac * self._v_ref_now)
+        if self._closing_rate() < self.pass_min_closing and not held_back:
+            return False                        # 同じ速さの車を「遅い」と見誤った
         if self.no_pass_boxes:
             if self._dump_pose is None:
                 return False
@@ -918,6 +945,17 @@ class MppiController(ControllerBase):
                 if any(x0 <= x <= x1 and y0 <= y <= y1 for x, y in pts):
                     return False
         return True
+
+    def _closing_rate(self):
+        """同じ前の車との車間が直近 closing_window 秒で縮まった速さ [m/s]。履歴が足りなければ 0。"""
+        if not self._s_hist:
+            return 0.0
+        t1, s1 = self._s_hist[-1]
+        old = [(t, s) for t, s in self._s_hist if t1 - t >= self.closing_window]
+        if not old:
+            return 0.0
+        t0, s0 = old[-1]
+        return (s0 - s1) / (t1 - t0)
 
     def _in_wide_pass(self):
         """自車が、広く回り込んでよい区域 (⑦でこぼこ道の縦の区間〜下の左の角) にいるか。"""

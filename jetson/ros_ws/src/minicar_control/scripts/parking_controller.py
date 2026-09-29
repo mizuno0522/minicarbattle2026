@@ -101,6 +101,9 @@ class ParkingController(ControllerBase):
         d('ready_lane_band_m', 0.4)
         # --- 止める条件 ---
         d('rear_stop_m', 0.05)         # 後ろの超音波 (枠の奥で、壁に着いたとみなす)
+        # 前進 (LANE) で前の超音波がこれより近いと止まって待つ (他の車)。0.8 m 空けておけば、前の車が枠の前から
+        # 後退の S 字で入るとき後ろの超音波が塞がらず (rear_hold)、S 字の途中でも 0.45 m 以上離れている
+        d('front_stop_m', 0.80)
         d('rear_hold_m', 0.15)         # 枠の奥以外で後ろがこれより近いと止まって待つ (他の車)
         d('hold_s', 3.0)               # 待つ上限 (過ぎたら後退を続ける)
         d('stall_speed_mps', 0.03)
@@ -131,6 +134,7 @@ class ParkingController(ControllerBase):
         self.ready_yaw = float(g('ready_max_yaw_rad'))
         self.ready_band = float(g('ready_lane_band_m'))
         self.rear_stop = float(g('rear_stop_m'))
+        self.front_stop = float(g('front_stop_m'))
         self.rear_hold = float(g('rear_hold_m'))
         self.hold_s = float(g('hold_s'))
         self.stall_v = float(g('stall_speed_mps'))
@@ -144,6 +148,7 @@ class ParkingController(ControllerBase):
         self.pose = None            # (x, y, yaw)
         self.speed = 0.0
         self.rear = float('inf')
+        self.front = float('inf')
         self.slot = 1
         self.phase = RaceStatus.PHASE_IDLE
 
@@ -192,7 +197,9 @@ class ParkingController(ControllerBase):
             self._phase_subs = [
                 self.create_subscription(Odometry, '/fusion/odom', self.cb_odom, 20),
                 self.create_subscription(Range, '/sensors/sonar_rear',
-                                         lambda m: setattr(self, 'rear', m.range), self._sensor_qos)]
+                                         lambda m: setattr(self, 'rear', m.range), self._sensor_qos),
+                self.create_subscription(Range, '/sensors/sonar_front',
+                                         lambda m: setattr(self, 'front', m.range), self._sensor_qos)]
         elif not parking and self._phase_subs and msg.phase != RaceStatus.PHASE_FINISHED:
             for s in self._phase_subs:
                 self.destroy_subscription(s)
@@ -306,6 +313,13 @@ class ParkingController(ControllerBase):
                 return make_cmd(speed_mps=0.0, brake=True)
             v = min(self.v_lane, math.sqrt(max(0.0, 2.0 * self.a_dec * rest)))
             v = max(v, 0.15)
+            # 前に車 (隣の枠の前で止まって後退を待つ車など) がいれば、手前で止まって待つ (✎ 2026-09-29: MPPI 2 台の
+            # 3 台 attack で、P2 へ向かう黄が P1 の前で後退を待つ青を 2 s 押し続けた)
+            if math.isfinite(self.front):
+                gap = self.front - self.front_stop
+                if gap <= 0.0:
+                    return make_cmd(speed_mps=0.0, brake=True)
+                v = min(v, math.sqrt(2.0 * self.a_dec * gap))
             k = pursuit_curvature(x + self.ld_fwd, self.lane_y, x, y, yaw)
             return make_cmd(speed_mps=v, steer_norm=self._steer(k))
 
@@ -363,10 +377,16 @@ class ParkingController(ControllerBase):
                                 self.path[j + 1][1] - self.path[j][1])
                 j += 1
             k = pursuit_curvature(self.path[j][0], self.path[j][1], x, y, yaw)
+            if math.isfinite(self.rear) and not near_end:
+                # 後ろが近いほど遅く (後ろ 0.4 m で 0.2 m/s)。HOLD が解けた直後に、後ろについていた車へ 0.5 m/s で当たった
+                vmax_rear = max(0.10, 0.8 * (self.rear - self.rear_hold))
+            else:
+                vmax_rear = self.v_rev
             rem = sum(math.hypot(self.path[m + 1][0] - self.path[m][0],
                                  self.path[m + 1][1] - self.path[m][1])
                       for m in range(i, self.i_end))
             v = max(self.v_rev_min, min(self.v_rev, math.sqrt(2.0 * self.a_rev * max(0.0, rem))))
+            v = min(v, vmax_rear)
             return make_cmd(speed_mps=-v, steer_norm=self._steer(k))
 
         if self.state == ST_HOLD:
