@@ -1053,7 +1053,10 @@ class MppiController(ControllerBase):
         off = 0.0
         if self.gate_dir != 0:
             off += self.gate_dir * self.gate_off
-        if (now - self.t_overtake) < self.offset_timeout:
+        # 判断層 overtake_gate の横オフセットは、MPPI 自身が回り込むとき (avoid_enable) は使わない (✎ 2026-09-29)。
+        # 実機では決勝で opponent_detector の空き (LiDAR) から出たオフセットが MPPI の寄せに重なり、空きの読みは
+        # 駐車枠の仕切り板が見えたり見えなかったりして揺れる (ユーザー指摘)。sim では opponent_detector を起動しないので出ていなかった
+        if not self.avoid_enable and (now - self.t_overtake) < self.offset_timeout:
             off += self.overtake_offset
         corridor = None
         if abs(off) > 1e-6:

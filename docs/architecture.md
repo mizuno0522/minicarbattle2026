@@ -188,9 +188,10 @@ BTが `/active_controller` に名前を publish し、
 - **自己診断 → `/mppi/healthy`** solve p95 > 20 ms、N_eff 異常、入力欠落で
   False。BT の `_plan_leaf` が同じ枝で `path_follow` (Pure Pursuit) に縮退し、
   回復すれば戻る。Jetson 実測は K=96×N=15 で p95 5.1 ms。
-- **決勝** `overtake_gate` (判断層) が空き幅から横オフセット 1 本を出し、
-  MPPI がそれを追う。`overtake_controller` は `overtake_via_mppi: false`
-  のときだけ使う。
+- **決勝** `overtake_gate` (判断層) が空き幅から横オフセット 1 本を出すが、MPPI は `avoid_enable` (既定 true、
+  MPPI 自身が回り込む) のときはこれを使わない (✎ 2026-09-29。実機では opponent_detector の空き (LiDAR) が駐車枠の
+  仕切り板の見え方で揺れ、MPPI の寄せに重なってふらつく。sim は opponent_detector を起動しないので出ていなかった)。
+  `overtake_controller` は `overtake_via_mppi: false` のときだけ使う。
 - **障害物回避 (予選でも有効、9/27 夜「方針1」、⚠️ Jetson `~/ros_ws` で検証中・main 未取り込み)**
   判断層の横オフセットは使わず MPPI の中で完結させる。`mppi_core.path_obstacles` が
   局所格子の LiDAR 点 (格子値 100。事前情報・超音波・ToF は 99) を 0.15 m 太らせてつなぎ、
