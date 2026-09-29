@@ -800,8 +800,14 @@ class MppiController(ControllerBase):
             # 回り込みの途中でも、まだ並んでいない (相手が 0.2 m より前) のに前方が
             # 曲がり始めたら、すぐ後ろにつくへ戻す。コリドーを広げたまま角に入り、
             # 左上の角の外壁に当たった (ゴースト対戦 A 3 本目、2 回とも回り込み中)
+            # ⑦でこぼこ道の区間でも、曲がり始めたら回り込むのはカーブの内側からだけ。外側へ 0.6 m 寄せたまま
+            # 左下の角に入り、西の外壁に 2.6 m/s で当たった (✎ 2026-09-29、MPPI 2 台の 3 台 attack)
+            turn = 0.0 if self._ahead_straight(ref) else self._ahead_turn(ref)
+            if turn != 0.0 and self._in_wide_pass():
+                sides = [sd for sd in sides if sd[1] * turn > 0]
             abort = (self.avoid_mode == 'pass' and block['s'] > 0.2
-                     and not self._ahead_straight(ref) and not self._in_wide_pass())
+                     and not self._ahead_straight(ref)
+                     and (not self._in_wide_pass() or self.avoid_side * turn < 0))
             if self.avoid_mode == 'pass' and self._ref_in_no_pass(ref, self.no_pass_abort):
                 abort = True                       # この先が回り込まない区域 (⑤・坂道) → 後ろにつく
             if abort:
@@ -937,6 +943,15 @@ class MppiController(ControllerBase):
             pts.append((px + c * rx - s_ * ry, py + s_ * rx + c * ry))
         return any(x0 <= x <= x1 and y0 <= y <= y1
                    for x0, y0, x1, y1 in self.no_pass_boxes for x, y in pts)
+
+    def _ahead_turn(self, ref):
+        """参照線が前方 avoid_pass_straight_m で曲がる向き (+1 左 / −1 右)。"""
+        p = np.asarray(ref)
+        seg = np.diff(p, axis=0)
+        arc = np.cumsum(np.hypot(seg[:, 0], seg[:, 1]))
+        j = max(1, int(np.searchsorted(arc, self.avoid_pass_straight)))
+        ang = np.unwrap(np.arctan2(seg[:j + 1, 1], seg[:j + 1, 0]))
+        return 1.0 if ang[-1] >= ang[0] else -1.0
 
     def _ahead_straight(self, ref):
         """参照線が前方 avoid_pass_straight_m でほぼまっすぐか。"""
