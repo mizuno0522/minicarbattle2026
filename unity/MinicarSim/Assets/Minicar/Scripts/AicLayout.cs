@@ -782,25 +782,8 @@ namespace Minicar
                         Line(new Vector2(w.x0, w.y0), new Vector2(w.x1, w.y1), 1.3f);
                 Flush(color == "red" ? new Color(1f, 0.42f, 0.42f, 0.95f) : new Color(0.88f, 0.92f, 1f, 0.9f));
             }
-            // 中心線 (白)。参照線 (route.yaml) があるときは車はそちらを走るので描かない (白と橙の 2 本が紛らわしい)。
-            // 周回・セクタの判定は描画と無関係に中心線で行う
-            bool hasRef = m_Data.reference_line != null && m_Data.reference_line.Length >= 6;
-            if (!hasRef)
-                for (int s = 0; s < m_Center.Length - 1; s++) Line(m_Center[s], m_Center[s + 1], 1.6f);
-
-            Flush(Color.white);
-            // 参照線 (route.yaml)。中心線と別色 (橙) で重ねる。無ければ描かない
-            var rl = m_Data.reference_line;
-            if (rl != null && rl.Length >= 6)
-            {
-                int m = rl.Length / 2;
-                for (int s = 0; s < m; s++)
-                {
-                    int t = (s + 1) % m;
-                    Line(new Vector2(rl[s * 2], rl[s * 2 + 1]), new Vector2(rl[t * 2], rl[t * 2 + 1]), 1.4f);
-                }
-                Flush(new Color(1f, 0.70f, 0.25f, 0.95f));
-            }
+            // 中心線・参照線は描かない (✎ 2026-09-29、ユーザー: 決勝はコースが分岐し追い抜きもあるので、
+            // 1 本の線は実際の走りと合わない)。周回・セクタの判定は描画と無関係に中心線で行う
             // スタートライン (中心線の始点を横切る)
             Vector2 dir = (m_Center[1] - m_Center[0]).normalized, nrm = new Vector2(-dir.y, dir.x);
             Line(m_Center[0] - nrm * 0.30f, m_Center[0] + nrm * 0.30f, 2.6f);

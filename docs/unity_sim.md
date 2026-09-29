@@ -65,7 +65,7 @@ ros2 launch minicar_sim sim.launch.py use_lidar:=true use_camera:=true camera_ba
 
 - **実カメラ風の見た目** (2026-09-27〜、jetracer_sim から移植): `config/unity_realism.yaml` → course.json の `realism`。
   9/12 の会場の実画像から作ったカーペット・壁の赤白・環境光・周辺減光・ぼけ・自動露出・ノイズ・観戦者・床の白テープ・
-  駐車枠の P1/P2/P3 のラベル・スタートライン 1/2/3・ミニマップの参照線 (route.yaml)。`enable: false` か
+  駐車枠の P1/P2/P3 のラベル・スタートライン 1/2/3・ミニマップの参照線 (route.yaml。✎ 2026-09-29 から描かない)。`enable: false` か
   `export_unity_course.py --no-realism` で従来の見た目に戻る。カメラの幾何 (320×240) と frame_id は M-05 のまま。
   ★配信するカメラ画像の見た目も変わるので、カメラを使う設定 (camera_lane・矢印) は従来と結果が変わりうる。
 - 車体の見た目のロール・ピッチは実物並み (横 1 g で約 1.5°)。以前は 0.55°/(m/s²)・上限 6° で大きすぎた。
@@ -93,7 +93,7 @@ ros2 launch minicar_sim sim.launch.py use_lidar:=true use_camera:=true camera_ba
 |---|---|---|
 | 画面 | 2 台レースは左 = P1 (青) / 右 = P2 (黄)。1 台なら全幅。各車とも **上 = 追従視点** (車が見える)、**下 = カメラ映像** (センサカメラと同じ取付・ピッチ・画角を画面解像度で描く。自車は写さない) | `sim.yaml` のカメラ諸元 |
 | 左上 / 右上 | P1 / P2 パネル: `Auto`・`Drive` バッジ、順位 (1st/2nd)、km/h、`Lap 1/3 / 11.25s  Sec 6` | 下記 |
-| 上中央 | 円形ミニマップ (`TOP` = 北が上の固定)。走行レーンの帯・壁 (白/赤、⑤仕切りも)・白い中心線・スタートライン・車 (色つきの丸 + 進行方向の矢じり) | `course.json` の `walls` と `centerline_*` |
+| 上中央 | 円形ミニマップ (`TOP` = 北が上の固定)。走行レーンの帯・壁 (白/赤、⑤仕切りも)・スタートライン・車 (✎ 2026-09-29: 中心線・参照線は描かない。コースが分岐し追い抜きもあるので 1 本の線は実際の走りと合わない)・車 (色つきの丸 + 進行方向の矢じり) | `course.json` の `walls` と `centerline_*` |
 | 右上隅 | FPS | |
 | スタート | `Waiting for start flag...` → 5,4,3,2,1 → `GO` | `/sim/countdown` (`race_start.py` が `/run` の前に 1 秒おきに送り、`/run` と同時に 0)。スタートは 5 秒遅くなる。`race_start.py --no-countdown` で省ける |
 | ゴール | 全車が `-laps` 周 (既定 3 = 予選) を終えたら WINNER の結果表: 順位・車名・FIN・合計タイム、各周のラップタイムとベスト | 下記 |
