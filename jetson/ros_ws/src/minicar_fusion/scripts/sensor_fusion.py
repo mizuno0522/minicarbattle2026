@@ -170,6 +170,7 @@ class SensorFusion(Node):
         # 現在の推定のまわりを広く探し、一意に決まったときだけ飛ばす。
         d('reloc_enable', True)
         d('reloc_doubt_fit', 0.70)         # 適合度がこれ未満なら疑う
+        d('loc_doubt_fit', 0.55)           # /fusion/loc_doubt (MPPI が速さを抑える) を出す適合度
         d('reloc_ng_run', 3)               # 通常のマッチがこれだけ続けて不採用なら疑う
         d('reloc_shock_accel', 20.0)       # [m/s^2] 水平加速度がこれ以上 (衝突・押された) なら疑う
         d('reloc_shock_hold_s', 3.0)       # 衝撃のあと疑い続ける時間
@@ -270,6 +271,7 @@ class SensorFusion(Node):
         self.match_ng_run = 0              # 続けて不採用だった回数
         self.reloc_enable = bool(p('reloc_enable').value)
         self.reloc_doubt_fit = float(p('reloc_doubt_fit').value)
+        self.loc_doubt_fit = float(p('loc_doubt_fit').value)
         self.reloc_ng_run = int(p('reloc_ng_run').value)
         self.reloc_shock = float(p('reloc_shock_accel').value)
         self.reloc_shock_hold = float(p('reloc_shock_hold_s').value)
@@ -642,10 +644,14 @@ class SensorFusion(Node):
         if (self.use_match and self.matcher is not None and self.reloc_enable):
             self._apply_reloc()
             doubtful = self._pose_doubtful(now)
-            if doubtful != self._doubt_last or (now - self._t_doubt_pub) > 0.5:
-                self._doubt_last = doubtful
+            # 速さを抑えるのは本当に疑わしいときだけ (不採用が続く・衝撃の直後・適合度 loc_doubt_fit 未満)。
+            # 適合度 0.55〜0.70 は近くに止まった車が壁を隠すだけでも出て、⑤で 35 回も速さを抑えて遅くなった (✎ 2026-09-30)
+            strong = (self.match_ng_run >= self.reloc_ng_run or now < self._shock_until
+                      or self.match_fit < self.loc_doubt_fit)
+            if strong != self._doubt_last or (now - self._t_doubt_pub) > 0.5:
+                self._doubt_last = strong
                 self._t_doubt_pub = now
-                self.pub_doubt.publish(Bool(data=bool(doubtful)))
+                self.pub_doubt.publish(Bool(data=bool(strong)))
             if not doubtful:
                 self._reloc_fail = 0
             if (ok_lidar and self.scan is not None and doubtful

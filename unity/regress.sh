@@ -6,6 +6,7 @@
 #         static トンネル出口の止まった車 (課題 2: 横を速さを保って通れるか)
 #         gB    ゴースト B (同じ速さの先行車)   gB12  ゴースト B の 1.2 倍 (後ろから追われる)
 #         nb    ⑤狭い道の北の車線を止まった車がふさぐ (下がって南へ入り直すか)
+#         sn / sl  前を走る車が 2 周目に⑤の入口 / L1 の途中で急に止まる (事故で止まった車の代わり。追突しないか)
 #   結果: $OUT (既定 ~/.ros/log/regress/<日時>/) の summary.txt。1 本 1〜2 分。
 #   ✎ 2026-09-29: scratchpad の lrun.sh / batch_*.sh を固定のツールにした。
 #   指標: 3 周のタイム (単独との差 = 1 回のやり取りあたりの損失)、自動復帰・接触の回数、真値の周回との一致、逆走
@@ -48,6 +49,8 @@ for P in $PROFILES; do for s in $SCNS; do
     gB)     one ${P}_gB     $P $G/yellow_mppi_safe_line2_solo.csv 1.0 ;;
     gB12)   one ${P}_gB12   $P $G/yellow_mppi_safe_line2_solo.csv 1.2 ;;
     nb)     one ${P}_nb     $P $SC/block_narrow_north.csv 1.0 ;;
+    sn)     one ${P}_sn     $P $SC/stop_narrow.csv 1.0 ;;
+    sl)     one ${P}_sl     $P $SC/stop_l1.csv 1.0 ;;
     *) echo "★知らない場面 $s" ;;
   esac
 done; done
