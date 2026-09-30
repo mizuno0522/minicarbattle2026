@@ -5,7 +5,7 @@
 
 模擬する範囲:
   - 自転車モデルによる車両運動 (Tamiya M-05 相当。前輪駆動)
-  - VL53L1X x4 / HC-SR04 x2 のレイキャスト
+  - VL53L0X x4 / HC-SR04 x2 のレイキャスト
   - RPM センサ由来の車輪距離 (低μ区間ではスリップを注入)
   - IMU (ヨーレート / ピッチ / 振動 / 横加速度)
   - カメラ由来の LaneInfo と ArrowSign と /camera/brightness

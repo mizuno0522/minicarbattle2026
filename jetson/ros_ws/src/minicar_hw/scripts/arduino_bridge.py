@@ -4,7 +4,7 @@
 Arduino Nano V3 (ATmega328P) との USB シリアルブリッジ。
 
 Jetson → Arduino : ステアリング / スロットル PWM, アーム, ハートビート
-Arduino → Jetson : VL53L1X x4, HC-SR04 x2, RPM パルス, ステータス
+Arduino → Jetson : VL53L0X x4, HC-SR04 x2, RPM パルス, ステータス
 
 Arduino に載るのは測距 (ToF x4 / 超音波 x2) と RPM だけ。
 IMU (MPU-9250) とカメラ (IMX219 魚眼) は Jetson に直結しており本ノードは扱わない。
@@ -32,7 +32,7 @@ from minicar_msgs.msg import DriveCommand, VehicleStatus
 # 対応する FW: minicar_fw_2026.ino の FW_VERSION。
 # 古い FW (v3.0) は廃止した 0x19/0x1A も流してくるが、こちらは無視するので
 # 「後方45度 ToF が届かない」ではなく**バージョン不一致として警告**する。
-FW_VERSION_EXPECTED = 0x0320
+FW_VERSION_EXPECTED = 0x0330
 
 STX = 0x02
 ETX = 0x03
@@ -259,20 +259,21 @@ class ArduinoBridge(Node):
     def _handle_frame(self, ch, value):
         if ch == CH_TOF_LEFT:
             self._publish_range(self.pub_tof_l, 'tof_left', value,
-                                min_r=0.04, max_r=1.30, fov=0.47)
+                                min_r=0.04, max_r=1.30, fov=0.44)
         elif ch == CH_TOF_RIGHT:
             self._publish_range(self.pub_tof_r, 'tof_right', value,
-                                min_r=0.04, max_r=1.30, fov=0.47)
+                                min_r=0.04, max_r=1.30, fov=0.44)
         elif ch == CH_SONAR:
             self._publish_range(self.pub_sonar, 'sonar_front', value,
                                 min_r=0.02, max_r=4.00, fov=0.26,
                                 rtype=Range.ULTRASOUND)
         elif ch == CH_TOF_FL:
+            # VL53L0X の LONG_RANGE 設定で約 2m (融合の tof_fl/fr 想定・sim の DIAG_MAX と同じ)
             self._publish_range(self.pub_tof_fl, 'tof_fl', value,
-                                min_r=0.04, max_r=3.60, fov=0.47)
+                                min_r=0.04, max_r=2.00, fov=0.44)
         elif ch == CH_TOF_FR:
             self._publish_range(self.pub_tof_fr, 'tof_fr', value,
-                                min_r=0.04, max_r=3.60, fov=0.47)
+                                min_r=0.04, max_r=2.00, fov=0.44)
         elif ch == CH_SONAR_REAR:
             self._publish_range(self.pub_sonar_rear, 'sonar_rear', value,
                                 min_r=0.02, max_r=4.00, fov=0.26,

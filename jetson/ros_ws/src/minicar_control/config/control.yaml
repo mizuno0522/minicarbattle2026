@@ -89,7 +89,7 @@ wall_follow_controller:
     front_stop_distance_m: 0.2
 
     sensor_timeout_s: 0.4
-    # 固定ToF(VL53L1X)なら1.2mだが、LiDAR併用時は遠い壁も信頼できるので広め。
+    # 固定ToF(VL53L0X)なら1.2mだが、LiDAR併用時は遠い壁も信頼できるので広め。
     # ヘアピン頂点で内壁・外壁の両方を採用して両側センタリングを効かせる。
     max_valid_range_m: 2.5
 

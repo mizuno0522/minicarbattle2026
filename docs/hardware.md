@@ -15,7 +15,7 @@
 | **広域測距** | **北陽 UST-20LX** | **Jetson に Ethernet 直結。無制限部門のみ。★現物未着 (下回りは実装済み)** |
 | 前方測距 | HC-SR04 | 5V。Arduino |
 | 後方測距 | HC-SR04 | 5V。Arduino。LiDAR の死角 (後方90度) を埋める |
-| 近接測距 | **VL53L1X × 4** | 前45度×2 / 真横90度×2 (すべて前方側)。Arduino |
+| 近接測距 | **VL53L0X × 4** | 前45度×2 / 真横90度×2 (すべて前方側)。Arduino |
 | 姿勢 | MPU-9250 (地磁気センサ内蔵) | **Jetson の I2C に直結** |
 | 車輪速 | **HOBBYWING RPMセンサ** (ブラシレス用) | オープンドレイン出力。Arduino |
 
@@ -60,7 +60,7 @@ LiDAR を積まない構成でも ToF×4 + 超音波×2 + カメラだけで走�
 ### MPU-9250 を Jetson 側に付けている理由
 
 Arduino Nano (ATmega328P) は SRAM 2KB しかなく、
-VL53L1X 4個 + HC-SR04 2個 + RPM + サーボ制御で使い切りに近い
+VL53L0X 4個 + HC-SR04 2個 + RPM + サーボ制御で使い切りに近い
 (FW v3.1 実測: Flash 39% / SRAM 35%)。
 IMU を 100Hz で読んでシリアルに載せると帯域も圧迫する。
 Jetson の I2C に直結すれば `smbus2` でバースト読み出しでき、
@@ -74,14 +74,14 @@ Jetson の I2C に直結すれば `smbus2` でバースト読み出しでき、
 
 ```
                       ┌─────────────────┐
-  ToF 左前45 XSHUT ───┤ D2              ├─── A4 (SDA) ──┬── VL53L1X x4 SDA
+  ToF 左前45 XSHUT ───┤ D2              ├─── A4 (SDA) ──┬── VL53L0X x4 SDA
   ToF 右前45 XSHUT ───┤ D3              │               │  (全部並列)
-  ToF 左90   XSHUT ───┤ D4              ├─── A5 (SCL) ──┴── VL53L1X x4 SCL
+  ToF 左90   XSHUT ───┤ D4              ├─── A5 (SCL) ──┴── VL53L0X x4 SCL
   ToF 右90   XSHUT ───┤ D5   Arduino    │
               (空き) ─┤ D6    Nano V3   ├─── A0 ──── HC-SR04後 TRIG
               (空き) ─┤ D9              │
                       │                 ├─── 5V  ──── HC-SR04 VCC
-   HC-SR04前 TRIG ────┤ D7              ├─── 3.3V ──── VL53L1X VIN
+   HC-SR04前 TRIG ────┤ D7              ├─── 3.3V ──── VL53L0X VIN
    HC-SR04前 ECHO ────┤ D8  (PCINT0)    ├─── GND ──── 共通GND
    HC-SR04後 ECHO ────┤ D10 (PCINT2)    │
                       │                 │
@@ -97,7 +97,7 @@ I2C アドレスは XSHUT の並び順に `0x30`(左前45) `0x31`(右前45) `0x3
 
 ### 注意点
 
-- **VL53L1X は 4 個とも I2C に並列でぶら下げ、XSHUT で 1 本ずつ起こして
+- **VL53L0X は 4 個とも I2C に並列でぶら下げ、XSHUT で 1 本ずつ起こして
   アドレスを振る。** 全部 LOW で寝かせる → 1 本 HIGH → `0x30+i` に変更 →
   次、を順に繰り返す。既定アドレスは全個体 `0x29` なので、
   この順序を守らないと必ず衝突する。1 本欠けても残りは動く実装。

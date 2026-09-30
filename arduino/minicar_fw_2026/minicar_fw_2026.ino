@@ -4,7 +4,7 @@
  *
  *  役割:
  *    - ステアリングサーボ / ESC の PWM 出力
- *    - ToF x4 の距離計測 (すべて前方側)。VL53L1X / VL53L0X を個体ごとに自動判別
+ *    - VL53L0X x4 の距離計測 (すべて前方側)
  *        左前45度 / 右前45度 / 左90度 / 右90度
  *    - HC-SR04 x2 (前方 / 後方) の距離計測 (ノンブロッキング・交互発振)
  *    - RPM センサ (HOBBYWING ブラシレス用) のパルスカウント
@@ -17,22 +17,22 @@
  *  v3.1 で後方45度 ToF x2 を廃止した。後方を見るのは超音波 1 本だけになる
  *  (前方マウントの LiDAR も後ろ 90 度が死角なので、後退時の唯一の目)。
  *
- *  v3.2 で ToF の型番を起動時に自動判別するようにした (2026-09-30)。実機に
- *  VL53L0X が載っていたため (ID レジスタ 0xC0=0xEE / 0xC1=0xAA)。L0X の最大測距は
- *  Long 設定でも約 2m で、L1X (約 3.6m) より短い。混在していても動く。
+ *  v3.3 で ToF を VL53L0X に統一した (2026-09-30)。実機に載っているのが
+ *  VL53L0X だったため (ID レジスタ 0xC0=0xEE / 0xC1=0xAA)。v3.1 までの VL53L1X
+ *  前提では 4 本とも初期化に失敗していた。L0X の最大測距は真横 (既定設定) で
+ *  約 1.2m、45 度 (LONG_RANGE 設定) で約 2m。
  *  また I2C にタイムアウトを入れた。無い版はセンサ無電源・断線で setup が
  *  永久に止まり、VERSION すら送らなくなる (実際に踏んだ)。
  *
  *  必要ライブラリ:
  *    - Servo            (Arduino 標準)
- *    - VL53L1X          (Pololu 版: ライブラリマネージャで "VL53L1X" Pololu)
  *    - VL53L0X          (Pololu 版: ライブラリマネージャで "VL53L0X" Pololu)
  *
  *  配線:
- *    D2  : ToF 左前45度 XSHUT   (I2C 0x30)
- *    D3  : ToF 右前45度 XSHUT   (I2C 0x31)
- *    D4  : ToF 左90度   XSHUT   (I2C 0x32)
- *    D5  : ToF 右90度   XSHUT   (I2C 0x33)
+ *    D2  : VL53L0X 左前45度 XSHUT   (I2C 0x30)
+ *    D3  : VL53L0X 右前45度 XSHUT   (I2C 0x31)
+ *    D4  : VL53L0X 左90度   XSHUT   (I2C 0x32)
+ *    D5  : VL53L0X 右90度   XSHUT   (I2C 0x33)
  *    D6  : 空き (旧: 左後45度 XSHUT)
  *    D9  : 空き (旧: 右後45度 XSHUT)
  *    D7  : HC-SR04 前 TRIG
@@ -45,11 +45,11 @@
  *          決まるため、Jetson 側 pulses_per_motor_rev を実測で合わせること。
  *    D12 : ステアリングサーボ 信号
  *    D13 : ESC 信号
- *    A4  : I2C SDA (ToF x4)
+ *    A4  : I2C SDA (VL53L0X x4)
  *    A5  : I2C SCL
  *
  *  ※ HC-SR04 の ECHO は 5V。Nano は 5V ロジックのため直結可。
- *  ※ VL53L1X / VL53L0X は 3.3V モジュール。I2C レベル変換付きの基板を使うこと。
+ *  ※ VL53L0X は 3.3V モジュール。I2C レベル変換付きの基板を使うこと。
  *  ※ 4 本とも既定アドレス 0x29 で起動するので、XSHUT が配線されていないと
  *     アドレスを振り分けられない (XSHUT=LOW でも 0x29 が応答する = 未配線)。
  *  ※ 超音波 2 個は同時に鳴らすと互いの反射を拾う (クロストーク) ので、
@@ -58,12 +58,11 @@
 
 #include <Wire.h>
 #include <Servo.h>
-#include <VL53L1X.h>
 #include <VL53L0X.h>
 
 // ============================ 設定 ==================================
 
-#define FW_VERSION            0x0320   // v3.2 (ToF x4 L1X/L0X 自動判別 / 超音波 x2)
+#define FW_VERSION            0x0330   // v3.3 (VL53L0X x4 / 超音波 x2)
 
 // --- ピン定義 ---
 // ToF の XSHUT。配列の並びは TOF_* の index と一致させること。
@@ -151,19 +150,16 @@ Servo steering;
 // ToF の並び (PIN_XSHUT / TOF_CH と対応させる)
 enum { TOF_FL = 0, TOF_FR, TOF_L, TOF_R, TOF_N };
 // 添字 TOF_N は XSHUT が効かない個体 (後述の「はぐれ」) を一時的に置く枠
-VL53L1X tof[TOF_N + 1];
-VL53L0X tof0[TOF_N + 1];
+VL53L0X tof[TOF_N + 1];
 bool    tof_ok[TOF_N] = { false, false, false, false };
-// 個体ごとの型番 (起動時に判別)。TOF_NONE は初期化失敗。
-enum { TOF_NONE = 0, TOF_L1X, TOF_L0X };
-uint8_t tof_kind[TOF_N + 1] = { TOF_NONE, TOF_NONE, TOF_NONE, TOF_NONE, TOF_NONE };
+// 初期化できた個体か (添字 TOF_N ははぐれ個体の枠)
+bool    tof_found[TOF_N + 1] = { false, false, false, false, false };
 static const uint8_t TOF_ADDR_STRAY = 0x3F;   // はぐれ個体の退避先
 static const uint8_t TOF_CH[TOF_N] = {
   CH_TOF_FL, CH_TOF_FR, CH_TOF_LEFT, CH_TOF_RIGHT
 };
-// 45 度センサは経路が長いので Long モード (L1X 最大約 3.6m / L0X 約 2m)、
-// 真横は Short (L1X 最大 1.3m / L0X 既定設定で約 1.2m、外光に強い)。
-// 狭い道の壁は真横で見るので Short が適する。
+// 45 度センサは経路が長いので LONG_RANGE 設定 (感度を上げて約 2m)、
+// 真横は既定設定 (約 1.2m だが外光に強い)。狭い道の壁は真横で見るので既定が適する。
 static const bool TOF_LONG[TOF_N] = { true, true, false, false };
 
 // 受信ステートマシン
@@ -273,39 +269,30 @@ ISR(PCINT0_vect) {
 static bool isVL53L0X();
 static bool present29();
 
-// 0x29 にいる個体を判別・初期化して addr へ移し、枠 k に入れる。測距はまだ始めない。
-static uint8_t tofInitAt(uint8_t k, uint8_t addr) {
-  if (isVL53L0X()) {
-    tof0[k].setTimeout(100);
-    if (!tof0[k].init()) return TOF_NONE;
-    tof0[k].setAddress(addr);
-    return TOF_L0X;
-  }
+// 0x29 にいる個体を初期化して addr へ移し、枠 k に入れる。測距はまだ始めない。
+// VL53L0X の ID でなければ (配線違い・別のデバイス) 触らずに失敗とする。
+static bool tofInitAt(uint8_t k, uint8_t addr) {
+  if (!isVL53L0X()) return false;
   tof[k].setTimeout(100);
-  if (!tof[k].init()) return TOF_NONE;
+  if (!tof[k].init()) return false;
   tof[k].setAddress(addr);
-  return TOF_L1X;
+  return true;
 }
 
-// 枠 i の個体に位置 i の設定 (Long/Short) を入れて連続測距を始める。
+// 枠 i の個体に位置 i の設定を入れて連続測距を始める。
 // 4 本を 10ms 間隔で順に読むので、1 本あたりの更新は 40ms。
 // タイミングバジェットはそれより短くしておく。
 static void tofStart(uint8_t i) {
-  if (tof_kind[i] == TOF_L0X) {
-    if (TOF_LONG[i]) {
-      // Pololu の LONG_RANGE 例と同じ設定 (感度を上げて約 2m まで)
-      tof0[i].setSignalRateLimit(0.1);
-      tof0[i].setVcselPulsePeriod(VL53L0X::VcselPeriodPreRange, 18);
-      tof0[i].setVcselPulsePeriod(VL53L0X::VcselPeriodFinalRange, 14);
-    }
-    tof0[i].setMeasurementTimingBudget(33000);
-    tof0[i].startContinuous(40);
-  } else if (tof_kind[i] == TOF_L1X) {
-    tof[i].setDistanceMode(TOF_LONG[i] ? VL53L1X::Long : VL53L1X::Short);
-    tof[i].setMeasurementTimingBudget(33000);
-    tof[i].startContinuous(40);
+  tof_ok[i] = tof_found[i];
+  if (!tof_ok[i]) return;
+  if (TOF_LONG[i]) {
+    // Pololu の LONG_RANGE 例と同じ設定 (感度を上げて約 2m まで)
+    tof[i].setSignalRateLimit(0.1);
+    tof[i].setVcselPulsePeriod(VL53L0X::VcselPeriodPreRange, 18);
+    tof[i].setVcselPulsePeriod(VL53L0X::VcselPeriodFinalRange, 14);
   }
-  tof_ok[i] = (tof_kind[i] != TOF_NONE);
+  tof[i].setMeasurementTimingBudget(33000);
+  tof[i].startContinuous(40);
 }
 
 static void initToF() {
@@ -329,30 +316,26 @@ static void initToF() {
   // (2026-09-30 実機: 左90度の XSHUT が効かなかった)。放っておくと次に起こした
   // 個体と同じ 0x29 に並び、アドレス変更が 2 台同時に効いて値が混ざる。
   // 先に退避アドレスへ移しておき、どの位置かは後で消去法で決める。
-  uint8_t stray = TOF_NONE;
-  if (present29()) stray = tofInitAt(TOF_N, TOF_ADDR_STRAY);
-  tof_kind[TOF_N] = stray;
+  bool stray = present29() && tofInitAt(TOF_N, TOF_ADDR_STRAY);
 
   uint8_t n_fail = 0, fail_i = 0;
   for (uint8_t i = 0; i < TOF_N; i++) {
     digitalWrite(PIN_XSHUT[i], HIGH);
     delay(20);
-    tof_kind[i] = present29() ? tofInitAt(i, 0x30 + i) : TOF_NONE;
-    if (tof_kind[i] == TOF_NONE) { n_fail++; fail_i = i; }
+    tof_found[i] = present29() && tofInitAt(i, 0x30 + i);
+    if (!tof_found[i]) { n_fail++; fail_i = i; }
   }
   // 起こしても現れなかった位置が 1 つだけなら、そこがはぐれ個体の位置。
   // 2 つ以上だと区別できない (はぐれが複数いると退避先で重なっている) ので使わない。
-  if (stray != TOF_NONE && n_fail == 1) {
+  if (stray && n_fail == 1) {
     tof[fail_i] = tof[TOF_N];
-    tof0[fail_i] = tof0[TOF_N];
-    tof_kind[fail_i] = stray;
+    tof_found[fail_i] = true;
   }
   for (uint8_t i = 0; i < TOF_N; i++) tofStart(i);
 }
 
-// 既定アドレス 0x29 にいるのが VL53L0X か。L0X の ID レジスタは 8 ビット番地の
-// 0xC0=0xEE / 0xC1=0xAA。読むだけで書き込まないので L1X に当てても害はない
-// (逆に L1X の 16 ビット番地で読むと L0X のレジスタ 0x01 を書き換えてしまう)。
+// 既定アドレス 0x29 にいるのが VL53L0X か。ID レジスタは 8 ビット番地の
+// 0xC0=0xEE / 0xC1=0xAA。読むだけで書き込まない。
 static uint8_t readReg8At29(uint8_t reg) {
   Wire.beginTransmission(0x29);
   Wire.write(reg);
@@ -498,25 +481,16 @@ static void pollSerial(uint32_t now) {
 // ========================= センサ更新 ===============================
 
 // 新しい測定があれば *mm に入れて true (無効な測定は 0xFFFF)。無ければ false。
-// どちらの型番もブロックしない (L0X の readRangeContinuousMillimeters は
-// 測定完了まで待つので使わず、割り込み状態を見てから読む)。
+// readRangeContinuousMillimeters は測定完了まで待つ (ブロックする) ので使わず、
+// 割り込み状態を見てから読む。
 static bool readToF(uint8_t i, uint16_t *mm) {
-  if (tof_kind[i] == TOF_L1X) {
-    if (!tof[i].dataReady()) return false;
-    *mm = tof[i].read(false);
-    if (tof[i].timeoutOccurred() ||
-        tof[i].ranging_data.range_status != VL53L1X::RangeValid) {
-      *mm = 0xFFFF;
-    }
-    return true;
-  }
-  VL53L0X &t = tof0[i];
+  VL53L0X &t = tof[i];
   if ((t.readReg(VL53L0X::RESULT_INTERRUPT_STATUS) & 0x07) == 0) return false;
   // 範囲状態 (bit6:3) 11 = 有効。8190/8191 は「対象なし」の印
   uint8_t st = (t.readReg(VL53L0X::RESULT_RANGE_STATUS) >> 3) & 0x0F;
   uint16_t r = t.readReg16Bit(VL53L0X::RESULT_RANGE_STATUS + 10);
   t.writeReg(VL53L0X::SYSTEM_INTERRUPT_CLEAR, 0x01);
-  *mm = (st == 11 && r < 8190) ? r : 0xFFFF;
+  *mm = (st == 11 && r < 8190 && !t.timeoutOccurred()) ? r : 0xFFFF;
   return true;
 }
 

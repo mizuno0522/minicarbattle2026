@@ -94,8 +94,8 @@ BTが `/active_controller` に名前を publish し、
 | `/camera/image_raw` | `sensor_msgs/Image` | camera_node | bgr8, 既定 640×360 @30Hz (BestEffort) |
 | `/camera/brightness` | `Float32` | camera_node | 平均輝度 0-255。トンネル判定用 |
 | `/camera/exposure_profile` | `String` | zone_estimator | `normal`/`tunnel`/`bright` |
-| `/sensors/tof_left` `/tof_right` | `sensor_msgs/Range` | arduino_bridge | VL53L1X 真横90度。無効値は `+inf` |
-| `/sensors/tof_fl` `/tof_fr` | `sensor_msgs/Range` | arduino_bridge | VL53L1X 前方45度 (ヘアピンの先読み) |
+| `/sensors/tof_left` `/tof_right` | `sensor_msgs/Range` | arduino_bridge | VL53L0X 真横90度。無効値は `+inf` |
+| `/sensors/tof_fl` `/tof_fr` | `sensor_msgs/Range` | arduino_bridge | VL53L0X 前方45度 (ヘアピンの先読み) |
 | `/sensors/sonar_front` | `sensor_msgs/Range` | arduino_bridge | HC-SR04 前方 |
 | `/sensors/sonar_rear` | `sensor_msgs/Range` | arduino_bridge | HC-SR04 後方 |
 | `/scan` | `sensor_msgs/LaserScan` | urg_node | 北陽 UST-20LX。270度/0.25度/40Hz (無制限部門) |

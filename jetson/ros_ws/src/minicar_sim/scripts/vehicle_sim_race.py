@@ -14,7 +14,7 @@ race_relay が /sim/rival_state (相手の /sim/render_state) として届ける
 相手の姿勢は /sim/rival_state (race_relay で相手の /sim/render_state を中継、またはゴースト ghost_replay.py)。
 足したもの (2026-09-27):
   - 車どうしの衝突 (車体に収まる 4 円、剛体の衝撃を半分ずつ。中継の遅れとヨーレートを補った相手の予測)
-  - 相手の車体を LiDAR・超音波 (HC-SR04 ±15°)・ToF (VL53L1X ±13.5°) に写す (壁より手前で、ビーム高さが車体に入るとき)
+  - 相手の車体を LiDAR・超音波 (HC-SR04 ±15°)・ToF (VL53L0X ±12.5°) に写す (壁より手前で、ビーム高さが車体に入るとき)
   - /opponent_info を LiDAR の検出 (相手に当たった光線) から作る (真値の位置は使わない)。
     2026-09-28 から既定では出さない: 実機では Jetson の検出ノードが /scan から作るので、sim だけの近道になる。
     RIVAL_OPPONENT_INFO=1 のときだけ出す (自車速は /odom = 車両側の推定から。sim の真値は使わない)
@@ -54,8 +54,8 @@ class VehicleSimCC(base.VehicleSim):
         # この範囲に入っていれば相手が写る (壁と同じ考え方)
         self.declare_parameter('rival_body_bottom_m', 0.015)
         self.declare_parameter('rival_body_top_m', 0.13)
-        # 測距センサの視野 (片側の半角) [deg]。VL53L1X は全幅 27°、HC-SR04 は実効 ±15°
-        self.declare_parameter('tof_half_fov_deg', 13.5)
+        # 測距センサの視野 (片側の半角) [deg]。VL53L0X は全幅 25°、HC-SR04 は実効 ±15°
+        self.declare_parameter('tof_half_fov_deg', 12.5)
         self.declare_parameter('sonar_half_fov_deg', 15.0)
         # /opponent_info は LiDAR の検出から作る: 相手に当たった光線が min_hits 本以上で検出、
         # stable_scans スキャン続けば stable (実機の検出器と同じ扱い)
@@ -304,7 +304,7 @@ class VehicleSimCC(base.VehicleSim):
         return float(np.min(r_all[m])) if np.any(m) else float('inf')
 
     def publish_sensors(self):
-        """後方超音波 (と LiDAR 無し構成の前方超音波・ToF) に相手を写す。仕様の視野 (VL53L1X ±13.5°、
+        """後方超音波 (と LiDAR 無し構成の前方超音波・ToF) に相手を写す。仕様の視野 (VL53L0X ±12.5°、
         HC-SR04 ±15°) の中に、壁より手前で相手の車体があればその距離を返す。"""
         self._cone = None
         extra, _ = self._rival_segments()

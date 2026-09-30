@@ -159,7 +159,7 @@ ros2 topic echo /scan --once | head -20
 
 Arduino IDE のライブラリマネージャで以下を導入:
 
-- **VL53L1X** (作者: Pololu)
+- **VL53L0X** (作者: Pololu)
 
 IDE では `Servo` と `Wire` は標準で入っている。
 
@@ -180,7 +180,7 @@ export PATH=$HOME/bin:$PATH
 arduino-cli config init
 arduino-cli core update-index
 arduino-cli core install arduino:avr
-arduino-cli lib install VL53L1X Servo    # ★ cli では Servo も明示的に要る
+arduino-cli lib install VL53L0X Servo    # ★ cli では Servo も明示的に要る
 ```
 
 ```bash
@@ -342,7 +342,7 @@ python3 jetson/ros_ws/src/minicar_behavior/scripts/test_tree.py
 | `カメラを開けませんでした` | 他プロセスが CSI を掴んでいる。`sudo systemctl restart nvargus-daemon` |
 | `シリアルポートを開けません` | `dialout` グループに入っていない / ポート名が違う |
 | `I2C 読み出し失敗` | `sudo i2cdetect -y -r 1` で 0x68 が見えるか確認。配線とプルアップ |
-| VL53L1X が片方だけ動く | XSHUT の配線ミス。起動順序でアドレスを振っているので D2〜D5 を確認 (D6/D9 は v3.1 で空きピン) |
+| VL53L0X が一部だけ動く | XSHUT の配線ミス。起動順序でアドレスを振っているので D2〜D5 を確認 (D6/D9 は v3.1 で空きピン) |
 | 車が全く動かない | `ros2 topic echo /vehicle_status` で `armed` と `failsafe` を確認。`failsafe: true` なら指令が届いていない |
 | 車が起動直後に暴れる | `hw_params.yaml` の `throttle_neutral_us` がずれている |
 | `/lane_info` が常に `valid: false` | BEV 未較正か床色閾値。`debug_view:=true` で確認 |
