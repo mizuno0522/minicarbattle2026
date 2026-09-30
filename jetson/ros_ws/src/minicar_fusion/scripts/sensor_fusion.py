@@ -382,6 +382,11 @@ class SensorFusion(Node):
                              history=QoSHistoryPolicy.KEEP_LAST)
         self.create_subscription(Bool, '/odom/reset', self.cb_reset, latched)
         self.pub_state = self.create_publisher(FusionState, '/fusion/state', 20)
+        # 自己位置が疑わしい (再位置決めを回している) 間 True。変わったときと 0.5 s ごと。MPPI が速さを抑える
+        # (✎ 2026-09-30: 他の車に押された後、自己位置が 1.8 m ずれたまま 2.9 m/s で逆向きに走って壁に当たった)
+        self.pub_doubt = self.create_publisher(Bool, '/fusion/loc_doubt', 10)
+        self._doubt_last = None
+        self._t_doubt_pub = 0.0
         self.pub_map = self.create_publisher(OccupancyGrid, '/fusion/local_map', 1)
 
         self.create_timer(1.0 / self.rate, self.update)
@@ -637,6 +642,10 @@ class SensorFusion(Node):
         if (self.use_match and self.matcher is not None and self.reloc_enable):
             self._apply_reloc()
             doubtful = self._pose_doubtful(now)
+            if doubtful != self._doubt_last or (now - self._t_doubt_pub) > 0.5:
+                self._doubt_last = doubtful
+                self._t_doubt_pub = now
+                self.pub_doubt.publish(Bool(data=bool(doubtful)))
             if not doubtful:
                 self._reloc_fail = 0
             if (ok_lidar and self.scan is not None and doubtful

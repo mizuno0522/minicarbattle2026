@@ -150,6 +150,9 @@ class MppiController(ControllerBase):
         # 車間の減り方 [m/s])。✎ 2026-09-29: 同じ 2.5 m/s で走る前の車を、角を回る間の推定のずれで 0.65〜1.9 m/s と
         # 見て回り込みを始め、並べずに戻るのを繰り返して L1 (駐車場の横) で蛇行した (MPPI 2 台の 3 台 safe)
         d('avoid_pass_min_closing_mps', 0.3)
+        # 自己位置が疑わしい間 (/fusion/loc_doubt) と、解けてから loc_doubt_hold_s は、速さをこれまでに抑える (0 で無効)
+        d('loc_doubt_speed_mps', 1.2)
+        d('loc_doubt_hold_s', 0.5)
         d('avoid_closing_window_s', 0.8)
         d('avoid_cte_frac', 0.4)       # 回り込み中の横誤差・方位の重みの倍率
         d('avoid_sigma_steer', 0.16)   # 回り込み中の操舵サンプルの標準偏差
@@ -259,6 +262,9 @@ class MppiController(ControllerBase):
         self.avoid_pass_off_max = float(g('avoid_pass_offset_max_m'))
         self.wide_pass_off = float(g('avoid_wide_pass_offset_m'))
         self.pass_min_closing = float(g('avoid_pass_min_closing_mps'))
+        self.loc_doubt_speed = float(g('loc_doubt_speed_mps'))
+        self.loc_doubt_hold = float(g('loc_doubt_hold_s'))
+        self._doubt_until = 0.0
         self.closing_window = float(g('avoid_closing_window_s'))
         self._s_hist = deque(maxlen=64)   # 同じ前の車の (時刻, 車間 s)
         self.wide_pass_boxes = []
@@ -290,6 +296,12 @@ class MppiController(ControllerBase):
             yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
             self._dump_pose = (m.pose.pose.position.x, m.pose.pose.position.y, yaw)
         self.create_subscription(Odometry, '/fusion/odom', _cb, 10)   # LiDAR で補正した自己位置
+        def _cb_doubt(m):
+            if m.data:
+                if self._now() > self._doubt_until:
+                    self.get_logger().info(f"自己位置が疑わしい → {self.loc_doubt_speed:.1f} m/s まで")
+                self._doubt_until = self._now() + self.loc_doubt_hold
+        self.create_subscription(Bool, '/fusion/loc_doubt', _cb_doubt, 10)
         # 回り込みを始めない区域 'x0,y0,x1,y1;...' (自車か障害物が入っていれば後ろにつく)
         self.no_pass_boxes = []
         for b in str(g('avoid_no_pass_boxes')).split(';'):
@@ -567,6 +579,8 @@ class MppiController(ControllerBase):
             vf = getattr(self, '_v_follow_now', None)
             if vf is not None:
                 v = min(v, max(0.0, vf))
+            if self.loc_doubt_speed > 0.0 and self._now() < self._doubt_until:
+                v = min(v, self.loc_doubt_speed)
         self.v_cmd_prev = v
         steer = float(res.steer_rad)
         if self.steer_ema > 0.0:

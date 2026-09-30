@@ -359,6 +359,12 @@ class VehicleSim(Node):
         self._spin_xy = None
         self._spin_w = 0.0
         self._spin_until = -1.0
+        # 位置の飛び (検証用): MINICAR_POS_KICK_AT_XY="x,y,t_min,dx,dy" [m、地図の向き]。車輪・IMU には出さない
+        # = 他の車に押されて自己位置がずれた状態を作る (✎ 2026-09-30、N4 の検証)
+        self._pos_kick = None
+        _pk = os.environ.get('MINICAR_POS_KICK_AT_XY', '')
+        if _pk:
+            self._pos_kick = tuple(float(v) for v in _pk.split(','))
         # 向きの飛び (検証用): MINICAR_YAW_KICK_AT_XY="x,y,t_min,角度deg"
         self._yaw_kick = None
         _yk = os.environ.get('MINICAR_YAW_KICK_AT_XY', '')
@@ -1090,6 +1096,12 @@ class VehicleSim(Node):
             self._spin_xy = None
         # 向きの飛び (検証用、✎ 2026-09-28): 実際の向きだけを一瞬で回し、ジャイロには出さない。
         # 自己位置の推定の向きがちょうど角度ぶんずれた状態を作り、取り直しで戻れるかを見る
+        if self._pos_kick is not None and self.sim_time >= self._pos_kick[2] \
+                and math.hypot(self.x - self._pos_kick[0], self.y - self._pos_kick[1]) < 0.30:
+            self.x += self._pos_kick[3]
+            self.y += self._pos_kick[4]
+            self.get_logger().warn(f'位置の飛び注入 → ({self.x:.2f},{self.y:.2f}) (車輪・IMU には出さない)')
+            self._pos_kick = None
         if self._yaw_kick is not None and self.sim_time >= self._yaw_kick[2] \
                 and math.hypot(self.x - self._yaw_kick[0], self.y - self._yaw_kick[1]) < 0.30:
             self.yaw = math.atan2(math.sin(self.yaw + math.radians(self._yaw_kick[3])),
