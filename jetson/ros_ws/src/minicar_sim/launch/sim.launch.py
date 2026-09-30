@@ -59,6 +59,7 @@ VEHICLE_ARGS = {
     'profile': 'safe',
     'vehicle': 'm05',
     'qualify_laps': '3',
+    'final_duration_s': '180.0',
     'use_camera': 'false',
     'fusion': 'true',
     'camera_lane': 'off',

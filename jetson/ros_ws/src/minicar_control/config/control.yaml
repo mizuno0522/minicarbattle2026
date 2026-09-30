@@ -177,9 +177,10 @@ parking_controller:
     end_dx_m: -0.23                # 止める後軸の x (枠の中心から)
     lane_speed_mps: 0.8
     lane_decel_mps2: 2.5
-    reverse_speed_mps: 0.50        # 後退の最高 (終点の手前は残りに合わせて落とす)
+    reverse_speed_mps: 0.50        # 後退の最高 (S 字の前半。終点の手前は残りに合わせて落とす)
     reverse_min_speed_mps: 0.18
     reverse_decel_mps2: 0.40
+    reverse_second_speed_mps: 0.30 # S 字の後半 (変曲点から後)。✎ 2026-09-30: 0.5 m/s では切り返しで舵が追いつかず枠の奥の壁まで下がりすぎた
     ready_from_m: 3.5              # 停止点のこれだけ手前から引き継げる
     ready_to_m: 1.2                # 停止点のこれより手前でないと止まれない
     rear_stop_m: 0.05

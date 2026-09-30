@@ -87,11 +87,17 @@ class ParkingController(ControllerBase):
         # --- 速さ ---
         d('lane_speed_mps', 0.8)
         d('lane_decel_mps2', 2.5)      # 停止点までに止まる減速度
+        # 減速の応答の遅れ [s]。停止点までの残りから「今の速さ × 遅れ」を引いてからブレーキを掛け始める。
+        # ✎ 2026-09-30: 2.5 m/s 前後で引き継ぐと、停止点を 0.22〜0.39 m 行き過ぎていた
+        d('lane_brake_lag_s', 0.35)
         # ✎ 2026-09-29: 一定 0.30 m/s では S 字 (約 1.6 m) に 5 s 以上かかっていた (動画の分析の課題 4)。
         # 最高 0.5 m/s で下がり、終点までの残りに合わせて reverse_min_speed_mps まで落とす
         d('reverse_speed_mps', 0.50)
         d('reverse_min_speed_mps', 0.18)
         d('reverse_decel_mps2', 0.40)
+        # S 字の後半 (変曲点から後) の後退の上限。切り返しで舵が追いつかず枠の奥の壁まで下がりすぎた (✎ 2026-09-30、
+        # 0.5 m/s で 16 回中 4 回。一定 0.30 m/s の頃は一度も無かった)
+        d('reverse_second_speed_mps', 0.30)
         d('lookahead_fwd_m', 0.6)
         d('lookahead_rev_m', 0.30)
         # --- 引き継ぎの範囲 (停止点からの手前距離) ---
@@ -101,9 +107,22 @@ class ParkingController(ControllerBase):
         d('ready_lane_band_m', 0.4)
         # --- 止める条件 ---
         d('rear_stop_m', 0.05)         # 後ろの超音波 (枠の奥で、壁に着いたとみなす)
-        # 前進 (LANE) で前の超音波がこれより近いと止まって待つ (他の車)。0.8 m 空けておけば、前の車が枠の前から
-        # 後退の S 字で入るとき後ろの超音波が塞がらず (rear_hold)、S 字の途中でも 0.45 m 以上離れている
-        d('front_stop_m', 0.80)
+        # 前進 (LANE) で前の超音波がこれより近いと止まって待つ (他の車)。バンパーの間が 0.8 m 空いていれば、前の車が
+        # 枠の前から後退の S 字で入るとき後ろの超音波が塞がらず (rear_hold)、S 字の途中でも 0.29 m 以上離れている。
+        # ✎ 2026-09-30: 0.80 → 1.10。sim の超音波は後軸から測る (実機はバンパー、差 0.30 m) ので、0.80 ではバンパーの間が
+        # 約 0.4 m になり、前の車の後退と互いに待って 2 台とも駐車タイムアウトになった (夜間 66 本中 13 本)
+        d('front_stop_m', 1.10)
+        d('max_end_shift_m', 0.50)
+        # 前の車に近すぎる (front_stop − backoff_margin 未満) まま backoff_wait_s 止まっていたら、まっすぐ下がって空ける
+        # (✎ 2026-09-30: 後ろの車が 2 m/s 近くで駐車に入って前の車の真後ろで止まり、前の車は後ろが近くて後退できず、
+        # 互いに待って 45 s でタイムアウトした)
+        d('backoff_margin_m', 0.25)
+        d('backoff_wait_s', 1.0)
+        d('backoff_max_m', 0.60)
+        d('backoff_speed_mps', 0.20)
+        # 後退を始める前に、後ろから車が近づいている (後ろの超音波が rear_start_m 未満で 0.5 s に 0.1 m 以上縮む) 間は待つ
+        # (最長 hold_s)。S 字の前半は車の前が L1 の車線側へ振れ、横を通り過ぎる車と当たった (✎ 2026-09-30)
+        d('rear_start_m', 1.2)     # 停止点を行き過ぎたら、そのぶん止める位置を東へずらす上限 (枠 1.24 m・車 0.40 m)
         d('rear_hold_m', 0.15)         # 枠の奥以外で後ろがこれより近いと止まって待つ (他の車)
         d('hold_s', 3.0)               # 待つ上限 (過ぎたら後退を続ける)
         d('stall_speed_mps', 0.03)
@@ -119,14 +138,19 @@ class ParkingController(ControllerBase):
         self.R = float(g('turn_radius_m'))
         self.end_y = float(g('end_y_m'))
         self.end_dx = float(g('end_dx_m'))
+        self.max_end_shift = float(g('max_end_shift_m'))
+        self.end_shift = 0.0
         self.L = float(g('wheelbase_m'))
         self.max_steer = float(g('max_steer_rad'))
         self.steer_scale = float(g('steer_norm_per_rad'))
         self.v_lane = float(g('lane_speed_mps'))
         self.a_dec = float(g('lane_decel_mps2'))
+        self.brake_lag = float(g('lane_brake_lag_s'))
         self.v_rev = float(g('reverse_speed_mps'))
         self.v_rev_min = float(g('reverse_min_speed_mps'))
         self.a_rev = float(g('reverse_decel_mps2'))
+        self.v_rev2 = float(g('reverse_second_speed_mps'))
+        self.i_mid = 0
         self.ld_fwd = float(g('lookahead_fwd_m'))
         self.ld_rev = float(g('lookahead_rev_m'))
         self.ready_from = float(g('ready_from_m'))
@@ -135,6 +159,14 @@ class ParkingController(ControllerBase):
         self.ready_band = float(g('ready_lane_band_m'))
         self.rear_stop = float(g('rear_stop_m'))
         self.front_stop = float(g('front_stop_m'))
+        self.rear_start = float(g('rear_start_m'))
+        self._rear_hist = []
+        self.backoff_margin = float(g('backoff_margin_m'))
+        self.backoff_wait = float(g('backoff_wait_s'))
+        self.backoff_max = float(g('backoff_max_m'))
+        self.backoff_v = float(g('backoff_speed_mps'))
+        self._t_close = None
+        self._backoff_x0 = None
         self.rear_hold = float(g('rear_hold_m'))
         self.hold_s = float(g('hold_s'))
         self.stall_v = float(g('stall_speed_mps'))
@@ -184,6 +216,20 @@ class ParkingController(ControllerBase):
         self.pose = (msg.pose.pose.position.x, msg.pose.pose.position.y, yaw)
         self.speed = msg.twist.twist.linear.x
 
+    def cb_rear(self, msg):
+        self.rear = msg.range
+        now = self._now()
+        self._rear_hist.append((now, msg.range))
+        while self._rear_hist and now - self._rear_hist[0][0] > 0.6:
+            self._rear_hist.pop(0)
+
+    def _rear_approaching(self):
+        """後ろから何かが近づいているか (rear_start_m 未満で、0.5 s に 0.1 m 以上縮んだ)。"""
+        if not (math.isfinite(self.rear) and self.rear < self.rear_start) or len(self._rear_hist) < 2:
+            return False
+        old = [r for t, r in self._rear_hist if self._rear_hist[-1][0] - t >= 0.4]
+        return bool(old) and math.isfinite(old[-1]) and old[-1] - self.rear > 0.1
+
     def cb_slot(self, msg: UInt8):
         if 1 <= msg.data <= len(self.slot_cx):
             self.slot = int(msg.data)
@@ -196,8 +242,7 @@ class ParkingController(ControllerBase):
         if parking and not self._phase_subs:
             self._phase_subs = [
                 self.create_subscription(Odometry, '/fusion/odom', self.cb_odom, 20),
-                self.create_subscription(Range, '/sensors/sonar_rear',
-                                         lambda m: setattr(self, 'rear', m.range), self._sensor_qos),
+                self.create_subscription(Range, '/sensors/sonar_rear', self.cb_rear, self._sensor_qos),
                 self.create_subscription(Range, '/sensors/sonar_front',
                                          lambda m: setattr(self, 'front', m.range), self._sensor_qos)]
         elif not parking and self._phase_subs and msg.phase != RaceStatus.PHASE_FINISHED:
@@ -220,7 +265,7 @@ class ParkingController(ControllerBase):
         return math.acos(max(-1.0, min(1.0, c)))
 
     def _x_end(self):
-        return self._cx() + self.end_dx
+        return self._cx() + self.end_dx + self.end_shift
 
     def _x_stop(self):
         """前進で止まる点 (後退の S 字の始まり) = 終点 + 2R sin θ。"""
@@ -240,6 +285,7 @@ class ParkingController(ControllerBase):
         first = [(2 * mx - x, 2 * my - y) for x, y in reversed(second)]             # 始点 → 変曲点
         tail = [(xe - 0.03 * k, ye) for k in range(1, 11)]   # 先まで伸ばして追従点が尽きないように
         self.i_end = len(first) + len(second) - 2
+        self.i_mid = len(first) - 1
         return first + second[1:] + tail
 
     def _ready_now(self):
@@ -281,6 +327,9 @@ class ParkingController(ControllerBase):
         if not self.engaged:
             self.engaged = True
             self.t_engage = self._now()
+            self.end_shift = 0.0
+            self._t_close = None
+            self._backoff_x0 = None
             self.path = self._make_path()
             self.t_stall = None
             self._done(False)
@@ -300,6 +349,9 @@ class ParkingController(ControllerBase):
         now = self._now()
         if now - self.t_engage > self.total_timeout:
             self.get_logger().warn("駐車タイムアウト。その場で停止します")
+            s = String()
+            s.data = 'TIMEOUT'                  # race_manager が失敗として記録する (✎ 2026-09-30)
+            self.pub_state.publish(s)
             self._goto(ST_DONE)
             self._done(True)
             return make_cmd(throttle_norm=0.0, disarm=True)
@@ -311,13 +363,31 @@ class ParkingController(ControllerBase):
             if rest <= 0.02:
                 self._goto(ST_STOP)
                 return make_cmd(speed_mps=0.0, brake=True)
-            v = min(self.v_lane, math.sqrt(max(0.0, 2.0 * self.a_dec * rest)))
-            v = max(v, 0.15)
+            rest_eff = rest - max(0.0, self.speed) * self.brake_lag
+            v = min(self.v_lane, math.sqrt(max(0.0, 2.0 * self.a_dec * rest_eff)))
+            v = max(v, 0.15) if rest_eff > 0.0 else 0.0
             # 前に車 (隣の枠の前で止まって後退を待つ車など) がいれば、手前で止まって待つ (✎ 2026-09-29: MPPI 2 台の
             # 3 台 attack で、P2 へ向かう黄が P1 の前で後退を待つ青を 2 s 押し続けた)
+            if self._backoff_x0 is not None:
+                # 下がって前の車との間を空けている途中
+                clear = math.isfinite(self.rear) and self.rear < self.rear_hold
+                if (not math.isfinite(self.front) or self.front >= self.front_stop
+                        or self._backoff_x0 - x >= self.backoff_max or clear):
+                    self._backoff_x0 = None
+                    self._t_close = None
+                    return make_cmd(speed_mps=0.0, brake=True)
+                return make_cmd(speed_mps=-self.backoff_v, steer_norm=0.0)
             if math.isfinite(self.front):
                 gap = self.front - self.front_stop
                 if gap <= 0.0:
+                    too_close = self.front < self.front_stop - self.backoff_margin and abs(self.speed) < self.stop_v
+                    if not too_close:
+                        self._t_close = None
+                    elif self._t_close is None:
+                        self._t_close = now
+                    elif now - self._t_close > self.backoff_wait:
+                        self._backoff_x0 = x
+                        self.get_logger().info(f"駐車: 前の車に近すぎる ({self.front:.2f} m)。下がって空ける")
                     return make_cmd(speed_mps=0.0, brake=True)
                 v = min(v, math.sqrt(2.0 * self.a_dec * gap))
             k = pursuit_curvature(x + self.ld_fwd, self.lane_y, x, y, yaw)
@@ -325,11 +395,24 @@ class ParkingController(ControllerBase):
 
         if self.state == ST_STOP:
             if abs(self.speed) < self.stop_v and t > 0.2:
+                # 停止点を行き過ぎたら (高速で引き継ぐと 0.2 m ほど)、S 字を今の位置から始められるよう止める位置を東へずらす。
+                # 行き過ぎた位置から元の S 字へ戻ると、そのぶん後ろの車の方へ下がる (✎ 2026-09-30)
+                over = x - (self._x_end() + 2.0 * self.R * math.sin(self._theta()))
+                if over > 0.02:
+                    self.end_shift += min(over, self.max_end_shift - self.end_shift)
+                    self.path = self._make_path()
+                    self.get_logger().info(f"駐車: 停止点を {over:.2f} m 行き過ぎた → 止める位置を東へ {self.end_shift:.2f} m ずらす")
                 self._goto(ST_PRESET)
             return make_cmd(speed_mps=0.0, brake=True)
 
         if self.state == ST_PRESET:
+            if self._rear_approaching() and t < self.preset_t + self.hold_s:
+                if not getattr(self, '_warned_rear', False):
+                    self._warned_rear = True
+                    self.get_logger().info(f"駐車: 後ろから車が近づいている ({self.rear:.2f} m)。後退を待つ")
+                return make_cmd(speed_mps=0.0, brake=True, steer_norm=self._steer(-1.0 / self.R))
             if t > self.preset_t:
+                self._warned_rear = False
                 self.t_stall = None
                 self._goto(ST_REVERSE)
             return make_cmd(speed_mps=0.0, brake=True, steer_norm=self._steer(-1.0 / self.R))
@@ -387,6 +470,8 @@ class ParkingController(ControllerBase):
                       for m in range(i, self.i_end))
             v = max(self.v_rev_min, min(self.v_rev, math.sqrt(2.0 * self.a_rev * max(0.0, rem))))
             v = min(v, vmax_rear)
+            if i >= self.i_mid:
+                v = min(v, self.v_rev2)
             return make_cmd(speed_mps=-v, steer_norm=self._steer(k))
 
         if self.state == ST_HOLD:

@@ -199,6 +199,7 @@ ros2 launch minicar_sim sim.launch.py use_lidar:=true use_camera:=true camera_ba
 RECORD=~/Videos/final3.mp4 ./unity/race3.sh        # 録画 (カウントダウンから)
 MODE=qualify LAPS=3 ./unity/race3.sh               # 予選の 3 周
 BAG=/tmp/final3_bag ./unity/race3.sh               # 青の自己位置を rosbag に (真値は race3_pose_81.csv)
+FINAL_S=30 ./unity/race3.sh                        # 決勝を 30 s にして駐車のフェーズを早く試す (3 台が近いまま駐車に入る)
 ```
 
 - 青 (81): MPPI・カメラあり (矢印を読む)、黄 (82)・緑 (83): Pure Pursuit の相手役 (`YELLOW_MPPI=true` で MPPI)・カメラなし。

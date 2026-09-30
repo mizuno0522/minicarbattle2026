@@ -78,6 +78,7 @@ class RaceManager(Node):
         self.last_lap_time = 0.0
         self.best_lap_time = 0.0
         self.parking_completed = False
+        self.parking_timeout = False
         self.recovery_count = 0
         self.arrow_bonus = 0
 
@@ -90,6 +91,10 @@ class RaceManager(Node):
         self.create_subscription(Float32, '/last_lap_time', self.cb_lap_time, 10)
         self.create_subscription(Float64, '/distance', self.cb_distance, 10)
         self.create_subscription(Bool, '/behavior/parking_done', self.cb_parking, 10)
+        # 駐車の制御器の状態。TIMEOUT なら done が来ても失敗として記録する (✎ 2026-09-30: タイムアウトで枠の外に
+        # 止まっても「駐車成功 (+2 周)」と記録していた)
+        self.parking_timeout = False
+        self.create_subscription(String, '/behavior/parking_state', self.cb_parking_state, 10)
         self.create_subscription(Bool, '/behavior/recovery_started',
                                  self.cb_recovery, 10)
         self.create_subscription(ZoneState, '/zone_state', self.cb_zone, 10)
@@ -140,6 +145,10 @@ class RaceManager(Node):
 
     def cb_distance(self, msg: Float64):
         self.distance = msg.data
+
+    def cb_parking_state(self, msg):
+        if msg.data == 'TIMEOUT':
+            self.parking_timeout = True
 
     def cb_parking(self, msg: Bool):
         if msg.data and not self.parking_completed:
@@ -234,7 +243,7 @@ class RaceManager(Node):
                 self.phase = RaceStatus.PHASE_FINISHED
                 self.get_logger().info(
                     f"=== 決勝終了 {self.lap_count}周 "
-                    f"駐車{'成功(+2周)' if self.parking_completed else '失敗'} "
+                    f"駐車{'成功(+2周)' if self.parking_completed and not self.parking_timeout else '失敗'} "
                     f"矢印ボーナス候補 {self.arrow_bonus}回 "
                     f"自動復帰 {self.recovery_count}回 ==="
                 )
@@ -255,7 +264,7 @@ class RaceManager(Node):
         m.start_lane = int(self.start_lane)
         m.arrow_bonus_count = int(self.arrow_bonus)
         m.recovery_count = int(self.recovery_count)
-        m.parking_completed = bool(self.parking_completed)
+        m.parking_completed = bool(self.parking_completed and not self.parking_timeout)
 
         if self.mode == RaceStatus.MODE_FINAL:
             if self.phase == RaceStatus.PHASE_PARKING and self.parking_start_time:

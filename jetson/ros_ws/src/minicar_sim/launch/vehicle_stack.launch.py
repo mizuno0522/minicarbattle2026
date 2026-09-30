@@ -111,6 +111,8 @@ def generate_launch_description():
                                           '空なら behavior.yaml の値 (race.launch.py と同じ)'),
         DeclareLaunchArgument('qualify_laps', default_value='3',
                               description='予選モードの周回数 (検証で 6 等に増やせる)'),
+        DeclareLaunchArgument('final_duration_s', default_value='180.0',
+                              description='決勝の走行時間 [s] (検証で短くして駐車のフェーズを早く試す)'),
         DeclareLaunchArgument('use_camera', default_value='false',
                               description='true=合成カメラ配信＋本物のarrow_detector等をsim内で検証'),
         DeclareLaunchArgument('fusion', default_value='true',
@@ -253,7 +255,9 @@ def generate_launch_description():
                                       'start_lane': ParameterValue(
                                           LaunchConfiguration('start_lane'), value_type=int),
                                       'qualify_laps': ParameterValue(
-                                          qualify_laps, value_type=int)}]),
+                                          qualify_laps, value_type=int),
+                                      'final_duration_s': ParameterValue(
+                                          LaunchConfiguration('final_duration_s'), value_type=float)}]),
         OpaqueFunction(function=_bt_node),
     ])
 
