@@ -150,6 +150,21 @@ class MppiController(ControllerBase):
         # 車間の減り方 [m/s])。✎ 2026-09-29: 同じ 2.5 m/s で走る前の車を、角を回る間の推定のずれで 0.65〜1.9 m/s と
         # 見て回り込みを始め、並べずに戻るのを繰り返して L1 (駐車場の横) で蛇行した (MPPI 2 台の 3 台 safe)
         d('avoid_pass_min_closing_mps', 0.3)
+        # 止まった車を避ける (N11、✎ 2026-09-30、ユーザー「止まるんじゃなくて避ける対応が必要」): 前の車の見積もり (速く追う方) が
+        # avoid_static_speed_mps 未満なら止まった車とみなし (avoid_static_hold_s 保つ)、走っている車のための回り込みの条件 (前方が
+        # まっすぐ・車間が縮まる・回り込まない区域・⑤の区間) を外して空きの足りる側から避ける。仕切りのある狭い車線と坂道
+        # (avoid_static_no_pass_boxes) は横へ抜けられないので止まる
+        d('avoid_static_speed_mps', 0.3)
+        d('avoid_static_hold_s', 1.5)
+        d('avoid_static_no_pass_boxes', '2.5,4.6,5.0,6.2;5.8,2.7,7.2,3.9')
+        # ⑤とその手前 (右上の角〜入口) で後ろにつくときは前の車と等速: 速さ ≤ 前の車 + narrow_follow_gain × 車間の余り
+        # (N6、ユーザー「狭い道は前の相手と等速の方が良さそう」。2.9 m/s のまま入って、中で止まりかけた車に当たった)
+        d('narrow_follow_gain', 0.8)
+        # ⑤の手前 (仕切りの先端より東) で止まった車を避けるときは、抜ける側の車線へ参照線を乗り換え (/route/lane_swap)、
+        # 1.8 m/s までで抜ける。参照線が北の車線のまま南側を 2.85 m/s で抜け、戻る途中で仕切りの先端に当たった (✎ 2026-09-30)
+        d('static_pass_speed_mps', 1.8)
+        d('static_lane_swap_boxes', '4.96,4.6,7.8,6.2')
+        d('narrow_follow_boxes', '2.5,4.6,10.4,6.2')
         # 自己位置が疑わしい間 (/fusion/loc_doubt) と、解けてから loc_doubt_hold_s は、速さをこれまでに抑える (0 で無効)
         d('loc_doubt_speed_mps', 1.2)
         d('loc_doubt_hold_s', 0.5)
@@ -262,6 +277,22 @@ class MppiController(ControllerBase):
         self.avoid_pass_off_max = float(g('avoid_pass_offset_max_m'))
         self.wide_pass_off = float(g('avoid_wide_pass_offset_m'))
         self.pass_min_closing = float(g('avoid_pass_min_closing_mps'))
+        self.static_v = float(g('avoid_static_speed_mps'))
+        self.static_hold = float(g('avoid_static_hold_s'))
+        self._static_until = 0.0
+        def _boxes(txt):
+            out = []
+            for b in str(txt).split(';'):
+                v = [float(t) for t in b.split(',') if t.strip()]
+                if len(v) == 4:
+                    out.append((min(v[0], v[2]), min(v[1], v[3]), max(v[0], v[2]), max(v[1], v[3])))
+            return out
+        self.static_no_pass = _boxes(g('avoid_static_no_pass_boxes'))
+        self.narrow_follow_gain = float(g('narrow_follow_gain'))
+        self.narrow_follow_boxes = _boxes(g('narrow_follow_boxes'))
+        self.static_pass_speed = float(g('static_pass_speed_mps'))
+        self.static_swap_boxes = _boxes(g('static_lane_swap_boxes'))
+        self._static_swap_done = 0.0
         self.loc_doubt_speed = float(g('loc_doubt_speed_mps'))
         self.loc_doubt_hold = float(g('loc_doubt_hold_s'))
         self._doubt_until = 0.0
@@ -372,6 +403,7 @@ class MppiController(ControllerBase):
         # BT が「前の車を待っている」のをスタックと取り違えないため、と、狭い道で前の車が止まったままの
         # ときにもう一方の車線へ入り直すため。変わったときと 0.1 s ごと
         self.pub_follow = self.create_publisher(Float32MultiArray, '/mppi/follow_state', 10)
+        self.pub_lane_swap = self.create_publisher(Int8, '/route/lane_swap', 10)
         self._follow_pub_t = 0.0
         self._follow_last = None
         self.pub_diag = self.create_publisher(Float32MultiArray,
@@ -812,6 +844,12 @@ class MppiController(ControllerBase):
         mode, v_follow, off = '', None, None
         if block is not None:
             narrow = (self.zone is not None and self.zone.zone == ZoneState.ZONE_NARROW)
+            # 速く追う見積もりとゆっくり追う見積もりの両方が遅く、しっかり見えているときだけ (遅い車 (1.2 m/s) の見積もりが一瞬
+            # 0.3 を切っただけで止まった車とみなし、条件を外した回り込みを 7 回始めて当たった)
+            if (abs(self.obs_speed) < self.static_v and self.obs_speed_slow < self.static_v
+                    and self._block_n >= 2 * self.avoid_confirm):
+                self._static_until = now + self.static_hold
+            static = now < self._static_until and not self._in_boxes(self.static_no_pass, block)
             # 空きの見積もりは周期ごとにちらつく。いま回り込み中の側は条件を緩めて続ける
             need = {1: self.avoid_pass_gap, -1: self.avoid_pass_gap}
             if self.avoid_mode == 'pass':
@@ -822,7 +860,7 @@ class MppiController(ControllerBase):
             overlap = block['lat_lo'] < 0.12 and block['lat_hi'] > -0.12
             if self.avoid_mode != 'pass' and block['s'] < self.avoid_pass_min_s and overlap:
                 sides = []
-            if self.avoid_mode != 'pass' and not self._pass_worth(ref, block):
+            if self.avoid_mode != 'pass' and not static and not self._pass_worth(ref, block):
                 sides = []
             # 回り込みの途中でも、まだ並んでいない (相手が 0.2 m より前) のに前方が
             # 曲がり始めたら、すぐ後ろにつくへ戻す。コリドーを広げたまま角に入り、
@@ -832,16 +870,16 @@ class MppiController(ControllerBase):
             turn = 0.0 if self._ahead_straight(ref) else self._ahead_turn(ref)
             if turn != 0.0 and self._in_wide_pass():
                 sides = [sd for sd in sides if sd[1] * turn > 0]
-            abort = (self.avoid_mode == 'pass' and block['s'] > 0.2
+            abort = (self.avoid_mode == 'pass' and not static and block['s'] > 0.2
                      and not self._ahead_straight(ref)
                      and (not self._in_wide_pass() or self.avoid_side * turn < 0))
-            if self.avoid_mode == 'pass' and self._ref_in_no_pass(ref, self.no_pass_abort):
+            if self.avoid_mode == 'pass' and not static and self._ref_in_no_pass(ref, self.no_pass_abort):
                 abort = True                       # この先が回り込まない区域 (⑤・坂道) → 後ろにつく
             if abort:
                 sides = []
-            want = 'pass' if (sides and not narrow) else 'follow'
+            want = 'pass' if (sides and (not narrow or static)) else 'follow'
             # 回り込み ⇄ 後ろにつく は、違う判断が続いたときだけ切り替える
-            if narrow or abort:
+            if (narrow and not static) or abort:
                 self._want_n = 0                   # ⑤狭い道・角の手前ではすぐ後ろにつく (待たない)
             elif self.avoid_mode in ('pass', 'follow') and want != self.avoid_mode:
                 self._want_n += 1
@@ -876,6 +914,12 @@ class MppiController(ControllerBase):
                     off = self.avoid_offset         # 空きが見えない周期は直前の寄せ先
                 mode = 'pass'
                 self.avoid_side, self.avoid_offset = side, off
+                self._pass_static_until = now + 1.0 if static else getattr(self, '_pass_static_until', 0.0)
+                if static and self._in_boxes(self.static_swap_boxes, None) and now - self._static_swap_done > 5.0:
+                    # 西へ走るので左 = 南の車線 (+1 = 左の分岐) / 右 = 北 (−1 = 本線)
+                    self._static_swap_done = now
+                    self.pub_lane_swap.publish(Int8(data=1 if side > 0 else -1))
+                    self.get_logger().info(f"止まった車を{'左' if side > 0 else '右'}から避ける → 参照線をその側の車線へ")
                 self.avoid_until = now + self.avoid_hold
             else:
                 mode = 'follow'
@@ -893,6 +937,10 @@ class MppiController(ControllerBase):
                 # 止まっている車の推定速度が差分のちらつきで 0.2〜0.7 m/s になり、車間がなくなっても
                 # その速さで押し続けてぶつかっていた (⑤で止まった車の後ろ、18 回接触)
                 v_follow = self.obs_speed * min(1.0, d / 0.3) + math.sqrt(2.0 * decel * d)
+                if self._in_boxes(self.narrow_follow_boxes, None) and self.obs_speed >= self.static_v:
+                    # ⑤とその手前では、走っている前の車と等速 (車間の余りの分だけ速く、追いつかない)。止まった車は通常の減速
+                    # (止まった車にも掛けると近づくのが遅くなり、⑤をふさがれた場面が 1 周 2 s 遅くなった)
+                    v_follow = min(v_follow, max(0.0, self.obs_speed) + self.narrow_follow_gain * d)
         elif self.avoid_mode == 'pass' and now < self.avoid_until:
             mode, off = 'pass', self.avoid_offset     # 一瞬見えなくなっても続ける
         if mode != self.avoid_mode:
@@ -925,6 +973,8 @@ class MppiController(ControllerBase):
             self.pub_follow.publish(Float32MultiArray(data=follow))
         if mode != 'pass':
             caps = []
+        elif now < getattr(self, '_pass_static_until', 0.0):
+            v_follow = self.static_pass_speed      # 止まった車の横を抜ける間 (狭い所なので速さを抑える)
         return caps, v_follow, off
 
     def _pass_worth(self, ref, block=None):
@@ -970,6 +1020,17 @@ class MppiController(ControllerBase):
             return 0.0
         t0, s0 = old[-1]
         return (s0 - s1) / (t1 - t0)
+
+    def _in_boxes(self, boxes, block):
+        """自車 (と障害物) がどれかの箱に入っているか。"""
+        if not boxes or self._dump_pose is None:
+            return False
+        px, py, pyaw = self._dump_pose
+        pts = [(px, py)]
+        if block is not None:
+            c, s_ = math.cos(pyaw), math.sin(pyaw)
+            pts.append((px + c * block['x'] - s_ * block['y'], py + s_ * block['x'] + c * block['y']))
+        return any(x0 <= x <= x1 and y0 <= y <= y1 for x0, y0, x1, y1 in boxes for x, y in pts)
 
     def _in_wide_pass(self):
         """自車が、広く回り込んでよい区域 (⑦でこぼこ道の縦の区間〜下の左の角) にいるか。"""
