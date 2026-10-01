@@ -578,6 +578,10 @@ class VehicleSim(Node):
 
         self.create_subscription(DriveCommand, '/actuator_cmd', self.cb_cmd, 10)
         self.create_subscription(Bool, '/odom/reset', self.cb_reset, LATCHED)
+        # 置き直し (✎ 2026-10-02、DRBFM 6-G): 審判の回収・手動復帰の「持ち上げて置く」を sim で作るため。
+        # [s_m, lateral_m, yaw_offset_rad(省略可), v0(省略可)] で参照中心線の弧長・横位置へ瞬間移動する。
+        # 走行系には何も知らせない (自己位置は古いまま = 実機と同じ条件)。レース・予選では使わない
+        self.create_subscription(Float64MultiArray, '/sim/teleport', self.cb_teleport, 10)
 
         self.create_timer(self.dt, self.step)
         self.create_timer(0.05, self.publish_sensors)
@@ -651,6 +655,31 @@ class VehicleSim(Node):
         self.cmd_throttle = msg.throttle_norm
         self.cmd_steer = msg.steer_norm
         self.armed = not msg.disarm
+
+    def cb_teleport(self, msg: Float64MultiArray):
+        """参照中心線の弧長 s・横位置 lat へ置き直す (速度 0・舵 0・接触の回転 0)。"""
+        d = list(msg.data)
+        if len(d) < 2:
+            return
+        c, cum = self.course.center, self.course.cum_len
+        s0 = float(d[0]) % self.course.total_length
+        i = min(int(np.searchsorted(cum, s0, side='right')) - 1, len(c) - 2)
+        f = (s0 - cum[i]) / max(1e-9, cum[i + 1] - cum[i])
+        self.x = float(c[i][0] + f * (c[i + 1][0] - c[i][0]))
+        self.y = float(c[i][1] + f * (c[i + 1][1] - c[i][1]))
+        self.yaw = math.atan2(c[i + 1][1] - c[i][1], c[i + 1][0] - c[i][0])
+        lat = float(d[1])
+        self.x -= lat * math.sin(self.yaw)
+        self.y += lat * math.cos(self.yaw)
+        if len(d) >= 3:
+            self.yaw += float(d[2])
+        self.v = float(d[3]) if len(d) >= 4 else 0.0
+        self.steer = 0.0
+        self._a_x_prev = 0.0
+        self._wall_w = 0.0
+        self.cmd_throttle = 0.0
+        self.cmd_steer = 0.0
+        self.get_logger().info(f"teleport: s={s0:.2f} lat={lat:+.2f} → ({self.x:.2f}, {self.y:.2f}, {math.degrees(self.yaw):.0f}°)")
 
     def cb_reset(self, msg: Bool):
         if msg.data:
