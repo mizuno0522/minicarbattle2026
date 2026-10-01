@@ -52,6 +52,9 @@ class BTContext:
         # 見かけ上の振動スタック誤検出を抑える。低μ区間や発進直後の誤発火対策。
         d('progress_min_delta_m', 0.20)
         d('data_timeout_s', 0.6)
+        # MPPI の「不健全」がこれだけ続いたら縮退する (✎ 2026-10-02、N1)。矢印ゲートに入る瞬間 (参照線の作り直し) に 1 回だけ
+        # 不健全が出て、判断の 8% で 0.2 s だけ PP へ切り替わっていた。MPPI 自身の本当の不健全 (計算の遅れなど) は 2 s 続く
+        d('mppi_unhealthy_grace_s', 0.3)
         # 他車追走中はスタック発火をこの秒数だけ遅らせる
         d('opponent_stuck_grace_s', 1.2)
         # 指令速度に関係なく「走行中なのに止まったまま」を掴む。
@@ -129,6 +132,8 @@ class BTContext:
         self.osc_count = int(g('oscillation_count').value)
         self.progress_delta = float(g('progress_min_delta_m').value)
         self.data_timeout = float(g('data_timeout_s').value)
+        self.mppi_grace = float(g('mppi_unhealthy_grace_s').value)
+        self._mppi_bad_since = None
         self.opponent_stuck_grace = float(g('opponent_stuck_grace_s').value)
         self.deadlock_time = float(g('deadlock_time_s').value)
         self._deadlock_since = None
@@ -330,15 +335,23 @@ class BTContext:
         self.turnaround_done = bool(msg.data)
 
     def _cb_mppi_health(self, msg):
+        was_ok = self.mppi_health
         self.mppi_health = bool(msg.data)
         self.mppi_health_time = time.monotonic()
+        if self.mppi_health:
+            self._mppi_bad_since = None
+        elif self._mppi_bad_since is None:
+            # 直前まで健全だったときだけ猶予する (起動直後など一度も健全でないときは待たない)
+            self._mppi_bad_since = self.mppi_health_time if was_ok else -1e9
 
     @property
     def mppi_usable(self):
         """MPPI が使えるか (自己診断 True かつ途絶していない)。"""
-        return (self.mppi_health
-                and (time.monotonic() - self.mppi_health_time)
-                < self.data_timeout)
+        now = time.monotonic()
+        fresh = (now - self.mppi_health_time) < self.data_timeout
+        brief = (self._mppi_bad_since is not None and self.mppi_health_time > 0.0
+                 and now - self._mppi_bad_since < self.mppi_grace)
+        return fresh and (self.mppi_health or brief)
 
     def _cb_fusion(self, msg):
         if self._too_old(msg.header):
