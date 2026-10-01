@@ -251,7 +251,10 @@ LiDAR スキャンマッチ (壁地図) ──┘        │                    
 - **カメラの対地速度** (lane_detector の BEV 位相相関) は走行に使わない (`/camera_debug/perception/ground_speed`)。
   トンネル内は画像が取れず、速いと 1 フレームのずれが測れる範囲を超えてほぼ 0 を出す。
 - **カメラの役目**: 予選はデバッグ録画だけ (`camera_for_driving:=false`、race.launch が mode:=qualify で設定。
-  検出器の出力は `/camera_debug/`)。決勝で走行に入るのは `/arrow_sign`・`/opponent_info`・`/parking_target` だけ。
+  検出器の出力は `/camera_debug/`)。決勝で走行に入るのは `/arrow_sign` (矢印) と `/camera/brightness` (トンネル) だけ。
+  ✎ 2026-10-01: 決勝でも `/lane_info`・`/opponent_info`・`/parking_target` は `/camera_debug/` へ (perception.launch の
+  `camera_lane_driving`・`camera_opponent_driving`、既定 false)。sim で他車の検出は 0%、走路の検出は真値との相関 0.06〜0.12 で、
+  評価されないまま MPPI・自己位置・BT に入っていた (docs/final3_logic_tree.md)。駐車は地図で行うので枠の検出は記録だけ
 
 以前 (〜9/27) は sim が真値の `/odom`・対地速度・ピッチを車両スタックに渡していたので、上の穴はどれも sim では見えていなかった。
 sim は `truth_topics:=false` (既定) で真値を `/sim/odom_truth`・`/sim/distance_truth` (採点・表示専用) にだけ出し、
