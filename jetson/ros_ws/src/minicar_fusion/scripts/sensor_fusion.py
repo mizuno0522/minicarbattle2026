@@ -85,6 +85,13 @@ def sim_scripts_dir():
     return None
 
 
+def _stride(step_rad, increment):
+    """角度の間引き幅 [rad] → LaserScan の添字の間引き (0 以下は間引かない)。"""
+    if step_rad <= 0.0 or increment <= 0.0:
+        return 1
+    return max(1, int(round(step_rad / increment)))
+
+
 def yaw_to_quat(yaw):
     return Quaternion(w=math.cos(yaw * 0.5), x=0.0, y=0.0, z=math.sin(yaw * 0.5))
 
@@ -127,7 +134,12 @@ class SensorFusion(Node):
         d('tof_hit_radius_m', 0.04)
         d('sonar_hit_radius_m', 0.10)      # 超音波はビームが広い
         d('lidar_hit_radius_m', 0.03)
-        d('lidar_stride', 3)
+        # 間引きは点数ではなく角度で指定する (実機 UST-20LX-H01 は 0.125度、
+        # sim は 0.5度 と解像度が違っても同じ意味になるように)。
+        # 空きのレイ掃引は重いので粗く、当たった点は安いので全点 (0 = 間引かない)。
+        d('lidar_free_step_deg', 1.5)
+        d('lidar_hit_step_deg', 0.0)
+        d('scan_match_step_deg', 1.0)      # 照合は点数 x 343 姿勢で効くので粗め
         # LiDAR の取付位置 (base_link 基準)。実機は車体前方マウントなので、
         # /scan をそのまま車体中心の点群として扱うと格子も地図照合も
         # このぶん前後にずれる。sim は車体中心から射出しているので 0。
@@ -222,7 +234,9 @@ class SensorFusion(Node):
         self.tof_r = float(p('tof_hit_radius_m').value)
         self.sonar_r = float(p('sonar_hit_radius_m').value)
         self.lidar_r = float(p('lidar_hit_radius_m').value)
-        self.lidar_stride = int(p('lidar_stride').value)
+        self.lidar_free_step = math.radians(float(p('lidar_free_step_deg').value))
+        self.lidar_hit_step = math.radians(float(p('lidar_hit_step_deg').value))
+        self.match_step = math.radians(float(p('scan_match_step_deg').value))
         self.lidar_mx = float(p('lidar_mount_x_m').value)
         self.lidar_my = float(p('lidar_mount_y_m').value)
         self.lidar_myaw = float(p('lidar_mount_yaw_rad').value)
@@ -594,9 +608,11 @@ class SensorFusion(Node):
             s = self.scan
             angles = s.angle_min + np.arange(len(s.ranges)) * s.angle_increment
             self.grid.add_scan(angles, np.asarray(s.ranges, float),
-                               s.range_max, self.lidar_r, self.lidar_stride,
+                               s.range_max, self.lidar_r,
+                               _stride(self.lidar_free_step, s.angle_increment),
                                self.lidar_mx, self.lidar_my, self.lidar_myaw,
-                               min_range=float(s.range_min))
+                               min_range=float(s.range_min),
+                               hit_stride=_stride(self.lidar_hit_step, s.angle_increment))
             n_sources += 1
         if ok_tof:
             for name, (ang, dist, mx) in self.ranges.items():
@@ -796,7 +812,7 @@ class SensorFusion(Node):
         angles = s.angle_min + np.arange(len(s.ranges)) * s.angle_increment
         pts = scan_to_points(angles, np.asarray(s.ranges, float),
                              s.range_max, min_range=max(0.05, s.range_min),
-                             stride=4,
+                             stride=_stride(self.match_step, s.angle_increment),
                              origin_x=self.lidar_mx, origin_y=self.lidar_my,
                              mount_yaw=self.lidar_myaw)
         pose0 = (self.x, self.y, self.ekf.yaw)
@@ -841,8 +857,13 @@ class SensorFusion(Node):
         kw = dict(min_range=max(0.05, s.range_min), origin_x=self.lidar_mx,
                   origin_y=self.lidar_my, mount_yaw=self.lidar_myaw)
         rng = np.asarray(s.ranges, float)
-        pts = scan_to_points(angles, rng, s.range_max, stride=8, **kw)
-        pts_fine = scan_to_points(angles, rng, s.range_max, stride=4, **kw)
+        # 間引きは角度で (sim 0.5度で stride 8/4 だったのと同じ 4度/2度)。点数で書くと
+        # 実機 UST-20LX-H01 (0.125度) では 4 倍の点になり、探索も 4 倍遅くなる
+        inc = s.angle_increment
+        pts = scan_to_points(angles, rng, s.range_max,
+                             stride=_stride(math.radians(4.0), inc), **kw)
+        pts_fine = scan_to_points(angles, rng, s.range_max,
+                                  stride=_stride(math.radians(2.0), inc), **kw)
         pose0 = (self.x, self.y, self.ekf.yaw)
 
         def work():

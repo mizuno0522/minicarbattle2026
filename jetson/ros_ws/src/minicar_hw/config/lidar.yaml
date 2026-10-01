@@ -8,6 +8,12 @@
 # UST-10LX を使う場合もこの設定のまま差し替え可能 (270度 / 0.25度 /
 # 1081点 / 40Hz / Ethernet は共通)。違うのは最大測距距離 (10m / 20m) だけ。
 #
+# ★ 2026-09-30 着の現物は UST-20LX-H01 (S/N H1842441, FW 2.23)。
+#   旧版と違い 0.125度 / 2161点 で出てくる (SCIP PP: ARES 2880, AMAX 2160)。
+#   全点をそのまま流し (cluster: 1)、融合側は角度 [deg] で間引く
+#   (minicar_fusion/config/fusion.yaml の lidar_*_step_deg)。当たった点は全点を
+#   格子に入れるので、解像度が上がるほど壁が連続して見える。
+#
 # Ethernet 接続 (工場出荷の既定 IP は 192.168.0.10:10940)。
 # Jetson 側の有線 NIC を同じサブネット (例 192.168.0.15/24) に固定すること。
 # 接続確認は docs/setup.md を参照。
@@ -22,6 +28,7 @@ urg_node:
 
     # --- スキャン ---
     # UST-20LX: 270度 / 0.25度 / 1081点 / 40Hz / 測距 0.06〜20m。
+    # (H01 版は 0.125度 / 2161点。これを全点使う)
     # 後方 90 度は測れないので、その範囲は後方超音波 1 本だけが見ている。
     laser_frame_id: laser
     angle_min: -2.356194          # -135 度
@@ -37,5 +44,6 @@ urg_node:
     diagnostics_window_time: 5.0
     error_limit: 4
     get_detailed_status: false
-    cluster: 1                    # 間引きは融合側の lidar_stride で行う
+    cluster: 1                    # 全点を流す。間引きは融合側で角度指定 (lidar_*_step_deg)
+                                  # 旧版 (1081点機) に戻すときは 1 にすること
     skip: 0

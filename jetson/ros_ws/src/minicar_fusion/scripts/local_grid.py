@@ -103,9 +103,14 @@ class LocalGrid:
 
     def add_scan(self, angles, ranges, max_range, hit_radius=0.03,
                  stride=1, origin_x=0.0, origin_y=0.0, mount_yaw=0.0,
-                 min_range=0.02):
+                 min_range=0.02, hit_stride=1):
         """
         LiDAR スキャンをまとめて入れる (numpy 前提で高速に)。
+
+        stride は空きのレイ掃引 (1 ビーム 60 サンプルで重い) の間引き、
+        hit_stride は当たった点の間引き。当たった点は安いので既定で全点入れる。
+        ここを間引くと壁をかすめる角度で点がまばらになり、MPPI の
+        path_obstacles が壁の点を「小さな塊 (障害物)」と取り違える。
 
         origin_* / mount_yaw は LiDAR の取付位置 (base_link 基準)。実機は
         車体前方マウントなので、ビームの起点も当たった点もこのぶん平行移動
@@ -115,23 +120,25 @@ class LocalGrid:
         0.06m で、それ未満の値は「反射が返らなかった」印として出てくる。
         固定値で切ると機体の直近に幻の障害物を置くことになる。
         """
-        angles = np.asarray(angles, float)[::stride] + mount_yaw
-        ranges = np.asarray(ranges, float)[::stride]
+        angles = np.asarray(angles, float) + mount_yaw
+        ranges = np.asarray(ranges, float)
         good = np.isfinite(ranges) & (ranges > max(0.02, min_range))
-        angles, ranges = angles[good], ranges[good]
-        if angles.size == 0:
-            return
-        hit = ranges < (max_range - 1e-6)
         # --- 空き: ビームに沿ってサンプル ---
-        steps = np.arange(0.5, 60.0)  # セル半分刻みで最大 3m 相当
-        rr = steps[None, :] * self.res
-        mask = rr <= ranges[:, None]
-        xs = (origin_x + rr * np.cos(angles)[:, None])[mask]
-        ys = (origin_y + rr * np.sin(angles)[:, None])[mask]
-        self._mark(xs, ys, occupied=False)
+        fa, fr = angles[::stride], ranges[::stride]
+        fg = good[::stride]
+        fa, fr = fa[fg], fr[fg]
+        if fa.size:
+            steps = np.arange(0.5, 60.0)  # セル半分刻みで最大 3m 相当
+            rr = steps[None, :] * self.res
+            mask = rr <= fr[:, None]
+            xs = (origin_x + rr * np.cos(fa)[:, None])[mask]
+            ys = (origin_y + rr * np.sin(fa)[:, None])[mask]
+            self._mark(xs, ys, occupied=False)
         # --- 当たった点 ---
-        hx = origin_x + (ranges[hit] * np.cos(angles[hit]))
-        hy = origin_y + (ranges[hit] * np.sin(angles[hit]))
+        ha, hr = angles[::hit_stride], ranges[::hit_stride]
+        hit = good[::hit_stride] & (hr < (max_range - 1e-6))
+        hx = origin_x + (hr[hit] * np.cos(ha[hit]))
+        hy = origin_y + (hr[hit] * np.sin(ha[hit]))
         self._mark(hx, hy, occupied=True, radius=hit_radius)
 
     def _mark(self, xs, ys, occupied, radius=0.0):
