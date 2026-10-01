@@ -173,6 +173,12 @@ class MppiController(ControllerBase):
         # 後ろの車に突っ込まれ、強い追突が夜の 0.18 → 0.75 件/本に増えた
         d('loc_doubt_speed_mps', 0.0)
         d('loc_doubt_hold_s', 0.5)
+        # 再位置決めで位置が reloc_stop_jump_m 以上か向きが reloc_stop_yaw_rad 以上飛んだら reloc_stop_s 止まる (✎ 2026-10-02、N4)。
+        # 押されて隣の逆向きの車線へずれたとき、再位置決めは 0.25 s で直すが、その後 1 s ほど同じ速さで向きを変えようとして
+        # 仕切りの壁に IMU 46〜96 m/s² で当たっていた (夜の 3 台戦 2 件・位置をずらす試験 2 本とも)
+        d('reloc_stop_jump_m', 0.5)
+        d('reloc_stop_yaw_rad', 0.52)
+        d('reloc_stop_s', 0.5)
         d('avoid_closing_window_s', 0.8)
         d('avoid_cte_frac', 0.4)       # 回り込み中の横誤差・方位の重みの倍率
         d('avoid_sigma_steer', 0.16)   # 回り込み中の操舵サンプルの標準偏差
@@ -303,6 +309,10 @@ class MppiController(ControllerBase):
         self.loc_doubt_speed = float(g('loc_doubt_speed_mps'))
         self.loc_doubt_hold = float(g('loc_doubt_hold_s'))
         self._doubt_until = 0.0
+        self.reloc_stop_jump = float(g('reloc_stop_jump_m'))
+        self.reloc_stop_yaw = float(g('reloc_stop_yaw_rad'))
+        self.reloc_stop_s = float(g('reloc_stop_s'))
+        self._reloc_stop_until = 0.0
         self.closing_window = float(g('avoid_closing_window_s'))
         self._s_hist = deque(maxlen=64)   # 同じ前の車の (時刻, 車間 s)
         self.wide_pass_boxes = []
@@ -340,6 +350,11 @@ class MppiController(ControllerBase):
                     self.get_logger().info(f"自己位置が疑わしい → {self.loc_doubt_speed:.1f} m/s まで")
                 self._doubt_until = self._now() + self.loc_doubt_hold
         self.create_subscription(Bool, '/fusion/loc_doubt', _cb_doubt, 10)
+        def _cb_jump(m):
+            if len(m.data) >= 2 and (m.data[0] >= self.reloc_stop_jump or abs(m.data[1]) >= self.reloc_stop_yaw):
+                self._reloc_stop_until = self._now() + self.reloc_stop_s
+                self.get_logger().warn(f"再位置決めで {m.data[0]:.2f} m / {math.degrees(m.data[1]):+.0f} 度 飛んだ → {self.reloc_stop_s:.1f} s 止まる")
+        self.create_subscription(Float32MultiArray, '/fusion/reloc_jump', _cb_jump, 10)
         # 回り込みを始めない区域 'x0,y0,x1,y1;...' (自車か障害物が入っていれば後ろにつく)
         self.no_pass_boxes = []
         for b in str(g('avoid_no_pass_boxes')).split(';'):
@@ -620,6 +635,8 @@ class MppiController(ControllerBase):
                 v = min(v, max(0.0, vf))
             if self.loc_doubt_speed > 0.0 and self._now() < self._doubt_until:
                 v = min(v, self.loc_doubt_speed)
+            if self._now() < self._reloc_stop_until:
+                return make_cmd(speed_mps=0.0, brake=True)
         self.v_cmd_prev = v
         steer = float(res.steer_rad)
         if self.steer_ema > 0.0:

@@ -46,7 +46,7 @@ import minicar_common.rclpy_lean  # noqa: F401  QoS イベントを作らない 
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy, QoSDurabilityPolicy
 
-from std_msgs.msg import Float32, Float64, Bool
+from std_msgs.msg import Float32, Float64, Bool, Float32MultiArray
 from sensor_msgs.msg import Range, LaserScan, MagneticField, Imu
 from nav_msgs.msg import Odometry, OccupancyGrid
 from geometry_msgs.msg import Quaternion
@@ -401,6 +401,8 @@ class SensorFusion(Node):
         # 自己位置が疑わしい (再位置決めを回している) 間 True。変わったときと 0.5 s ごと。MPPI が速さを抑える
         # (✎ 2026-09-30: 他の車に押された後、自己位置が 1.8 m ずれたまま 2.9 m/s で逆向きに走って壁に当たった)
         self.pub_doubt = self.create_publisher(Bool, '/fusion/loc_doubt', 10)
+        # 再位置決めで飛ばした量 [m, rad] (MPPI が大きく飛んだ直後に止まる)
+        self.pub_reloc_jump = self.create_publisher(Float32MultiArray, '/fusion/reloc_jump', 10)
         self._doubt_last = None
         self._t_doubt_pub = 0.0
         self.pub_map = self.create_publisher(OccupancyGrid, '/fusion/local_map', 1)
@@ -913,6 +915,7 @@ class SensorFusion(Node):
         self.x += dx
         self.y += dy
         self.ekf.yaw = wrap_pi(self.ekf.yaw + dyaw)
+        self.pub_reloc_jump.publish(Float32MultiArray(data=[float(jump), float(dyaw)]))
         self.match_fit = bfit
         self.match_ng_run = 0
         self.match_ok_run = 0           # 仮想の壁は通常のマッチで確かめ直してから
