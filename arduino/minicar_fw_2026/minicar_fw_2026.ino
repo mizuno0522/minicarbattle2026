@@ -30,6 +30,11 @@
  *  マウントの陰で見えないため FW 側で合わせる。プロトコル上の意味
  *  (1500us より長い = 前進) は変えていないので Jetson 側は変更不要。
  *
+ *  v3.5 で後退シーケンスを「ブレーキ → 中立 → 後退」に直した (2026-10-01)。
+ *  TBLE-04SR は前進のあとの最初の後退指令をブレーキとして扱い、中立へ戻して
+ *  からもう一度出さないと後退しない。v3.4 までの「中立を 120ms 挟むだけ」
+ *  では、前進後に中立を 1 秒置いても後退に入らなかった (実測)。
+ *
  *  必要ライブラリ:
  *    - Servo            (Arduino 標準)
  *    - VL53L0X          (Pololu 版: ライブラリマネージャで "VL53L0X" Pololu)
@@ -68,7 +73,7 @@
 
 // ============================ 設定 ==================================
 
-#define FW_VERSION            0x0340   // v3.4 (ESC 出力の向きを反転: TBLE-04SR)
+#define FW_VERSION            0x0350   // v3.5 (後退は ブレーキ→中立→後退 の 2 度押し)
 
 // --- ピン定義 ---
 // ToF の XSHUT。配列の並びは TOF_* の index と一致させること。
@@ -109,8 +114,16 @@ static const uint16_t TOF_STALE_MS     = 200;  // この時間送れなければ
 static const uint16_t RPM_PERIOD_MS    = 50;   // 20Hz
 static const uint16_t STATUS_PERIOD_MS = 200;  // 5Hz
 
-// ESC 逆転シーケンス: 前進→後退の切替時に中立を挟む時間
-static const uint16_t REVERSE_NEUTRAL_MS = 120;
+// ESC 逆転シーケンス (前進 → 後退): 後退指令 (= ブレーキ) → 中立 → 後退指令。
+// 実測 (TBLE-04SR, 空転): ブレーキ 40ms + 中立 60ms でも後退に入ったので、
+// それぞれ 100ms にして余裕を取る。
+// ブレーキは車輪が止まるまで (RPM パルスが REVERSE_STOPPED_MS 途絶えるまで)
+// 続ける。走行中の負のスロットルは減速の指令でもあるので、止まる前に
+// 後退へ切り替えない。RPM が取れない・止まらない場合は MAX で先へ進む。
+static const uint16_t REVERSE_BRAKE_MIN_MS = 100;
+static const uint16_t REVERSE_BRAKE_MAX_MS = 2000;
+static const uint16_t REVERSE_STOPPED_MS   = 150;
+static const uint16_t REVERSE_NEUTRAL_MS   = 100;
 
 // HC-SR04 タイムアウト (往復) : 4m ≒ 23200us
 static const uint32_t SONAR_TIMEOUT_US = 23200UL;
@@ -186,7 +199,7 @@ static uint32_t last_cmd_ms     = 0;
 static bool     failsafe        = true;
 
 // ESC 逆転シーケンサ
-enum EscPhase { ESC_NORMAL, ESC_REV_NEUTRAL };
+enum EscPhase { ESC_NORMAL, ESC_REV_BRAKE, ESC_REV_NEUTRAL };
 static EscPhase esc_phase = ESC_NORMAL;
 static uint32_t esc_phase_start_ms = 0;
 static bool     esc_last_forward = true;
@@ -208,6 +221,7 @@ static bool       sonar_r_ok      = false;  // 後方
 // RPM (ISR でカウント)
 volatile uint32_t rpm_pulses = 0;
 static uint32_t   rpm_last_total = 0;
+static uint32_t   rpm_last_pulse_ms = 0;   // 最後にパルスを数えた時刻 (停止判定用)
 static bool       rpm_ok = false;
 
 // PCINT の前回状態 (PB0/PB3 を 1 つの ISR で判別するため)
@@ -380,8 +394,9 @@ static void initRpm() {
 // ======================= アクチュエータ出力 =========================
 
 // 指令スロットルを ESC 逆転シーケンスを考慮して実出力へ変換する。
-// ホビー ESC は前進中にいきなり逆転パルスを与えるとブレーキとして解釈するため、
-// 一度中立を挟んでから後退指令を出す必要がある (駐車チャレンジのバックで必須)。
+// ホビー ESC は前進のあとの逆転パルスをブレーキとして解釈し、中立へ戻して
+// からもう一度逆転パルスを与えて初めて後退する (駐車チャレンジのバックで必須)。
+// そこで 逆転パルス (ブレーキ) → 中立 → 逆転パルス の順に出す。
 static uint16_t sequenceThrottle(uint16_t desired_us, uint32_t now) {
   bool desired_forward = (desired_us > THROTTLE_NEUTRAL_US + THROTTLE_DEADBAND_US);
   bool desired_reverse = (desired_us < THROTTLE_NEUTRAL_US - THROTTLE_DEADBAND_US);
@@ -389,14 +404,31 @@ static uint16_t sequenceThrottle(uint16_t desired_us, uint32_t now) {
   switch (esc_phase) {
     case ESC_NORMAL:
       if (desired_reverse && esc_last_forward) {
-        // 前進 → 後退 の切替: 中立を挟む
-        esc_phase = ESC_REV_NEUTRAL;
+        // 前進 → 後退 の切替: まず逆転パルスをブレーキとして通す
+        esc_phase = ESC_REV_BRAKE;
         esc_phase_start_ms = now;
-        return THROTTLE_NEUTRAL_US;
+        return desired_us;
       }
       if (desired_forward) esc_last_forward = true;
       if (desired_reverse) esc_last_forward = false;
       return desired_us;
+
+    case ESC_REV_BRAKE: {
+      if (!desired_reverse) {
+        // 後退要求が取り下げられた (減速だけして前進へ戻る場合など)
+        esc_phase = ESC_NORMAL;
+        return desired_us;
+      }
+      uint32_t elapsed = now - esc_phase_start_ms;
+      bool stopped = (now - rpm_last_pulse_ms >= REVERSE_STOPPED_MS);
+      if ((elapsed >= REVERSE_BRAKE_MIN_MS && stopped) ||
+          elapsed >= REVERSE_BRAKE_MAX_MS) {
+        esc_phase = ESC_REV_NEUTRAL;
+        esc_phase_start_ms = now;
+        return THROTTLE_NEUTRAL_US;
+      }
+      return desired_us;
+    }
 
     case ESC_REV_NEUTRAL:
       if (!desired_reverse) {
@@ -588,6 +620,7 @@ static void updateRpm(uint32_t now) {
 
   uint32_t delta = total - rpm_last_total;
   rpm_last_total = total;
+  if (delta > 0) rpm_last_pulse_ms = now;
 
   rpm_ok = true;  // 停車中は 0 が正常値なので存在確認のみ
   sendFrame(CH_RPM, (uint16_t)(delta & 0xFFFF));
@@ -607,7 +640,7 @@ static void updateStatus(uint32_t now) {
   if (sonar_ok)                  st |= ST_SONAR_OK;
   if (sonar_r_ok)                st |= ST_SONAR_R_OK;
   if (rpm_ok)                    st |= ST_RPM_OK;
-  if (esc_phase == ESC_REV_NEUTRAL) st |= ST_REVERSING;
+  if (esc_phase != ESC_NORMAL)    st |= ST_REVERSING;
 
   sendFrame(CH_STATUS, st);
 }

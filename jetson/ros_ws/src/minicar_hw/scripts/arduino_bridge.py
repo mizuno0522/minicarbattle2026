@@ -14,6 +14,7 @@ IMU (MPU-9250) とカメラ (IMX219 魚眼) は Jetson に直結しており本�
 """
 
 import math
+import termios
 import time
 
 import rclpy
@@ -32,7 +33,7 @@ from minicar_msgs.msg import DriveCommand, VehicleStatus
 # 対応する FW: minicar_fw_2026.ino の FW_VERSION。
 # 古い FW (v3.0) は廃止した 0x19/0x1A も流してくるが、こちらは無視するので
 # 「後方45度 ToF が届かない」ではなく**バージョン不一致として警告**する。
-FW_VERSION_EXPECTED = 0x0340
+FW_VERSION_EXPECTED = 0x0350
 
 STX = 0x02
 ETX = 0x03
@@ -68,6 +69,11 @@ ST_TOF_FR_OK = 1 << 8
 ST_SONAR_R_OK = 1 << 11
 
 INVALID = 0xFFFF
+
+# 115200bps で実時間に届くのは最大 1152 バイト/0.1 秒 (実際は約 90 バイト)。
+# これを超えて届くのはポートを開く前から溜まっていた古いデータなので捨てる。
+BACKLOG_BYTES_PER_WINDOW = 2000
+BACKLOG_WINDOW_S = 0.1
 
 
 class ArduinoBridge(Node):
@@ -185,11 +191,33 @@ class ArduinoBridge(Node):
     def _open_serial(self):
         try:
             self.ser = serial.Serial(self.port, self.baud, timeout=0)
+            self._keep_dtr_on_close()
             time.sleep(0.2)
             self.ser.reset_input_buffer()
         except Exception as e:  # noqa: BLE001
             self.get_logger().error(f"シリアルポートを開けません ({self.port}): {e}")
             self.ser = None
+        self._open_time = time.monotonic()
+        self._first_frame_seen = False
+        self._win_start = self._open_time
+        self._win_bytes = 0
+        self._backlog_dropped = 0
+
+    def _keep_dtr_on_close(self):
+        """閉じても DTR を落とさない (HUPCL を外す)。
+
+        Nano (FTDI) は DTR の立ち下がりでリセットされる。既定ではポートを閉じると
+        DTR が落ち、次に開いた瞬間に Nano が再起動して PWM が 1〜2 秒途切れる
+        (サーボが脱力し、ESC は無信号の警告音を出す。測距も ToF の初期化が
+        終わるまで約 3 秒止まる)。HUPCL を外しておけば 2 回目以降は再起動しない。
+        USB を挿し直した後・Jetson 起動後の最初の 1 回だけは避けられない。
+        """
+        try:
+            attrs = termios.tcgetattr(self.ser.fd)
+            attrs[2] &= ~termios.HUPCL
+            termios.tcsetattr(self.ser.fd, termios.TCSANOW, attrs)
+        except Exception as e:  # noqa: BLE001
+            self.get_logger().warn(f"HUPCL を外せません (次回起動時に Nano が再起動する): {e}")
 
     def send_frame(self, cmd, value):
         if self.ser is None:
@@ -210,12 +238,14 @@ class ArduinoBridge(Node):
 
         try:
             n = self.ser.in_waiting
-            if n:
-                self.rx_buf.extend(self.ser.read(n))
+            data = self.ser.read(n) if n else b''
         except Exception as e:  # noqa: BLE001
             self.get_logger().warn(f"シリアル読み込み失敗: {e}")
             self.ser = None
             return
+
+        if data and not self._drop_backlog(len(data)):
+            self.rx_buf.extend(data)
 
         # 指令タイムアウト → 中立を送り続ける (フェイルセーフの二重化)
         now = time.monotonic()
@@ -223,6 +253,27 @@ class ArduinoBridge(Node):
             self._write_pwm(self.steer_center, self.thr_neutral)
 
         self._parse_buffer()
+
+    def _drop_backlog(self, n):
+        """実時間より速く届いたデータ (溜まっていた古いデータ) なら True。
+
+        古い測距値を今の値として配信したり、古い RPM パルスを走行距離に
+        足したりしないため、流量が実時間並みに落ちるまで捨てる。
+        """
+        now = time.monotonic()
+        if now - self._win_start >= BACKLOG_WINDOW_S:
+            self._win_start = now
+            self._win_bytes = 0
+        self._win_bytes += n
+        if self._win_bytes <= BACKLOG_BYTES_PER_WINDOW:
+            if self._backlog_dropped:
+                self.get_logger().warn(
+                    f"ポートに溜まっていた古いデータ約 {self._backlog_dropped} バイトを捨てた")
+                self._backlog_dropped = 0
+            return False
+        self._backlog_dropped += n + len(self.rx_buf)
+        self.rx_buf.clear()
+        return True
 
     def _parse_buffer(self):
         buf = self.rx_buf
@@ -246,6 +297,15 @@ class ArduinoBridge(Node):
 
             del buf[:6]
             self._rx_count += 1
+            if not self._first_frame_seen:
+                self._first_frame_seen = True
+                dt = time.monotonic() - self._open_time
+                if dt > 1.0:
+                    self.get_logger().warn(
+                        f"Arduino の最初のフレームまで {dt:.1f} 秒 "
+                        f"(ポートを開いたときに Nano が再起動した。次回からは起きない)")
+                else:
+                    self.get_logger().info(f"Arduino から受信開始 ({dt:.2f} 秒)")
             self._handle_frame(ch, (hi << 8) | lo)
 
         # リンクレート計測
@@ -426,7 +486,8 @@ def main(args=None):
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():      # SIGINT では rclpy 側が先に shutdown 済み
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':
