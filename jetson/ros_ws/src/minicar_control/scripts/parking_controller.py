@@ -180,6 +180,8 @@ class ParkingController(ControllerBase):
         self.pose = None            # (x, y, yaw)
         self.speed = 0.0
         self.rear = float('inf')
+        self.rear_sonar = float('inf')
+        self.rear_diag = [float('inf'), float('inf')]
         self.front = float('inf')
         self.slot = 1
         self.phase = RaceStatus.PHASE_IDLE
@@ -216,10 +218,15 @@ class ParkingController(ControllerBase):
         self.pose = (msg.pose.pose.position.x, msg.pose.pose.position.y, yaw)
         self.speed = msg.twist.twist.linear.x
 
+    def _cb_diag(self, i, msg):
+        self.rear_diag[i] = msg.range
+        self.rear = min([self.rear_sonar] + self.rear_diag)
+
     def cb_rear(self, msg):
-        self.rear = msg.range
+        self.rear_sonar = msg.range
+        self.rear = min([self.rear_sonar] + self.rear_diag)
         now = self._now()
-        self._rear_hist.append((now, msg.range))
+        self._rear_hist.append((now, self.rear))
         while self._rear_hist and now - self._rear_hist[0][0] > 0.6:
             self._rear_hist.pop(0)
 
@@ -244,7 +251,10 @@ class ParkingController(ControllerBase):
                 self.create_subscription(Odometry, '/fusion/odom', self.cb_odom, 20),
                 self.create_subscription(Range, '/sensors/sonar_rear', self.cb_rear, self._sensor_qos),
                 self.create_subscription(Range, '/sensors/sonar_front',
-                                         lambda m: setattr(self, 'front', m.range), self._sensor_qos)]
+                                         lambda m: setattr(self, 'front', m.range), self._sensor_qos),
+                # 後ろの左右の斜めの ToF (あれば。✎ 2026-10-01): S 字で後ろの角が先に近づく隣の車・壁
+                self.create_subscription(Range, '/sensors/tof_rl', lambda m: self._cb_diag(0, m), self._sensor_qos),
+                self.create_subscription(Range, '/sensors/tof_rr', lambda m: self._cb_diag(1, m), self._sensor_qos)]
         elif not parking and self._phase_subs and msg.phase != RaceStatus.PHASE_FINISHED:
             for s in self._phase_subs:
                 self.destroy_subscription(s)
@@ -426,7 +436,7 @@ class ParkingController(ControllerBase):
             blocked_rear = math.isfinite(self.rear) and self.rear < self.rear_hold
             if x <= self._x_end() and y < self.end_y + 0.15:
                 reason = f"後軸が終点 x {self._x_end():.2f} に着いた"
-            elif near_end and math.isfinite(self.rear) and self.rear < self.rear_stop:
+            elif near_end and math.isfinite(self.rear_sonar) and self.rear_sonar < self.rear_stop:
                 reason = f"後ろの超音波 {self.rear:.2f} m"
             elif t > 1.0 and abs(self.speed) < self.stall_v:
                 if self.t_stall is None:

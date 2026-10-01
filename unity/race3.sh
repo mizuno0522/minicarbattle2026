@@ -15,7 +15,7 @@
 # LiDAR・超音波・ToF への映り込みを各車の sim が判定する。Unity は青のドメインで 3 台とも描く。
 # 環境変数: MODE (final|qualify)、LAPS (予選の周回)、ARROW (alternate|random|left|right|center)、
 #   BLUE_PROFILE / YELLOW_PROFILE / GREEN_PROFILE (safe|attack)、YELLOW_MPPI / GREEN_MPPI (既定 false = PP)、
-#   FINAL_S (決勝の走行時間 [s]、既定 180。短くすると駐車のフェーズを早く試せる)、RECORD (mp4)、PLAYER、UNITY_ARGS。Ctrl-C で全部止まる。ログは ~/.ros/log/race3_*.log
+#   REAR_DIAG_TOF (true で後ろの左右の斜めの ToF、ハード案の検証用)、FINAL_S (決勝の走行時間 [s]、既定 180。短くすると駐車のフェーズを早く試せる)、RECORD (mp4)、PLAYER、UNITY_ARGS。Ctrl-C で全部止まる。ログは ~/.ros/log/race3_*.log
 MODE="${MODE:-final}"; LAPS="${LAPS:-3}"; ARROW="${ARROW:-alternate}"
 D1=81; D2=82; D3=83
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
@@ -27,7 +27,7 @@ source /opt/ros/humble/setup.bash
 source "$REPO/jetson/ros_ws/install/setup.bash"
 source "$HOME/ros2_unity_ws/install/setup.bash"
 
-COMMON="rviz:=false use_lidar:=true narrow_divider:=true arrow_dir:=$ARROW qualify_laps:=$LAPS mode:=$MODE final_duration_s:=${FINAL_S:-180.0} unity_player:=none race_physics:=true"
+COMMON="rviz:=false use_lidar:=true narrow_divider:=true arrow_dir:=$ARROW qualify_laps:=$LAPS mode:=$MODE final_duration_s:=${FINAL_S:-180.0} rear_diag_tof:=${REAR_DIAG_TOF:-false} unity_player:=none race_physics:=true"
 # スタート位置 (中心線の弧長) = ライン 1 / 2 / 3
 S1=0.247; S2=2.047; S3=3.847
 export RACE_POSE_LOG="${RACE_POSE_LOG:-$LOG/race3_pose}"

@@ -111,6 +111,8 @@ def generate_launch_description():
         DeclareLaunchArgument('narrow_divider', default_value='true',
                               description='false=⑤狭い道の中央仕切りを外す '
                                           '(予選ラウンドの条件。矢印は進行方向のみ)'),
+        DeclareLaunchArgument('rear_diag_tof', default_value='false',
+                              description='後ろの左右の斜めの ToF (±35°、ハード案の検証用。✎ 2026-10-01)'),
         DeclareLaunchArgument('arrow_follow', default_value='false',
                               description='複数台のレースで、中継で届く /sim/arrow_master の矢印に従う (race3.sh の相手役)'),
         DeclareLaunchArgument('arrow_sign_from_sim', default_value='false',
@@ -135,6 +137,7 @@ def generate_launch_description():
                                       'use_camera': use_camera,
                                       'arrow_dir': arrow_dir,
                                       'arrow_follow': ParameterValue(LaunchConfiguration('arrow_follow'), value_type=bool),
+                                      'rear_diag_tof': ParameterValue(LaunchConfiguration('rear_diag_tof'), value_type=bool),
                                       'arrow_sign_from_sim': ParameterValue(LaunchConfiguration('arrow_sign_from_sim'), value_type=bool),
                                       'narrow_divider': narrow_divider,
                                       'camera_backend': camera_backend,

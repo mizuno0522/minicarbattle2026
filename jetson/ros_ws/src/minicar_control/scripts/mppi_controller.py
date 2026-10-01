@@ -164,9 +164,14 @@ class MppiController(ControllerBase):
         # 1.8 m/s までで抜ける。参照線が北の車線のまま南側を 2.85 m/s で抜け、戻る途中で仕切りの先端に当たった (✎ 2026-09-30)
         d('static_pass_speed_mps', 1.8)
         d('static_lane_swap_boxes', '4.96,4.6,7.8,6.2')
+        # ⑤の手前 (static_lane_swap_boxes) で止まった車を避けるのは、これだけ止まったままのときだけ。列の渋滞で一瞬止まった車でも
+        # 避けて車線を乗り換え、矢印の外れが夜の約 4 倍になった (✎ 2026-10-01)
+        d('static_swap_min_s', 2.0)
         d('narrow_follow_boxes', '2.5,4.6,10.4,6.2')
         # 自己位置が疑わしい間 (/fusion/loc_doubt) と、解けてから loc_doubt_hold_s は、速さをこれまでに抑える (0 で無効)
-        d('loc_doubt_speed_mps', 1.2)
+        # ✎ 2026-10-01: 既定は無効 (0)。3 台戦では接触・他の車の隠れで 1 本あたり 34 回立ち、そのたびに急に 1.2 m/s へ落ちて
+        # 後ろの車に突っ込まれ、強い追突が夜の 0.18 → 0.75 件/本に増えた
+        d('loc_doubt_speed_mps', 0.0)
         d('loc_doubt_hold_s', 0.5)
         d('avoid_closing_window_s', 0.8)
         d('avoid_cte_frac', 0.4)       # 回り込み中の横誤差・方位の重みの倍率
@@ -293,6 +298,8 @@ class MppiController(ControllerBase):
         self.static_pass_speed = float(g('static_pass_speed_mps'))
         self.static_swap_boxes = _boxes(g('static_lane_swap_boxes'))
         self._static_swap_done = 0.0
+        self.static_swap_min = float(g('static_swap_min_s'))
+        self._static_since = None
         self.loc_doubt_speed = float(g('loc_doubt_speed_mps'))
         self.loc_doubt_hold = float(g('loc_doubt_hold_s'))
         self._doubt_until = 0.0
@@ -850,6 +857,12 @@ class MppiController(ControllerBase):
                     and self._block_n >= 2 * self.avoid_confirm):
                 self._static_until = now + self.static_hold
             static = now < self._static_until and not self._in_boxes(self.static_no_pass, block)
+            if static and self._static_since is None:
+                self._static_since = now
+            elif not static:
+                self._static_since = None
+            if static and self._in_boxes(self.static_swap_boxes, None) and now - self._static_since < self.static_swap_min:
+                static = False                      # ⑤の手前では 2 s 止まったままになるまで待つ (列の渋滞と見分ける)
             # 空きの見積もりは周期ごとにちらつく。いま回り込み中の側は条件を緩めて続ける
             need = {1: self.avoid_pass_gap, -1: self.avoid_pass_gap}
             if self.avoid_mode == 'pass':

@@ -135,6 +135,12 @@ class RecoveryController(ControllerBase):
         #    未満なら下がらずに MPPI へ渡す (AIチャレンジ: 空きが 0.3 m 未満なら前進から始める。
         #    止めて固まるとそれ自体が楔になる)。0 で無効
         self.declare_parameter('back_rear_skip_m', 0.0)
+        # 後ろの車に合わせて後退を加減する (N2、✎ 2026-10-01: 3 台戦の強い追突の多くが脱出の後退中で、後ろの超音波
+        # 0.12 m まで止まらず、後ろにいた車・近づいてくる車に当たった)
+        self.declare_parameter('back_wait_approach_s', 1.0)   # 始める前に後ろから近づいている間は最長これだけ待つ
+        self.declare_parameter('back_slow_range_m', 0.35)     # 後ろの空き (rear_clear 超え) がこれ未満なら遅く下がる
+        self.declare_parameter('back_slow_min_frac', 0.35)
+        self.declare_parameter('back_abort_closing_mps', 0.3) # 後ろとの距離が自分の後退より速く縮んだらやめる
         # ④ 後退中のストール見張り: 後退を始めて 0.3 s 後から、|v| < 0.05 m/s がこの秒数続いたら
         #    後退を打ち切って MPPI へ (壁や車に押し付けたまま駆動しない。モーター保護)。0 で無効
         self.declare_parameter('back_stall_s', 0.0)
@@ -170,6 +176,14 @@ class RecoveryController(ControllerBase):
         self.back_steer_rad = float(p('back_heading_steer_rad').value)
         self.steer_zero_streak = int(p('back_steer_zero_streak').value)
         self.rear_skip = float(p('back_rear_skip_m').value)
+        self.back_wait_appr = float(p('back_wait_approach_s').value)
+        self.back_slow_range = float(p('back_slow_range_m').value)
+        self.back_slow_min = float(p('back_slow_min_frac').value)
+        self.back_abort_closing = float(p('back_abort_closing_mps').value)
+        self._rear_hist = []
+        self.rear_diag = [float('inf'), float('inf')]
+        self.declare_parameter('rear_diag_angle_deg', 35.0)
+        self._diag_ang = math.radians(float(p('rear_diag_angle_deg').value))
         self.back_stall = float(p('back_stall_s').value)
         self.max_steer_rad = float(p('max_steer_rad').value)
         self.streak = 0
@@ -219,6 +233,9 @@ class RecoveryController(ControllerBase):
         if bool(p('use_rear_sensors').value):
             self.create_input(Range, '/sensors/sonar_rear',
                                      self.cb_rear_sonar, sensor_qos)
+            # 後ろの左右の斜めの ToF (あれば。✎ 2026-10-01): 近づいてくる車の判定と、後退の通り道にあるものの距離に使う
+            self.create_input(Range, '/sensors/tof_rl', lambda m: self._cb_diag(0, m), sensor_qos)
+            self.create_input(Range, '/sensors/tof_rr', lambda m: self._cb_diag(1, m), sensor_qos)
         self.create_input(Odometry, '/odom', self.cb_odom, 10)
         # 次の脱出で下がる距離の指定 (BT。狭い道で前の車が止まったまま動かず、もう一方の車線へ入り直すとき)。
         # 選ばれる前に届くので、選ばれている間だけの購読 (create_input) にはしない
@@ -249,8 +266,39 @@ class RecoveryController(ControllerBase):
     def cb_right(self, msg: Range):
         self.tof_r = msg.range
 
+    def _cb_diag(self, i, msg):
+        self.rear_diag[i] = msg.range
+
+    def _rear_min(self):
+        """後ろの 3 つ (真後ろの超音波・斜めの ToF 2 つ) の近い方 (近づいてくる車の判定用)。"""
+        return min([self.rear_sonar] + self.rear_diag)
+
+    def _rear_path(self):
+        """まっすぐ下がる通り道にあるものまでの距離: 超音波と、斜めの ToF のうち通り道 (横 0.16 m 以内) に入るもの。"""
+        c = [self.rear_sonar]
+        for r in self.rear_diag:
+            if math.isfinite(r) and r * math.sin(self._diag_ang) < 0.16:
+                c.append(r * math.cos(self._diag_ang))
+        return min(c)
+
     def cb_rear_sonar(self, msg: Range):
         self.rear_sonar = msg.range
+        now = self.get_clock().now().nanoseconds * 1e-9
+        self._rear_hist.append((now, self._rear_min()))
+        while self._rear_hist and now - self._rear_hist[0][0] > 0.6:
+            self._rear_hist.pop(0)
+
+    def _rear_closing(self):
+        """後ろとの距離が縮む速さ [m/s] (直近 0.4 s)。測れなければ 0。"""
+        h = [(t, r) for t, r in self._rear_hist if math.isfinite(r)]
+        if len(h) < 2:
+            return 0.0
+        t1, r1 = h[-1]
+        old = [(t, r) for t, r in h if t1 - t >= 0.3]
+        if not old:
+            return 0.0
+        t0, r0 = old[-1]
+        return (r0 - r1) / max(1e-3, t1 - t0)
 
     def rear_clearance(self):
         """
@@ -404,7 +452,9 @@ class RecoveryController(ControllerBase):
     def _compute_straight(self, t):
         """まっすぐ下がって、終わったら完了を通知する (前進は MPPI)。"""
         if self.state == ST_PRESET:
-            if t > self.preset_time:
+            approaching = (self.use_rear_sensors and math.isfinite(self._rear_min()) and self._rear_min() < 1.0
+                           and self._rear_closing() > 0.2)
+            if t > self.preset_time and not (approaching and t < self.preset_time + self.back_wait_appr):
                 self._goto(ST_BACK)
             return make_cmd(speed_mps=0.0, steer_norm=0.0, brake=True)
         if self.state == ST_BACK:
@@ -412,9 +462,11 @@ class RecoveryController(ControllerBase):
             if self._last_back_t is not None:
                 self.back_dist += abs(self.speed) * (now - self._last_back_t)
             self._last_back_t = now
-            rear = self.rear_sonar if (self.use_rear_sensors
-                                       and math.isfinite(self.rear_sonar)) else float('inf')
+            rear = self._rear_path() if self.use_rear_sensors else float('inf')
             rear_blocked = rear < self.rear_clear
+            # 後ろとの距離が、自分の後退の速さより back_abort_closing 以上速く縮む = 後ろから車が近づいてくる → やめる
+            if t > 0.3 and self._rear_closing() > abs(self.speed) + self.back_abort_closing and rear < 1.0:
+                rear_blocked = True
             t_max = max(self.sb_max, self.sb_target / max(0.1, abs(self.back_speed)) + 0.4)
             stalled = False
             if self.back_stall > 0.0 and t > 0.3:
@@ -431,7 +483,10 @@ class RecoveryController(ControllerBase):
                 self._goto(ST_DONE)
                 self._publish_done(True)
                 return make_cmd(speed_mps=0.0, steer_norm=0.0, brake=True)
-            return make_cmd(speed_mps=self.back_speed, steer_norm=self._back_steer())
+            frac = 1.0
+            if math.isfinite(rear):
+                frac = max(self.back_slow_min, min(1.0, (rear - self.rear_clear) / self.back_slow_range))
+            return make_cmd(speed_mps=self.back_speed * frac, steer_norm=self._back_steer())
         return make_cmd(speed_mps=0.0, steer_norm=0.0, brake=True)
 
     def _back_steer(self):

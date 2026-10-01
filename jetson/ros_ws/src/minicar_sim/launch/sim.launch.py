@@ -51,6 +51,7 @@ HOST_ARGS = {
     'start_lateral_m': '0.0',
     'start_offset_m': '0.0',
     'truth_topics': 'false',
+    'rear_diag_tof': 'false',
 }
 VEHICLE_ARGS = {
     'mode': 'qualify',
@@ -60,6 +61,7 @@ VEHICLE_ARGS = {
     'vehicle': 'm05',
     'qualify_laps': '3',
     'final_duration_s': '180.0',
+    'opponent_cam': 'false',
     'use_camera': 'false',
     'fusion': 'true',
     'camera_lane': 'off',

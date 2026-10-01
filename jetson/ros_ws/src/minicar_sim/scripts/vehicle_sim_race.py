@@ -313,6 +313,10 @@ class VehicleSimCC(base.VehicleSim):
             cone = {}
             if self._rival_vis['sonar']:
                 cone['sonar_rear'] = self._cone_to_rival(extra, base, math.pi, self.sonar_half, self.rear_sonar_max)
+            if self._rival_vis['tof'] and getattr(self, 'rear_diag', False):
+                for fr, side in (('tof_rl', 1), ('tof_rr', -1)):
+                    cone[fr] = self._cone_to_rival(extra, base, math.pi - side * self.rear_diag_ang,
+                                                   self.tof_half, self.rear_diag_max)
                 if not self.use_lidar:
                     cone['sonar_front'] = self._cone_to_rival(extra, base, 0.0, self.sonar_half, 4.0)
             if self._rival_vis['tof'] and not self.use_lidar:

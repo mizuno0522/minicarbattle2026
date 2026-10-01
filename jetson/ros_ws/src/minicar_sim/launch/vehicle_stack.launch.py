@@ -111,6 +111,9 @@ def generate_launch_description():
                                           '空なら behavior.yaml の値 (race.launch.py と同じ)'),
         DeclareLaunchArgument('qualify_laps', default_value='3',
                               description='予選モードの周回数 (検証で 6 等に増やせる)'),
+        DeclareLaunchArgument('opponent_cam', default_value='false',
+                              description='true=カメラの他車検出 (opponent_detector) を起動し /camera_debug/opponent_info へ出す '
+                                          '(検証用。MPPI には渡さない。実機の race.launch は /opponent_info で MPPI に渡す)'),
         DeclareLaunchArgument('final_duration_s', default_value='180.0',
                               description='決勝の走行時間 [s] (検証で短くして駐車のフェーズを早く試す)'),
         DeclareLaunchArgument('use_camera', default_value='false',
@@ -144,6 +147,13 @@ def generate_launch_description():
              remappings=[('/arrow_sign', cam_topic('/arrow_sign'))],
              condition=IfCondition(use_camera)),
 
+        # カメラの他車検出 (検証用、✎ 2026-10-01)。出力は /camera_debug/ へ逃がし、MPPI の走りには入れない
+        Node(package='minicar_perception', executable='opponent_detector.py',
+             name='opponent_detector', output='screen',
+             parameters=[perc_params, {'bev_file': 'bev_sim.yaml', 'debug_view': False}],
+             remappings=[('/opponent_info', '/camera_debug/opponent_info')],
+             condition=IfCondition(PythonExpression(
+                 ["'", use_camera, "' == 'true' and '", LaunchConfiguration('opponent_cam'), "' == 'true'"]))),
         # 本物の lane_detector。BEV は合成カメラ専用の bev_sim.yaml を使う
         # (minicar_sim/scripts/make_bev_sim.py が sim.yaml から生成)。
         #   compare … /lane_info_cam に出すだけ。走行は vehicle_sim の真値

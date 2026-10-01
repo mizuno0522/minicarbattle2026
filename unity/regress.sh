@@ -7,6 +7,8 @@
 #         gB    ゴースト B (同じ速さの先行車)   gB12  ゴースト B の 1.2 倍 (後ろから追われる)
 #         nb    ⑤狭い道の北の車線を止まった車がふさぐ (下がって南へ入り直すか)
 #         sn / sl  前を走る車が 2 周目に⑤の入口 / L1 の途中で急に止まる (事故で止まった車の代わり。追突しないか)
+#         oc    向かってくる車 (記録を逆に再生した逆走のゴースト)
+#   STACK_CAM='use_camera:=true opponent_cam:=true' でカメラの他車検出も起動 (/camera_debug/opponent_info、検証用)
 #   結果: $OUT (既定 ~/.ros/log/regress/<日時>/) の summary.txt。1 本 1〜2 分。
 #   ✎ 2026-09-29: scratchpad の lrun.sh / batch_*.sh を固定のツールにした。
 #   指標: 3 周のタイム (単独との差 = 1 回のやり取りあたりの損失)、自動復帰・接触の回数、真値の周回との一致、逆走
@@ -29,7 +31,7 @@ one() {  # one <名前> <profile> <ゴースト> <倍率>
   local HP=$! S=$SECONDS
   until grep -q "Jetson の車両スタック" "$O/host.log" 2>/dev/null || [ $((SECONDS-S)) -gt 60 ]; do sleep 2; done
   ( source /opt/ros/humble/setup.bash; source "$REPO/jetson/ros_ws/install/setup.bash"; export ROS_DOMAIN_ID=81
-    exec setsid ros2 launch minicar_sim vehicle_stack.launch.py use_camera:=false use_mppi:=true profile:=$P \
+    exec setsid ros2 launch minicar_sim vehicle_stack.launch.py ${STACK_CAM:-use_camera:=false} use_mppi:=true profile:=$P \
       start_offset_m:=3.847 start_lateral_m:=0.0 ) > "$O/stack.log" 2>&1 &
   local SPID=$!; S=$SECONDS
   until grep -q "=== 結果 ===" "$O/host.log" || grep -q "予選終了" "$O/stack.log" || [ $((SECONDS-S)) -gt 900 ]; do sleep 3; done; sleep 2
@@ -51,6 +53,7 @@ for P in $PROFILES; do for s in $SCNS; do
     nb)     one ${P}_nb     $P $SC/block_narrow_north.csv 1.0 ;;
     sn)     one ${P}_sn     $P $SC/stop_narrow.csv 1.0 ;;
     sl)     one ${P}_sl     $P $SC/stop_l1.csv 1.0 ;;
+    oc)     one ${P}_oc     $P $SC/oncoming.csv 1.0 ;;
     *) echo "★知らない場面 $s" ;;
   esac
 done; done

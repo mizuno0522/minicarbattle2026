@@ -92,6 +92,10 @@ class VehicleSim(Node):
         self.declare_parameter('sensor_noise_m', 0.004)
         # 後方センサ: 超音波 x1 (真後ろ) + 45 度 ToF x2 (左後ろ/右後ろ)
         self.declare_parameter('rear_sonar_max_m', 2.0)
+        # 後ろの左右の斜めの ToF (✎ 2026-10-01、ハード案の検証用。既定は無し)。後端の角から ±rear_diag_angle で外向き
+        self.declare_parameter('rear_diag_tof', False)
+        self.declare_parameter('rear_diag_angle_deg', 35.0)
+        self.declare_parameter('rear_diag_max_m', 1.2)
         self.declare_parameter('publish_ground_truth', True)
         # 配信レートは物理の刻みと分けて持つ。rclpy はコールバック 1 回に
         # 約 1ms かかるので、100Hz の /odom を 9 ノードが購読すると
@@ -288,6 +292,9 @@ class VehicleSim(Node):
         self.tau = float(p('accel_time_constant').value)
         self.noise = float(p('sensor_noise_m').value)
         self.rear_sonar_max = float(p('rear_sonar_max_m').value)
+        self.rear_diag = bool(p('rear_diag_tof').value)
+        self.rear_diag_ang = math.radians(float(p('rear_diag_angle_deg').value))
+        self.rear_diag_max = float(p('rear_diag_max_m').value)
         self.odom_period = 1.0 / max(1e-3, float(p('odom_rate_hz').value))
         self.slow_period = 1.0 / max(1e-3, float(p('slow_rate_hz').value))
         self._t_odom_pub = 0.0
@@ -509,6 +516,9 @@ class VehicleSim(Node):
         self.pub_tof_r = self.create_publisher(Range, '/sensors/tof_right', sensor_qos)
         # 前方45度の斜めToF (カーブ先読み用の追加2個 → 計4個構成)
         self.pub_tof_fl = self.create_publisher(Range, '/sensors/tof_fl', sensor_qos)
+        if self.rear_diag:
+            self.pub_tof_rl = self.create_publisher(Range, '/sensors/tof_rl', sensor_qos)
+            self.pub_tof_rr = self.create_publisher(Range, '/sensors/tof_rr', sensor_qos)
         self.pub_tof_fr = self.create_publisher(Range, '/sensors/tof_fr', sensor_qos)
         self.pub_sonar = self.create_publisher(Range, '/sensors/sonar_front', sensor_qos)
         # 後方センサは超音波 1 本だけ。前方マウントの LiDAR は後ろ 90 度が
@@ -1323,6 +1333,15 @@ class VehicleSim(Node):
             d_rear = min(d_rear, math.hypot(opp['lx'], opp['ly']))
         self._pub_range(self.pub_sonar_rear, stamp, 'sonar_rear', d_rear,
                         self.rear_sonar_max, Range.ULTRASOUND)
+        if self.rear_diag:
+            # 後端の左右の角 (後軸から後ろ 0.10・横 0.09) から、真後ろ ±rear_diag_angle (左 = rl は真後ろから左回り)
+            c, s = math.cos(self.yaw), math.sin(self.yaw)
+            for side, pub, frame in ((1, self.pub_tof_rl, 'tof_rl'), (-1, self.pub_tof_rr, 'tof_rr')):
+                ox = self.x - 0.10 * c - side * 0.09 * s
+                oy = self.y - 0.10 * s + side * 0.09 * c
+                a = self.yaw + math.pi - side * self.rear_diag_ang
+                d = raycast(self.segs, ox, oy, a, self.rear_diag_max)
+                self._pub_range(pub, stamp, frame, d, self.rear_diag_max)
 
         # 測距センサ。use_lidar のときは publish_lidar が /scan から仮想 ToF を
         # 生成して同じトピックに流すので、ここでは配信しない。
