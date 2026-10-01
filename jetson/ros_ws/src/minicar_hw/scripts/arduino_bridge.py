@@ -32,7 +32,7 @@ from minicar_msgs.msg import DriveCommand, VehicleStatus
 # 対応する FW: minicar_fw_2026.ino の FW_VERSION。
 # 古い FW (v3.0) は廃止した 0x19/0x1A も流してくるが、こちらは無視するので
 # 「後方45度 ToF が届かない」ではなく**バージョン不一致として警告**する。
-FW_VERSION_EXPECTED = 0x0330
+FW_VERSION_EXPECTED = 0x0340
 
 STX = 0x02
 ETX = 0x03

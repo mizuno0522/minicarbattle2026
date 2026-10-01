@@ -24,6 +24,12 @@
  *  また I2C にタイムアウトを入れた。無い版はセンサ無電源・断線で setup が
  *  永久に止まり、VERSION すら送らなくなる (実際に踏んだ)。
  *
+ *  v3.4 で ESC への出力を中立中心に鏡映した (2026-10-01)。実機の ESC
+ *  (タミヤ TBLE-04SR) はパルス幅が短い側が前進で、1600us を出すと後退した
+ *  (目視で確認)。ESC のハイポイント設定で向きを合わせる手もあるが、LED が
+ *  マウントの陰で見えないため FW 側で合わせる。プロトコル上の意味
+ *  (1500us より長い = 前進) は変えていないので Jetson 側は変更不要。
+ *
  *  必要ライブラリ:
  *    - Servo            (Arduino 標準)
  *    - VL53L0X          (Pololu 版: ライブラリマネージャで "VL53L0X" Pololu)
@@ -62,7 +68,7 @@
 
 // ============================ 設定 ==================================
 
-#define FW_VERSION            0x0330   // v3.3 (VL53L0X x4 / 超音波 x2)
+#define FW_VERSION            0x0340   // v3.4 (ESC 出力の向きを反転: TBLE-04SR)
 
 // --- ピン定義 ---
 // ToF の XSHUT。配列の並びは TOF_* の index と一致させること。
@@ -83,6 +89,11 @@ static const uint16_t STEER_MAX_US      = 1900;
 static const uint16_t THROTTLE_MIN_US   = 1100;
 static const uint16_t THROTTLE_NEUTRAL_US = 1500;
 static const uint16_t THROTTLE_MAX_US   = 1900;
+
+// ESC がパルス幅の短い側を前進として扱う場合 true。最終出力だけを中立中心に
+// 鏡映するので、逆転シーケンスやフェイルセーフの判定は指令値のまま行う。
+// ★ ESC のハイポイント設定をやり直して向きが変わったら false に戻すこと。
+static const bool THROTTLE_REVERSED = true;
 
 // 中立とみなす不感帯 (ESC のブレーキ/逆転判定に使用)
 static const uint16_t THROTTLE_DEADBAND_US = 25;
@@ -417,7 +428,9 @@ static void applyOutputs(uint32_t now) {
   }
 
   steering.writeMicroseconds(out_steer_us);
-  esc.writeMicroseconds(out_throttle_us);
+  esc.writeMicroseconds(THROTTLE_REVERSED
+                            ? (uint16_t)(2 * THROTTLE_NEUTRAL_US - out_throttle_us)
+                            : out_throttle_us);
 }
 
 // ========================= 受信処理 =================================
