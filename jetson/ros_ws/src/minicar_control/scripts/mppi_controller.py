@@ -161,7 +161,21 @@ class MppiController(ControllerBase):
         d('avoid_switch_cycles', 6)    # 回り込み ⇄ 後ろにつく の切り替えは、この周期数続いてから
         d('avoid_track_hold_s', 1.0)
         d('avoid_return_s', 0.4)
-        d('avoid_follow_headway_s', 0.25)
+        # 後ろにつくときの車間時間 (車間 = margin + これ × 自車速度)。
+        # ✎ 2026-10-01: 0.25 → 0.5。前の車が突然止まる (ゴールで止まるゴースト・詰まった PP) と、
+        # 検出の遅れ 約 0.1 s + 指令の遅れ 約 0.1 s + 速度応答 τ 0.35 s ぶん走る間に詰まりきれず追突した
+        # (3 台戦 108 本の強い接触 33 件中 19 件 = N11)。tools/follow_harness.py の急停止 (2.5・3.0 m/s) で
+        # 0.25 は 6/6 接触・0.4 以上は 0/6。0.5 は実機の遅れの見積もり誤差への余白
+        d('avoid_follow_headway_s', 0.5)
+        # 向かってくる車 (逆走した PP = N5)。前の車の速さの推定は 0 で切っていたので、向かってくる車を
+        # 止まった車と見て、近づいてくる分を見込まずに止まりきれず正面衝突した (6 件)。推定が
+        # -avoid_oncoming_v_mps より下を avoid_oncoming_confirm_cycles 周期続けたときだけ、負の速さを認める
+        # (測距の量子化で差分は 1 周期ごとに ±1 m/s ちらつくので、1 周期の値では認めない)
+        d('avoid_oncoming_enable', True)
+        d('avoid_oncoming_v_mps', 0.6)
+        d('avoid_oncoming_confirm_cycles', 4)
+        d('avoid_oncoming_max_mps', 3.0)
+        d('avoid_oncoming_lag_s', 0.55)   # 検出 + 指令の遅れ + 速度応答。止まるまでに相手が進む分の見積もり
         # ⑤狭い道とその手前: 回り込みを始めると仕切りの先端に当たった (9/27 夜 ゴースト A v10 2 本目)
         # ✎ 2026-09-29: ②坂道 (幅 1.1 m、回り込むと車輪が坂から外れる) も足した。区域は、自車・相手に加えて
         # 参照線の先 (始めるとき avoid_no_pass_ahead_m、回り込み中は avoid_no_pass_abort_m) も見る:
@@ -274,6 +288,13 @@ class MppiController(ControllerBase):
         self.avoid_track_hold = float(g('avoid_track_hold_s'))
         self.avoid_return_s = max(1e-3, float(g('avoid_return_s')))
         self.avoid_follow_headway = float(g('avoid_follow_headway_s'))
+        self.oncoming_enable = bool(g('avoid_oncoming_enable'))
+        self.oncoming_v = float(g('avoid_oncoming_v_mps'))
+        self.oncoming_confirm = int(g('avoid_oncoming_confirm_cycles'))
+        self.oncoming_max = float(g('avoid_oncoming_max_mps'))
+        self.oncoming_lag = float(g('avoid_oncoming_lag_s'))
+        self._v_signed = 0.0           # 前の車の速さの平滑 (0 で切らない。向かってくる車の判定用)
+        self._onc_n = 0                # 平滑が -avoid_oncoming_v_mps を下回り続けた周期数
         self._pass_exit = None         # (t, 寄せ先) 回り込みをやめた時刻
         self._last_block = None        # (t, 障害物 dict) 最後に認めた障害物
         self._block_n = 0              # 同じ障害物が続けて見えた周期数
@@ -732,6 +753,7 @@ class MppiController(ControllerBase):
             self._obs_track = None
             self._obs_fresh = True
             self._s_hist.clear()
+            self._v_signed, self._onc_n = 0.0, 0
         if block is not None:
             if self._obs_track is not None and now > self._obs_track[0]:
                 dt = now - self._obs_track[0]
@@ -740,9 +762,18 @@ class MppiController(ControllerBase):
                 same = abs(ds - (self.obs_speed - self.speed_est) * dt) < 0.5
                 if not same:
                     self._s_hist.clear()
+                    self._v_signed, self._onc_n = 0.0, 0
                 if same:
                     # 上側の外れ値 (差分のちらつきで 5 m/s 級が出た) は自車 +1.5 m/s で頭打ち
-                    v = min(max(0.0, self.speed_est + ds / dt), self.speed_est + 1.5)
+                    v_raw = self.speed_est + ds / dt
+                    v = min(max(0.0, v_raw), self.speed_est + 1.5)
+                    # ✎ 2026-10-01 (N5): 0 で切ると向かってくる車が止まった車に見える。符号つきの平滑を別に持ち、
+                    # avoid_oncoming_v_mps より下が avoid_oncoming_confirm_cycles 周期続いたときだけ負の速さを認める
+                    if self.oncoming_enable:
+                        vr = max(-self.oncoming_max - 1.0, v_raw)
+                        self._v_signed = vr if self._obs_fresh else \
+                            self._v_signed + 0.3 * (vr - self._v_signed)
+                        self._onc_n = self._onc_n + 1 if self._v_signed < -self.oncoming_v else 0
                     if self._obs_fresh:
                         # 初回は差分そのまま (0 から立ち上げない)。ただし自車の速さまで: 見え始めた車体の範囲が
                         # 広がると車間が大きく変わり、止まっている車でも 2.4〜3.0 m/s と出た。前の車が自車より
@@ -757,7 +788,12 @@ class MppiController(ControllerBase):
                         # 2.1 m/s のまま追突した (9/27 夜 ゴースト A v2)
                         k = 0.7 if v < self.obs_speed else 0.3
                         self.obs_speed += k * (v - self.obs_speed)
+                    if self.oncoming_enable and self._onc_n >= self.oncoming_confirm:
+                        # 向かってくる車: 符号つきの平滑をそのまま速さとする (回り込みの判定にも負で効く)
+                        self.obs_speed = max(-self.oncoming_max, self._v_signed)
+                        self.obs_speed_slow = self.obs_speed
             elif self._obs_track is None:
+                self._v_signed, self._onc_n = 0.0, 0
                 self.obs_speed = 0.0                # 差分が取れるまでは止まっている扱い (安全側)
                 self.obs_speed_slow = self._v_ref_now   # 回り込みの判定では「遅い」と見なさない
                 self._obs_fresh = True
@@ -879,6 +915,11 @@ class MppiController(ControllerBase):
                 # 止まっている車の推定速度が差分のちらつきで 0.2〜0.7 m/s になり、車間がなくなっても
                 # その速さで押し続けてぶつかっていた (⑤で止まった車の後ろ、18 回接触)
                 v_follow = self.obs_speed * min(1.0, d / 0.3) + math.sqrt(2.0 * decel * d)
+                if self.oncoming_enable and self._onc_n >= self.oncoming_confirm and self.obs_speed < 0.0:
+                    # 向かってくる車: 止まるまでに相手が進む分も見込む (車間の式は相手が同じ向きに進む前提)
+                    v_follow = mppi_core.oncoming_speed_limit(
+                        max(0.0, block['s'] - (margin - self.avoid_follow_headway * max(self.speed_est, 0.0))),
+                        -self.obs_speed, decel, self.oncoming_lag)
         elif self.avoid_mode == 'pass' and now < self.avoid_until:
             mode, off = 'pass', self.avoid_offset     # 一瞬見えなくなっても続ける
         if mode != self.avoid_mode:
