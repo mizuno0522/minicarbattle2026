@@ -141,6 +141,14 @@ class RecoveryController(ControllerBase):
         self.declare_parameter('back_slow_range_m', 0.35)     # 後ろの空き (rear_clear 超え) がこれ未満なら遅く下がる
         self.declare_parameter('back_slow_min_frac', 0.35)
         self.declare_parameter('back_abort_closing_mps', 0.3) # 後ろとの距離が自分の後退より速く縮んだらやめる
+        # 斜め後ろの片側が近いときは、反対側へ舵を切って後ろを逃がす (✎ 2026-10-01: 後ろが塞がると後退をやめるだけでは下がりきれず、
+        # ⑤の入り直しが増えた)。近さ diag_steer_on_m で切り始め、diag_steer_full_m で diag_steer_max (全舵比)
+        self.declare_parameter('diag_steer_on_m', 0.6)
+        self.declare_parameter('diag_steer_full_m', 0.3)
+        self.declare_parameter('diag_steer_max', 0.8)
+        # 同じ所で脱出がこれだけ続いたら斜めの ToF を使わない (挟まれたときは、ゆっくり下がって軽く押しのけてでも抜ける)。
+        # 前をふさがれ斜め後ろにも車がいる場面で、当たらないように下がるだけでは入り直しに失敗し続け、自動復帰 12〜31 回 (✎ 2026-10-01)
+        self.declare_parameter('diag_off_streak', 2)
         # ④ 後退中のストール見張り: 後退を始めて 0.3 s 後から、|v| < 0.05 m/s がこの秒数続いたら
         #    後退を打ち切って MPPI へ (壁や車に押し付けたまま駆動しない。モーター保護)。0 で無効
         self.declare_parameter('back_stall_s', 0.0)
@@ -180,6 +188,11 @@ class RecoveryController(ControllerBase):
         self.back_slow_range = float(p('back_slow_range_m').value)
         self.back_slow_min = float(p('back_slow_min_frac').value)
         self.back_abort_closing = float(p('back_abort_closing_mps').value)
+        self.diag_on = float(p('diag_steer_on_m').value)
+        self.diag_full = float(p('diag_steer_full_m').value)
+        self.diag_max = float(p('diag_steer_max').value)
+        self.diag_off_streak = int(p('diag_off_streak').value)
+        self._diag_logged = False
         self._rear_hist = []
         self.rear_diag = [float('inf'), float('inf')]
         self.declare_parameter('rear_diag_angle_deg', 35.0)
@@ -269,14 +282,20 @@ class RecoveryController(ControllerBase):
     def _cb_diag(self, i, msg):
         self.rear_diag[i] = msg.range
 
+    def _diag(self):
+        """斜めの ToF の値 (同じ所で脱出が diag_off_streak 回続いたら使わない)。"""
+        if self.streak >= self.diag_off_streak:
+            return [float('inf'), float('inf')]
+        return self.rear_diag
+
     def _rear_min(self):
         """後ろの 3 つ (真後ろの超音波・斜めの ToF 2 つ) の近い方 (近づいてくる車の判定用)。"""
-        return min([self.rear_sonar] + self.rear_diag)
+        return min([self.rear_sonar] + self._diag())
 
     def _rear_path(self):
         """まっすぐ下がる通り道にあるものまでの距離: 超音波と、斜めの ToF のうち通り道 (横 0.16 m 以内) に入るもの。"""
         c = [self.rear_sonar]
-        for r in self.rear_diag:
+        for r in self._diag():
             if math.isfinite(r) and r * math.sin(self._diag_ang) < 0.16:
                 c.append(r * math.cos(self._diag_ang))
         return min(c)
@@ -358,6 +377,7 @@ class RecoveryController(ControllerBase):
                 self.sb_target = max(self.sb_dist, self._back_req[0])
                 self.get_logger().warn(f"下がる距離の指定: {self.sb_target:.2f} m (狭い道の入り直し)")
             self._back_req = None
+            self._diag_logged = False
             self._publish_done(False)
             self.get_logger().warn(
                 f"スタック脱出開始: 後退 {self.sb_target:.2f} m (連続 {self.streak}) → MPPI で前進")
@@ -486,7 +506,17 @@ class RecoveryController(ControllerBase):
             frac = 1.0
             if math.isfinite(rear):
                 frac = max(self.back_slow_min, min(1.0, (rear - self.rear_clear) / self.back_slow_range))
-            return make_cmd(speed_mps=self.back_speed * frac, steer_norm=self._back_steer())
+            # 斜め後ろの近い側から後ろを逃がす: 後退で左に切ると後ろは左へ振れる。右後ろが近ければ左 (+)、左後ろが近ければ右 (−)
+            near = lambda r: (0.0 if not math.isfinite(r) else
+                              max(0.0, min(1.0, (self.diag_on - r) / max(1e-3, self.diag_on - self.diag_full))))
+            dg = self._diag()
+            dodge = (near(dg[1]) - near(dg[0])) * self.diag_max
+            if abs(dodge) > 0.05 and not self._diag_logged:
+                self._diag_logged = True
+                self.get_logger().info(f"斜め後ろが近い (左 {self.rear_diag[0]:.2f} / 右 {self.rear_diag[1]:.2f} m) → "
+                                       f"{'左' if dodge > 0 else '右'}へ切って下がる")
+            steer = max(-1.0, min(1.0, self._back_steer() + dodge))
+            return make_cmd(speed_mps=self.back_speed * frac, steer_norm=steer)
         return make_cmd(speed_mps=0.0, steer_norm=0.0, brake=True)
 
     def _back_steer(self):
