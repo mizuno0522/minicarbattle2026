@@ -7,7 +7,8 @@
 #         gB    ゴースト B (同じ速さの先行車)   gB12  ゴースト B の 1.2 倍 (後ろから追われる)
 #         nb    ⑤狭い道の北の車線を止まった車がふさぐ (下がって南へ入り直すか)
 #         sn / sl  前を走る車が 2 周目に⑤の入口 / L1 の途中で急に止まる (事故で止まった車の代わり。追突しないか)
-#         oc    向かってくる車 (記録を逆に再生した逆走のゴースト)
+#         oc    向かってくる車 (記録を逆に再生した逆走のゴースト。3 周ずっと全速で逆走するので厳しすぎる)
+#         ocs   2 周目の L1 で前から 4 s だけ逆走してきて 3 s 止まり、消える (押されて逆を向いた車が向きを戻すまでの代わり)
 #         fsn / fsl  0.7 倍の前の車の真後ろについて走っている最中に、前の車が急に止まる (⑤の入口 / 左の縦の区間)
 #         fbn / fbl  同じ所で前の車が止まり、来た道を 0.8 m 下がってくる (脱出の後退の代わり)
 #         nbb   nb に加えて、入り直しで下がる先 (斜め後ろ) にもう 1 台止まった車 (後ろの見え方・後退の判断の検証)
@@ -57,6 +58,7 @@ for P in $PROFILES; do for s in $SCNS; do
     sn)     one ${P}_sn     $P $SC/stop_narrow.csv 1.0 ;;
     sl)     one ${P}_sl     $P $SC/stop_l1.csv 1.0 ;;
     oc)     one ${P}_oc     $P $SC/oncoming.csv 1.0 ;;
+    ocs)    one ${P}_ocs    $P $SC/oncoming_short_${P}.csv 1.0 ;;   # 2 周目の L1 で 4 s だけ逆走して 3 s 止まり、消える
     probe)  one ${P}_probe  $P $G/yellow_mppi_safe_line2_solo.csv ${PROBE_RATE:-0.9} ;;
     fsn)    one ${P}_fsn    $P $SC/follow_stop_narrow.csv 0.7 ;;
     fsl)    one ${P}_fsl    $P $SC/follow_stop_left.csv 0.7 ;;
