@@ -41,6 +41,8 @@ import minicar_common.rclpy_lean  # noqa: F401  QoS イベントを作らない 
 from std_msgs.msg import Bool, Float32, Float32MultiArray, Int8
 from nav_msgs.msg import OccupancyGrid, Path
 from geometry_msgs.msg import PoseStamped
+from sensor_msgs.msg import LaserScan
+from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy
 
 from minicar_msgs.msg import (FusionState, OpponentInfo, PlanStatus,
                               SurfaceState, ZoneState)
@@ -167,6 +169,21 @@ class MppiController(ControllerBase):
         # ⑤の手前 (static_lane_swap_boxes) で止まった車を避けるのは、これだけ止まったままのときだけ。列の渋滞で一瞬止まった車でも
         # 避けて車線を乗り換え、矢印の外れが夜の約 4 倍になった (✎ 2026-10-01)
         d('static_swap_min_s', 2.0)
+        # 向かってくる車を /scan で早く見つける (N5、✎ 2026-10-02)。前方 ±onc_cone で onc_range 以内の最も近い距離が
+        # 「自車の速さ + onc_rel」より速く縮む状態が onc_confirm 回続いたら向かってくる車とみなし、onc_hold 秒
+        # onc_speed までに落として反対側へ onc_offset 寄せる。局所の地図 (前方 約 2 m) の塊では見つけるのが 0.45 s 前で間に合わなかった
+        d('onc_enable', True)
+        d('onc_cone_deg', 12.0)
+        d('onc_range_m', 6.0)
+        d('onc_rel_mps', 1.0)
+        d('onc_confirm', 3)
+        d('onc_hold_s', 1.5)
+        d('onc_speed_mps', 1.0)
+        d('onc_offset_m', 0.4)
+        d('onc_window_s', 0.35)           # この間の距離を直線で当てはめる
+        d('onc_fit_tol_m', 0.08)          # 当てはめのずれがこれ以内 (同じものが滑らかに近づく)。角で最も近い壁が飛び移るのを除く
+        d('onc_rel_max_mps', 3.5)         # 近づく速さの上限 (自車 + これ)。7〜9 m/s は壁の飛び移り
+        d('onc_max_yaw_rate', 0.6)        # 曲がっている間は数えない [rad/s]
         d('narrow_follow_boxes', '2.5,4.6,10.4,6.2')
         # 自己位置が疑わしい間 (/fusion/loc_doubt) と、解けてから loc_doubt_hold_s は、速さをこれまでに抑える (0 で無効)
         # ✎ 2026-10-01: 既定は無効 (0)。3 台戦では接触・他の車の隠れで 1 本あたり 34 回立ち、そのたびに急に 1.2 m/s へ落ちて
@@ -305,6 +322,23 @@ class MppiController(ControllerBase):
         self.static_swap_boxes = _boxes(g('static_lane_swap_boxes'))
         self._static_swap_done = 0.0
         self.static_swap_min = float(g('static_swap_min_s'))
+        self.onc_enable = bool(g('onc_enable'))
+        self.onc_cone = math.radians(float(g('onc_cone_deg')))
+        self.onc_range = float(g('onc_range_m'))
+        self.onc_rel = float(g('onc_rel_mps'))
+        self.onc_confirm = int(g('onc_confirm'))
+        self.onc_hold = float(g('onc_hold_s'))
+        self.onc_speed = float(g('onc_speed_mps'))
+        self.onc_offset = float(g('onc_offset_m'))
+        self.onc_window = float(g('onc_window_s'))
+        self.onc_fit_tol = float(g('onc_fit_tol_m'))
+        self.onc_rel_max = float(g('onc_rel_max_mps'))
+        self.onc_max_yr = float(g('onc_max_yaw_rate'))
+        self._onc_hist = deque(maxlen=64)
+        self._onc_prev = None            # (時刻, 距離)
+        self._onc_n = 0
+        self._onc_until = 0.0
+        self._onc_side = 1.0
         self._static_since = None
         self.loc_doubt_speed = float(g('loc_doubt_speed_mps'))
         self.loc_doubt_hold = float(g('loc_doubt_hold_s'))
@@ -343,6 +377,8 @@ class MppiController(ControllerBase):
             q = m.pose.pose.orientation
             yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
             self._dump_pose = (m.pose.pose.position.x, m.pose.pose.position.y, yaw)
+            self._yaw_rate = float(m.twist.twist.angular.z)
+        self._yaw_rate = 0.0
         self.create_subscription(Odometry, '/fusion/odom', _cb, 10)   # LiDAR で補正した自己位置
         def _cb_doubt(m):
             if m.data:
@@ -355,6 +391,10 @@ class MppiController(ControllerBase):
                 self._reloc_stop_until = self._now() + self.reloc_stop_s
                 self.get_logger().warn(f"再位置決めで {m.data[0]:.2f} m / {math.degrees(m.data[1]):+.0f} 度 飛んだ → {self.reloc_stop_s:.1f} s 止まる")
         self.create_subscription(Float32MultiArray, '/fusion/reloc_jump', _cb_jump, 10)
+        if self.onc_enable:
+            self.create_subscription(LaserScan, '/scan', self._cb_scan_onc,
+                                     QoSProfile(reliability=QoSReliabilityPolicy.BEST_EFFORT,
+                                                history=QoSHistoryPolicy.KEEP_LAST, depth=1))
         # 回り込みを始めない区域 'x0,y0,x1,y1;...' (自車か障害物が入っていれば後ろにつく)
         self.no_pass_boxes = []
         for b in str(g('avoid_no_pass_boxes')).split(';'):
@@ -637,6 +677,8 @@ class MppiController(ControllerBase):
                 v = min(v, self.loc_doubt_speed)
             if self._now() < self._reloc_stop_until:
                 return make_cmd(speed_mps=0.0, brake=True)
+            if self._now() < self._onc_until:
+                v = min(v, self.onc_speed)
         self.v_cmd_prev = v
         steer = float(res.steer_rad)
         if self.steer_ema > 0.0:
@@ -1153,9 +1195,54 @@ class MppiController(ControllerBase):
             room[side] = float(mppi_core.sdf_lookup(self.sdf, x, y))
         return 1 if room[1] >= room[-1] else -1
 
+    def _cb_scan_onc(self, msg):
+        """前方の最も近いものが、自車の速さより明らかに速く近づいてくるか (向かってくる車)。"""
+        n = len(msg.ranges)
+        if n == 0:
+            return
+        i0 = int((-self.onc_cone - msg.angle_min) / msg.angle_increment)
+        i1 = int((self.onc_cone - msg.angle_min) / msg.angle_increment)
+        r = np.asarray(msg.ranges[max(0, i0):min(n, i1 + 1)], dtype=float)
+        r = r[np.isfinite(r) & (r > msg.range_min) & (r < self.onc_range)]
+        now = self._now()
+        if r.size == 0:
+            self._onc_hist.clear()
+            self._onc_n = 0
+            return
+        k = int(np.argmin(r))
+        d = float(r[k])
+        if abs(self._yaw_rate) > self.onc_max_yr:
+            self._onc_hist.clear()                # 曲がっている間は数えない (前方の壁が入れ替わる)
+            self._onc_n = 0
+            return
+        self._onc_hist.append((now, d))
+        while self._onc_hist and now - self._onc_hist[0][0] > self.onc_window:
+            self._onc_hist.popleft()
+        if len(self._onc_hist) >= 6 and now - self._onc_hist[0][0] > 0.6 * self.onc_window:
+            tt = np.array([t_ for t_, _ in self._onc_hist]) - now
+            dd = np.array([d_ for _, d_ in self._onc_hist])
+            a, b = np.polyfit(tt, dd, 1)          # d = a t + b
+            rate = -a
+            smooth = float(np.max(np.abs(dd - (a * tt + b)))) < self.onc_fit_tol
+            own = max(0.0, self.speed_est)
+            if smooth and own + self.onc_rel < rate < own + self.onc_rel_max:
+                self._onc_n += 1
+            else:
+                self._onc_n = 0
+            if self._onc_n >= self.onc_confirm:
+                if now >= self._onc_until:
+                    rr = np.asarray(msg.ranges[max(0, i0):min(n, i1 + 1)], float)
+                    ang = msg.angle_min + (max(0, i0) + int(np.argmin(np.where(np.isfinite(rr), rr, 1e9)))) * msg.angle_increment
+                    self._onc_side = -1.0 if ang > 0.0 else 1.0     # 向かってくる車の反対側へ (真正面なら左)
+                    self.get_logger().warn(f"向かってくる車 (前 {d:.2f} m、{rate:.1f} m/s で近づく) → {self.onc_speed:.1f} m/s・"
+                                           f"{'左' if self._onc_side > 0 else '右'}へ寄せる")
+                self._onc_until = now + self.onc_hold
+
     def _intent(self, now):
         """判断層の意図 → 横オフセット 1 本 + コリドー帯の拡張。"""
         off = 0.0
+        if now < self._onc_until:
+            off += self._onc_side * self.onc_offset       # 向かってくる車の反対側へ
         if self.gate_dir != 0:
             off += self.gate_dir * self.gate_off
         # 判断層 overtake_gate の横オフセットは、MPPI 自身が回り込むとき (avoid_enable) は使わない (✎ 2026-09-29)。
