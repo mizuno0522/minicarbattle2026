@@ -171,6 +171,12 @@ class MppiController(ControllerBase):
         # 止まった車と見て、近づいてくる分を見込まずに止まりきれず正面衝突した (6 件)。推定が
         # -avoid_oncoming_v_mps より下を avoid_oncoming_confirm_cycles 周期続けたときだけ、負の速さを認める
         # (測距の量子化で差分は 1 周期ごとに ±1 m/s ちらつくので、1 周期の値では認めない)
+        # ✎ 2026-10-02 (DRBFM 1-J): avoid_enable のときは /opponent_info (カメラ検出) をカプセルにしない。
+        # _rivals() は安定検出・2.5 m 以内なら常にカプセルを返し、LiDAR の塊 (_path_obstacles) と同じ車が 2 つ入る。
+        # LiDAR 側は「後ろにつくときはカプセルを入れない」(反発で横へ押し出され角で壁に当たった) が、カメラ側に
+        # その除外が無く、v も 0 で切っている。sim は opponent_detector を起動しないので一度も通っていない経路。
+        # #74 の overtake_gate と同じく、MPPI が自分で避けるときは判断層・カメラの相手入力を使わない
+        d('avoid_use_opponent_info', False)
         d('avoid_oncoming_enable', True)
         d('avoid_oncoming_v_mps', 0.6)
         d('avoid_oncoming_confirm_cycles', 4)
@@ -288,6 +294,7 @@ class MppiController(ControllerBase):
         self.avoid_track_hold = float(g('avoid_track_hold_s'))
         self.avoid_return_s = max(1e-3, float(g('avoid_return_s')))
         self.avoid_follow_headway = float(g('avoid_follow_headway_s'))
+        self.use_opp_info = bool(g('avoid_use_opponent_info'))
         self.oncoming_enable = bool(g('avoid_oncoming_enable'))
         self.oncoming_v = float(g('avoid_oncoming_v_mps'))
         self.oncoming_confirm = int(g('avoid_oncoming_confirm_cycles'))
@@ -496,7 +503,7 @@ class MppiController(ControllerBase):
             v_tgt = np.minimum(v_tgt, max(v_fin, self.v_min))
             offset = self.finish['side'] * self.finish_off
             corridor = mppi_core.DEFAULT_PARAMS['corridor_half_m'] + abs(offset)
-        rivals = self._rivals(now)
+        rivals = self._rivals(now) if (not self.avoid_enable or self.use_opp_info) else None
 
         params = dict(self.core_params)
         if corridor is not None:
