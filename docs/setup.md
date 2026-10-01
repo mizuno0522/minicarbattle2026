@@ -130,6 +130,10 @@ sudo nmcli con add type ethernet ifname enP8p1s0 con-name lidar \
 sudo nmcli con up lidar
 ```
 
+> 実機 (2026-09-30) では有線 NIC `enP8p1s0` が PC との有線 (192.168.10.3) と
+> 兼用なので、既存の接続 `jetracer-link` に 192.168.0.15/24 を**追加**して
+> 恒久化した (別の接続を作ると切り替わって片方が落ちる)。
+
 ```bash
 # 疎通確認
 ping -c 3 192.168.0.10
@@ -139,7 +143,7 @@ ping -c 3 192.168.0.10
 # ドライバ単体で動かして /scan が出るか見る
 ros2 launch minicar_hw lidar.launch.py
 # 別ターミナルで
-ros2 topic hz /scan          # 40Hz 前後
+ros2 topic hz /scan          # 40Hz 前後 (H01 は 1 スキャン 2161 点)
 ros2 topic echo /scan --once | head -20
 ```
 
