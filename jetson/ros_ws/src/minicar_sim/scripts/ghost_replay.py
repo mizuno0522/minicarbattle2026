@@ -10,7 +10,7 @@
 受け取る側 (派生版 vehicle_sim) は、車どうしの衝突・LiDAR・超音波・ToF・/opponent_info でこれを相手として扱う。
 ゴーストは押されても動かない (記録どおり走る) ので、接触したときは自車だけが半分の衝撃を受ける。
 再生のきっかけは sim の描画状態から取る (/odom は車両側の推定なので読まない。2026-09-28)。
-環境変数 GHOST_RATE で再生の速さを変えられる (既定 1.0)。1 より大きくすると記録より速く走り、
+環境変数 GHOST_RATE で再生の速さを変えられる (既定 1.0)。GHOST_TOPIC で出し先 (既定 /sim/rival_state)。1 より大きくすると記録より速く走り、
 後ろから自車に追いついて押す場面を作れる (他車に押された後の脱出の試験用)。
 ファイルの 1 行目が '#hidden' なら相手を出さない (1 台で走らせるとき。コースの外に置くと
 Unity のミニマップが相手の点を画面の決まった位置に描き、自車と一緒に動いて見える)。
@@ -42,7 +42,8 @@ def main():
     rate = float(os.environ.get('GHOST_RATE', '1.0'))
     rclpy.init()
     n = rclpy.create_node('ghost_replay')
-    pub = n.create_publisher(Float64MultiArray, '/sim/rival_state', 10)
+    # GHOST_TOPIC で出し先を変えられる (2 台目は /sim/rival2_state。✎ 2026-10-01、回帰の場面で 2 台目の止まった車を置く)
+    pub = n.create_publisher(Float64MultiArray, os.environ.get('GHOST_TOPIC', '/sim/rival_state'), 10)
     st = {'start': None}
 
     def on_own(m):

@@ -8,6 +8,9 @@
 #         nb    ⑤狭い道の北の車線を止まった車がふさぐ (下がって南へ入り直すか)
 #         sn / sl  前を走る車が 2 周目に⑤の入口 / L1 の途中で急に止まる (事故で止まった車の代わり。追突しないか)
 #         oc    向かってくる車 (記録を逆に再生した逆走のゴースト)
+#         fsn / fsl  0.7 倍の前の車の真後ろについて走っている最中に、前の車が急に止まる (⑤の入口 / 左の縦の区間)
+#         fbn / fbl  同じ所で前の車が止まり、来た道を 0.8 m 下がってくる (脱出の後退の代わり)
+#         nbb   nb に加えて、入り直しで下がる先 (斜め後ろ) にもう 1 台止まった車 (後ろの見え方・後退の判断の検証)
 #   STACK_CAM='use_camera:=true opponent_cam:=true' でカメラの他車検出も起動 (/camera_debug/opponent_info、検証用)
 #   結果: $OUT (既定 ~/.ros/log/regress/<日時>/) の summary.txt。1 本 1〜2 分。
 #   ✎ 2026-09-29: scratchpad の lrun.sh / batch_*.sh を固定のツールにした。
@@ -26,7 +29,7 @@ one() {  # one <名前> <profile> <ゴースト> <倍率>
   local N=$1 P=$2 GH=$3 RATE=$4 O=$OUT/$1; mkdir -p "$O"
   [ "$(ps -eo args | grep -E "$pat" | grep -vc grep)" != 0 ] && { echo "★$N: 前の sim が残っている。止める"; exit 1; }
   rm -f ~/.ros/log/race2_blue.log ~/.ros/log/race2_pose_*.csv
-  (cd "$REPO" && GHOST_RATE=$RATE GHOST_CSV=$GH BLUE_AHEAD_M=3.847 UNITY_ARGS="-screen-width 1280 -screen-height 720 -screen-fullscreen 0" \
+  (cd "$REPO" && GHOST_RATE=$RATE GHOST_CSV=$GH GHOST2_CSV=${GH2:-} BLUE_AHEAD_M=3.847 UNITY_ARGS="-screen-width 1280 -screen-height 720 -screen-fullscreen 0" \
     exec setsid bash unity/race_ghost.sh 3) > "$O/host.log" 2>&1 &
   local HP=$! S=$SECONDS
   until grep -q "Jetson の車両スタック" "$O/host.log" 2>/dev/null || [ $((SECONDS-S)) -gt 60 ]; do sleep 2; done
@@ -54,6 +57,12 @@ for P in $PROFILES; do for s in $SCNS; do
     sn)     one ${P}_sn     $P $SC/stop_narrow.csv 1.0 ;;
     sl)     one ${P}_sl     $P $SC/stop_l1.csv 1.0 ;;
     oc)     one ${P}_oc     $P $SC/oncoming.csv 1.0 ;;
+    probe)  one ${P}_probe  $P $G/yellow_mppi_safe_line2_solo.csv ${PROBE_RATE:-0.9} ;;
+    fsn)    one ${P}_fsn    $P $SC/follow_stop_narrow.csv 0.7 ;;
+    fsl)    one ${P}_fsl    $P $SC/follow_stop_left.csv 0.7 ;;
+    fbn)    one ${P}_fbn    $P $SC/follow_back_narrow.csv 0.7 ;;
+    fbl)    one ${P}_fbl    $P $SC/follow_back_left.csv 0.7 ;;
+    nbb)    GH2=$SC/behind_narrow.csv one ${P}_nbb $P $SC/block_narrow_north.csv 1.0 ;;   # ⑤をふさがれ、入り直しで下がる先の斜め後ろにも車
     *) echo "★知らない場面 $s" ;;
   esac
 done; done

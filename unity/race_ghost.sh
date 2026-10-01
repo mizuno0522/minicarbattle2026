@@ -34,6 +34,11 @@ ROS_DOMAIN_ID=$D ros2 launch minicar_sim sim_host.launch.py race_physics:=true r
 PIDS+=($!)
 ROS_DOMAIN_ID=$D ros2 run minicar_sim ghost_replay.py "$GHOST_CSV" > "$LOG/race2_ghost.log" 2>&1 &
 PIDS+=($!)
+# 2 台目のゴースト (GHOST2_CSV、/sim/rival2_state。止まった車をもう 1 台置く回帰の場面用)
+if [ -n "${GHOST2_CSV:-}" ]; then
+  ROS_DOMAIN_ID=$D GHOST_RATE=1.0 GHOST_TOPIC=/sim/rival2_state ros2 run minicar_sim ghost_replay.py "$GHOST2_CSV" > "$LOG/race2_ghost2.log" 2>&1 &
+  PIDS+=($!)
+fi
 REC_ARGS=()
 [ -n "${RECORD:-}" ] && REC_ARGS=(-record "$RECORD" -recordfps 30 -recordwidth "${RECORD_WIDTH:-1280}" -recordfrom countdown)
 "${PLAYER:-$REPO/unity/MinicarSim/Build/MinicarSim.x86_64}" -rosip 127.0.0.1 -ownlabel "BLUE (MPPI)" -rivallabel "GHOST (PP)" \
