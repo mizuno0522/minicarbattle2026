@@ -165,7 +165,9 @@ class MppiController(ControllerBase):
         # ⑤の手前 (仕切りの先端より東) で止まった車を避けるときは、抜ける側の車線へ参照線を乗り換え (/route/lane_swap)、
         # 1.8 m/s までで抜ける。参照線が北の車線のまま南側を 2.85 m/s で抜け、戻る途中で仕切りの先端に当たった (✎ 2026-09-30)
         d('static_pass_speed_mps', 1.8)
-        d('static_lane_swap_boxes', '4.96,4.6,7.8,6.2')
+        # 右上の角の出口まで (✎ 2026-10-03): 角を曲がるために 0.3 m/s 未満まで減速した車を止まった車とみなし、区域の制限なしで
+        # 回り込みを始めて、⑤の左の車線へ向きを変えた横腹に当たっていた。2 s 止まったままの車だけを避ける
+        d('static_lane_swap_boxes', '4.96,4.6,10.2,6.2')
         # ⑤の手前 (static_lane_swap_boxes) で止まった車を避けるのは、これだけ止まったままのときだけ。列の渋滞で一瞬止まった車でも
         # 避けて車線を乗り換え、矢印の外れが夜の約 4 倍になった (✎ 2026-10-01)
         d('static_swap_min_s', 2.0)
@@ -203,6 +205,7 @@ class MppiController(ControllerBase):
         d('avoid_follow_margin_m', 0.55)  # 後ろにつくとき、base_link から相手の手前の面まで (車体前端 0.35 + 0.2)
         d('avoid_follow_decel', 3.0)   # 後ろにつくときの速度上限を出す減速度
         d('avoid_confirm_cycles', 3)   # 同じ位置 (弧長 ±0.3 m) に続けて見えたら障害物と認める
+        d('avoid_split_max_size_m', 1.4)   # 地図の壁を分けた格子で他車とみなす塊の最大の長辺 (車 2 台ぶん)
         d('avoid_pass_min_s_m', 0.7)   # これより近い障害物には、横にずれていなければ回り込みを始めない (減速を優先)
         d('avoid_switch_cycles', 6)    # 回り込み ⇄ 後ろにつく の切り替えは、この周期数続いてから
         d('avoid_track_hold_s', 1.0)
@@ -214,7 +217,10 @@ class MppiController(ControllerBase):
         # 北東の広い所で回り込みを始め、そのまま⑤の入口まで続けて仕切りの先端に 1.9 m/s で当たった
         d('avoid_no_pass_ahead_m', 2.5)
         d('avoid_no_pass_abort_m', 1.5)
-        d('avoid_no_pass_boxes', '2.5,4.6,7.0,6.2;5.8,2.7,7.2,3.9')   # 後ろにつくときの車間時間 (車間 = margin + これ × 自車速度)       # 回り込みをやめたとき、寄せ先を 0 へ戻すのにかける時間   # 認めた障害物が見えなくなっても、この時間は推定速度で先読みして保つ
+        # 回り込みを始めない区域 (動いている車)。⑤とその手前 (右上の角の出口まで) と坂道。右上の角の出口は前の車が⑤の左右の車線を
+        # 選んで横へ動く所で、0.5〜0.7 m の近さで左へ回り込みを始めた直後に、左の車線へ向きを変えた車の横腹に当たっていた
+        # (3 台戦の強い接触の約半分、✎ 2026-10-03)。⑤の手前までは前の車と等速 (narrow_follow_boxes) なので揃う
+        d('avoid_no_pass_boxes', '2.5,4.6,10.2,6.2;5.8,2.7,7.2,3.9')   # 後ろにつくときの車間時間 (車間 = margin + これ × 自車速度)       # 回り込みをやめたとき、寄せ先を 0 へ戻すのにかける時間   # 認めた障害物が見えなくなっても、この時間は推定速度で先読みして保つ
         # --- ゴール後の減速と端への寄せ (/behavior/finish_cooldown) ---
         d('finish_offset_m', 0.35)     # 参照線から端側へ寄せる量 (壁項の下限はそのまま効く)
         d('finish_decel_mps2', 1.5)    # 速度上限を下げる減速度 (急ブレーキにしない)
@@ -299,6 +305,7 @@ class MppiController(ControllerBase):
         self.avoid_n = {'pass': 0, 'follow': 0}   # 陽性対照
         self.avoid_confirm = int(g('avoid_confirm_cycles'))
         self.avoid_pass_min_s = float(g('avoid_pass_min_s_m'))
+        self.avoid_split_max_size = float(g('avoid_split_max_size_m'))
         self.avoid_pass_straight = float(g('avoid_pass_straight_m'))
         self.avoid_pass_turn = float(g('avoid_pass_turn_rad'))
         self.avoid_pass_speed_frac = float(g('avoid_pass_speed_frac'))
@@ -818,7 +825,12 @@ class MppiController(ControllerBase):
         if self.grid_sensed is None:
             return [], None, None
         x0, y0, res = self.grid_meta
-        prm = dict(pass_gap_m=self.avoid_pass_gap, drop_edge=not getattr(self, 'grid_map_split', False))
+        split = getattr(self, 'grid_map_split', False)
+        prm = dict(pass_gap_m=self.avoid_pass_gap, drop_edge=not split)
+        if split:
+            # 地図の壁の点を分けた周期は、残った大きな塊は壁ではなく固まった車。止まった 2 台 (0.36 m 離れ) が 1 つの
+            # 塊になり「長い塊 = 壁」として落ち、後ろから 2.8 m/s で追突した (val7、✎ 2026-10-02)。2 台ぶんまで、一直線でなければ認める
+            prm['large_max_size_m'] = self.avoid_split_max_size
         core = dict(prm, core_lat_m=0.20, join_m=0.05)   # 参照線の中央の帯だけ・壁とつなげない
         if self.zone is not None and self.zone.zone == ZoneState.ZONE_NARROW:
             obs = mppi_core.path_obstacles(self.grid_sensed, self.grid_occ,

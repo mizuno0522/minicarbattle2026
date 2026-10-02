@@ -600,6 +600,8 @@ OBS_DEFAULTS = dict(
     pass_gap_m=0.33,       # 横をすり抜けるのに要る空き (車幅 0.19 + 余裕 2×0.07)
     gap_search_m=0.9,
     core_lat_m=None,       # 指定すると参照線からこの横距離以内の点だけを使う (⑤狭い道)
+    large_max_size_m=None,  # 指定すると、長辺がこれ以下の大きい塊も一直線でなければ残す (固まった 2 台)
+    large_min_spread_m=0.05,  # 大きい塊を残す条件: 主成分の短い向きの広がり (標準偏差) がこれ以上
     drop_edge=True,        # 格子の横の縁に触れる塊を落とす (壁の一部が覗いているだけかもしれない)。
                            # 地図の壁の点を分けた格子 (98 がある) では落とさない: 角の出口で壁際に
                            # 止まった車は格子の横の縁 (±1.2 m) にかかったまま近づいてくる (✎ 2026-10-02)。
@@ -669,7 +671,18 @@ def path_obstacles(sensed, occ, x0, y0, res, ref, params=None):
         if int(np.count_nonzero(lab == k)) < q['min_cells']:
             continue
         if max(w, h) * res > q['max_size_m'] + 2 * q['join_m']:
-            continue
+            big = q['large_max_size_m']
+            if big is None or max(w, h) * res > big + 2 * q['join_m']:
+                continue
+            # 大きい塊は、一直線 (壁のかけら) でなく広がりがあるときだけ (固まって止まった車)。自己位置が 0.18 m 以上
+            # ずれた周期は地図の壁の点が残り、仕切り板のかけら (一直線) を他車と取り違えて「後ろにつく」が出た
+            bi, bj = np.nonzero(lab == k)
+            pts = np.stack([bi, bj], axis=1).astype(float) * res
+            if pts.shape[0] < 3:
+                continue
+            ev = np.linalg.eigvalsh(np.cov(pts.T))
+            if math.sqrt(max(0.0, float(ev[0]))) < q['large_min_spread_m']:
+                continue
         if i0 <= 0 or i0 + h >= nx:
             continue                                # 前後の縁 (遠くの壁のかけら)
         if q['drop_edge'] and (j0 <= 0 or j0 + w >= ny):

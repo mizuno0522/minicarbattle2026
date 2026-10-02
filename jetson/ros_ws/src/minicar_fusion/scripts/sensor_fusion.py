@@ -893,7 +893,9 @@ class SensorFusion(Node):
                     cy = f.y_min + 0.5 * f.ny * f.res
                     cands = self.matcher.search_wide(
                         (cx, cy, pose0[2]), pts, pts_fine,
-                        radius_m=0.5 * max(f.nx, f.ny) * f.res, yaw_range=self.reloc_yaw_range)
+                        radius_m=0.5 * max(f.nx, f.ny) * f.res, yaw_range=self.reloc_yaw_range,
+                        topk=12, n_refine=30)    # 候補を多めに残す: 駐車枠 (1.24 m おき) のように似た位置が並ぶ所で、
+                                                 # 真の位置を落として 1 枠ずれた所を「一意」と取った (ocs、✎ 2026-10-03)
                 else:
                     cands = self.matcher.search_wide(
                         pose0, pts, pts_fine,
