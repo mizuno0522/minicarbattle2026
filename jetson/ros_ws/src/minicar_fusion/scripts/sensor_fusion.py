@@ -215,6 +215,9 @@ class SensorFusion(Node):
         d('use_keepout_areas', True)
         d('keepout_names', ['MU_LOW', 'ROUGH'])
         d('keepout_min_fit', 0.5)
+        # 測距の点のうち地図の壁から この距離以内 を「地図の壁」(98) に分ける (0 で使わない)。
+        # 自己位置が確かなとき (keepout と同じ条件) だけ。MPPI は残りの点 (100) だけで他車を切り出す
+        d('map_wall_tol_m', 0.12)
 
         p = self.get_parameter
         self.rate = float(p('rate_hz').value)
@@ -261,6 +264,7 @@ class SensorFusion(Node):
         self.use_keepout = bool(p('use_keepout_areas').value)
         self.keepout_names = list(p('keepout_names').value or [])
         self.keepout_min_fit = float(p('keepout_min_fit').value)
+        self.map_wall_tol = float(p('map_wall_tol_m').value)
         self.keepout_areas = []
         if self.use_keepout:
             try:
@@ -646,6 +650,9 @@ class SensorFusion(Node):
                 and self.match_ok_run >= self.keepout_confirm
                 and not self._pose_doubtful(now)):
             self._add_keepouts()
+            if self.map_wall_tol > 0 and self.matcher is not None:
+                self.grid.mark_map_walls(self.matcher.f.lookup, self.x, self.y, self.ekf.yaw,
+                                         self.map_wall_tol)
         if (self.opponent is not None and self.opponent.stable_detected
                 and self._fresh(self.t_opp)):
             ox = self.opponent.distance_m * math.cos(self.opponent.bearing_rad)

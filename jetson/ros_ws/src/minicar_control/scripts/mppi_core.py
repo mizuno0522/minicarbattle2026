@@ -600,6 +600,10 @@ OBS_DEFAULTS = dict(
     pass_gap_m=0.33,       # 横をすり抜けるのに要る空き (車幅 0.19 + 余裕 2×0.07)
     gap_search_m=0.9,
     core_lat_m=None,       # 指定すると参照線からこの横距離以内の点だけを使う (⑤狭い道)
+    drop_edge=True,        # 格子の横の縁に触れる塊を落とす (壁の一部が覗いているだけかもしれない)。
+                           # 地図の壁の点を分けた格子 (98 がある) では落とさない: 角の出口で壁際に
+                           # 止まった車は格子の横の縁 (±1.2 m) にかかったまま近づいてくる (✎ 2026-10-02)。
+                           # 前後の縁は常に落とす (前の縁まで残すと⑤の壁のかけらを単独走行で拾った)
 )
 
 
@@ -666,8 +670,10 @@ def path_obstacles(sensed, occ, x0, y0, res, ref, params=None):
             continue
         if max(w, h) * res > q['max_size_m'] + 2 * q['join_m']:
             continue
-        if i0 <= 0 or j0 <= 0 or i0 + h >= nx or j0 + w >= ny:
-            continue
+        if i0 <= 0 or i0 + h >= nx:
+            continue                                # 前後の縁 (遠くの壁のかけら)
+        if q['drop_edge'] and (j0 <= 0 or j0 + w >= ny):
+            continue                                # 横の縁
         ii, jj = np.nonzero(lab == k)
         cx = x0 + (ii + 0.5) * res
         cy = y0 + (jj + 0.5) * res

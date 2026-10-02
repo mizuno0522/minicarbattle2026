@@ -15,6 +15,7 @@
   OCC_PRIOR(99) それ以外の障害物 (進入回避領域の境界・コリドーの壁・
                 超音波: ビームが広く、狭い道では両脇の壁を正面の障害物として拾う・
                 ToF: 1 本ずつの点で、壁の点が離れた小さな塊に見える)
+  OCC_MAP(98) LiDAR で見えたが地図の壁に重なる点 (自己位置が確かなときだけ分ける。✎ 2026-10-02)
   読む側は 50 以上を障害物として扱えば従来どおり。100 だけを見れば
   「いまセンサに写っている物」になる (MPPI の回り込み判定が使う)
 """
@@ -28,6 +29,7 @@ UNKNOWN = -1
 FREE = 0
 OCC = 100
 OCC_PRIOR = 99
+OCC_MAP = 98
 
 
 class LocalGrid:
@@ -43,6 +45,7 @@ class LocalGrid:
         self.occ = np.zeros((self.nx, self.ny), np.uint8)
         self.sensed = np.zeros((self.nx, self.ny), np.uint8)   # 測距で見えた障害物
         self.known = np.zeros((self.nx, self.ny), np.uint8)
+        self.mapw = np.zeros((self.nx, self.ny), np.uint8)   # 地図の壁に重なる測距の点
         self._dist = None
 
     # -----------------------------------------------------------------
@@ -50,6 +53,7 @@ class LocalGrid:
         self.occ[:] = 0
         self.sensed[:] = 0
         self.known[:] = 0
+        self.mapw[:] = 0
         self._dist = None
 
     def in_bounds(self, x, y):
@@ -234,11 +238,44 @@ class LocalGrid:
                 self.free_ahead(-math.pi / 2, abs(self.y_min)))
 
     # -----------------------------------------------------------------
+    def mark_map_walls(self, wall_dist, px, py, yaw, tol, body_m=0.18):
+        """
+        測距の点のうち地図の壁から tol 以内のものを「地図の壁」(OCC_MAP) に分ける。
+        壁際に止まった車は太らせると壁とつながり「長い塊 = 壁」として落ちる。
+        右上の角の出口で詰まった車に、角を回ってきた MPPI が 0.5 m で初めて気づいて
+        追突した (3 台戦の強い追突の大半。✎ 2026-10-02)。壁の点を除けば車だけの塊になる。
+        wall_dist(xs, ys) は地図座標の点の壁までの距離 [m]、(px, py, yaw) は自車の姿勢。
+        """
+        ii, jj = np.nonzero(self.sensed)
+        if ii.size == 0:
+            return 0
+        bx = self.x_min + (ii + 0.5) * self.res
+        by = self.y_min + (jj + 0.5) * self.res
+        c, s = math.cos(yaw), math.sin(yaw)
+        d = wall_dist(px + c * bx - s * by, py + s * bx + c * by)
+        m = d < tol
+        # 残った点を塊にし、どの点も壁から body_m 以内の塊は壁のかけら (自己位置のずれで tol を外れた壁の点) とみなす。
+        # 車は幅 0.19 m あるので、壁際に止まっていても向こう側の面は壁から離れる。点ごとの判定だけだと、⑤で
+        # 自己位置が横に 0.1 m ずれた周期に壁の点が切れ切れに残り、単独走行で「後ろにつく」が出た
+        keep = ~m
+        if np.any(keep):
+            g = np.zeros((self.nx, self.ny), np.uint8)
+            g[ii[keep], jj[keep]] = 1
+            n, lab = cv2.connectedComponents(cv2.dilate(g, np.ones((3, 3), np.uint8)), connectivity=8)
+            lk = lab[ii, jj]
+            far = np.zeros(n, np.float32)
+            np.maximum.at(far, lk[keep], d[keep])
+            m |= keep & (far[lk] < body_m)
+        self.sensed[ii[m], jj[m]] = 0
+        self.mapw[ii[m], jj[m]] = 1
+        return int(np.count_nonzero(m))
+
     def to_int8(self):
         """OccupancyGrid の data 配列 (row-major, y 方向が x 軸)。"""
         out = np.full((self.nx, self.ny), UNKNOWN, np.int8)
         out[self.known > 0] = FREE
         out[self.occ > 0] = OCC_PRIOR
+        out[(self.mapw > 0) & (self.occ > 0)] = OCC_MAP
         out[self.sensed > 0] = OCC
         # OccupancyGrid は (row=y, col=x) なので転置して返す
         return out.T.reshape(-1)

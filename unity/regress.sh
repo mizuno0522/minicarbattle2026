@@ -11,6 +11,7 @@
 #         ocs   2 周目の L1 で前から 4 s だけ逆走してきて 3 s 止まり、消える (押されて逆を向いた車が向きを戻すまでの代わり)
 #         fsn / fsl  0.7 倍の前の車の真後ろについて走っている最中に、前の車が急に止まる (⑤の入口 / 左の縦の区間)
 #         fbn / fbl  同じ所で前の車が止まり、来た道を 0.8 m 下がってくる (脱出の後退の代わり)
+#         nec   2 周目、右上の角の出口に止まった車 (7 s で消える。見通しの悪い角の先の詰まりに追突しないか)
 #         nbb   nb に加えて、入り直しで下がる先 (斜め後ろ) にもう 1 台止まった車 (後ろの見え方・後退の判断の検証)
 #   STACK_CAM='use_camera:=true opponent_cam:=true' でカメラの他車検出も起動 (/camera_debug/opponent_info、検証用)
 #   結果: $OUT (既定 ~/.ros/log/regress/<日時>/) の summary.txt。1 本 1〜2 分。
@@ -64,6 +65,7 @@ for P in $PROFILES; do for s in $SCNS; do
     fsl)    one ${P}_fsl    $P $SC/follow_stop_left.csv 0.7 ;;
     fbn)    one ${P}_fbn    $P $SC/follow_back_narrow.csv 0.7 ;;
     fbl)    one ${P}_fbl    $P $SC/follow_back_left.csv 0.7 ;;
+    nec)    one ${P}_nec    $P $SC/stop_ne_corner_${P}.csv 1.0 ;;   # 角の出口で詰まった車 (3 台戦の強い追突の多く)
     nbb)    GH2=$SC/behind_narrow.csv one ${P}_nbb $P $SC/block_narrow_north.csv 1.0 ;;   # ⑤をふさがれ、入り直しで下がる先の斜め後ろにも車
     *) echo "★知らない場面 $s" ;;
   esac

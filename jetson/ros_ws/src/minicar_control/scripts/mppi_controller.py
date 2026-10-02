@@ -513,6 +513,13 @@ class MppiController(ControllerBase):
             # ないので、障害物の候補にはしない (壁と同じくコストには効く)
             self.grid_sensed = (data == 100)
             self.grid_occ = (data >= 50)
+            # 融合ノードが地図の壁の点を 98 に分けた (自己位置が確かな) 周期か
+            self.grid_map_split = bool(np.any(data == 98))
+            if self.grid_map_split:
+                # 横の空きは LiDAR の点 (100) と地図の壁 (98) で測る。超音波 (±10° に広げて塗る)・ToF の点 (99) は
+                # 止まった車のすぐ横を埋め、空きが周期ごとに 0 ⇄ 0.6 m とちらついて回り込みを始められず、⑤の手前で
+                # 入り直しをくり返した (sn safe 58 → 137 s、✎ 2026-10-02)
+                self.grid_occ = (data == 100) | (data == 98)
             self.grid_meta = (msg.info.origin.position.x,
                               msg.info.origin.position.y, msg.info.resolution)
         self.t_map = t
@@ -811,7 +818,7 @@ class MppiController(ControllerBase):
         if self.grid_sensed is None:
             return [], None, None
         x0, y0, res = self.grid_meta
-        prm = dict(pass_gap_m=self.avoid_pass_gap)
+        prm = dict(pass_gap_m=self.avoid_pass_gap, drop_edge=not getattr(self, 'grid_map_split', False))
         core = dict(prm, core_lat_m=0.20, join_m=0.05)   # 参照線の中央の帯だけ・壁とつなげない
         if self.zone is not None and self.zone.zone == ZoneState.ZONE_NARROW:
             obs = mppi_core.path_obstacles(self.grid_sensed, self.grid_occ,
