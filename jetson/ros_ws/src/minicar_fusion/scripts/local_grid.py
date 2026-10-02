@@ -238,7 +238,7 @@ class LocalGrid:
                 self.free_ahead(-math.pi / 2, abs(self.y_min)))
 
     # -----------------------------------------------------------------
-    def mark_map_walls(self, wall_dist, px, py, yaw, tol, body_m=0.18):
+    def mark_map_walls(self, wall_dist, px, py, yaw, tol, body_m=0.18, min_frac=0.5):
         """
         測距の点のうち地図の壁から tol 以内のものを「地図の壁」(OCC_MAP) に分ける。
         壁際に止まった車は太らせると壁とつながり「長い塊 = 壁」として落ちる。
@@ -254,6 +254,10 @@ class LocalGrid:
         c, s = math.cos(yaw), math.sin(yaw)
         d = wall_dist(px + c * bx - s * by, py + s * bx + c * by)
         m = d < tol
+        if float(np.count_nonzero(m)) < min_frac * m.size:
+            # 地図の壁に重なる点が少ない = 自己位置が合っていない (似た通路に吸着など)。分けると実物の壁が残って
+            # 他車と取り違える (ocs で正面衝突のあと、壁の角を「後ろにつく」で 41 回)。この周期は分けない
+            return 0
         # 残った点を塊にし、どの点も壁から body_m 以内の塊は壁のかけら (自己位置のずれで tol を外れた壁の点) とみなす。
         # 車は幅 0.19 m あるので、壁際に止まっていても向こう側の面は壁から離れる。点ごとの判定だけだと、⑤で
         # 自己位置が横に 0.1 m ずれた周期に壁の点が切れ切れに残り、単独走行で「後ろにつく」が出た
