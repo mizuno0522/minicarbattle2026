@@ -201,6 +201,11 @@ class SensorFusion(Node):
         d('reloc_wide_yaw_range_rad', 1.05)
         d('reloc_wide_radius_m', 1.0)
         d('reloc_wide_min_fit', 0.85)
+        # 半径 reloc_radius の探索がこの回数続けて外れたら、地図全体から位置だけを探す (向きは今の推定 ± reloc_yaw_range)。
+        # 正面衝突で押し戻される間も車輪は前へ回り、推定が 4 m 以上前へ進んで 5.3 m ずれたまま戻れなかった (ocs、✎ 2026-10-02)。
+        # 向きはジャイロで 1〜3 度しかずれないので、位置だけなら全域でも探せる。0 で使わない
+        d('reloc_global_after', 4)
+        d('reloc_global_min_fit', 0.85)
         # 仮想の壁は、自己位置が確かなとき (通常のマッチが続けてこの回数採用され、
         # 疑いが無い) だけ置く。ずれた位置で置くと実際の走路をふさぎ、逆走の原因になる
         d('keepout_confirm_n', 3)
@@ -302,6 +307,8 @@ class SensorFusion(Node):
         self.reloc_min_dyaw = float(p('reloc_min_dyaw_rad').value)
         self.reloc_wide_yaw = float(p('reloc_wide_yaw_range_rad').value)
         self.reloc_wide_radius = float(p('reloc_wide_radius_m').value)
+        self.reloc_global_after = int(p('reloc_global_after').value)
+        self.reloc_global_min_fit = float(p('reloc_global_min_fit').value)
         self.reloc_wide_min_fit = float(p('reloc_wide_min_fit').value)
         self._reloc_fail = 0               # 疑わしい間に続けて採れなかった回数 (奇数回目は向きを広げる)
         self.keepout_confirm = int(p('keepout_confirm_n').value)
@@ -682,7 +689,10 @@ class SensorFusion(Node):
             if (ok_lidar and self.scan is not None and doubtful
                     and (now - self._t_reloc) > self.reloc_period):
                 self._t_reloc = now
-                self._start_reloc(wide=(self._reloc_fail % 2 == 1))
+                if self.reloc_global_after > 0 and self._reloc_fail >= self.reloc_global_after:
+                    self._start_reloc(wide='global')
+                else:
+                    self._start_reloc(wide=(self._reloc_fail % 2 == 1))
 
         free_ahead = self.grid.free_ahead(0.0)
         clr_l, clr_r = self.grid.side_clearance()
@@ -877,10 +887,18 @@ class SensorFusion(Node):
 
         def work():
             try:
-                cands = self.matcher.search_wide(
-                    pose0, pts, pts_fine,
-                    radius_m=self.reloc_wide_radius if wide else self.reloc_radius,
-                    yaw_range=self.reloc_wide_yaw if wide else self.reloc_yaw_range)
+                if wide == 'global':
+                    f = self.matcher.f
+                    cx = f.x_min + 0.5 * f.nx * f.res
+                    cy = f.y_min + 0.5 * f.ny * f.res
+                    cands = self.matcher.search_wide(
+                        (cx, cy, pose0[2]), pts, pts_fine,
+                        radius_m=0.5 * max(f.nx, f.ny) * f.res, yaw_range=self.reloc_yaw_range)
+                else:
+                    cands = self.matcher.search_wide(
+                        pose0, pts, pts_fine,
+                        radius_m=self.reloc_wide_radius if wide else self.reloc_radius,
+                        yaw_range=self.reloc_wide_yaw if wide else self.reloc_yaw_range)
             except Exception as e:      # noqa: BLE001
                 self.get_logger().error(f"再位置決めで例外: {e}")
                 cands = []
@@ -907,7 +925,8 @@ class SensorFusion(Node):
         dx, dy = bx - pose0[0], by - pose0[1]
         jump = math.hypot(dx, dy)
         dyaw = wrap_pi(bth - pose0[2])
-        min_fit = self.reloc_wide_min_fit if wide else self.reloc_min_fit
+        min_fit = (self.reloc_global_min_fit if wide == 'global'
+                   else self.reloc_wide_min_fit if wide else self.reloc_min_fit)
         if bfit < min_fit or bfit - fit2 < self.reloc_margin:
             self._reloc_fail += 1
             return                      # 合わない / 曖昧 (平行な壁の通路など)
@@ -916,7 +935,7 @@ class SensorFusion(Node):
             return                      # 今の推定で合っている
         self._reloc_fail = 0
         self.get_logger().warn(
-            f"再位置決め{' (向きを広げて)' if wide else ''}: ({self.x:.2f},{self.y:.2f}) → "
+            f"再位置決め{' (全域)' if wide == 'global' else ' (向きを広げて)' if wide else ''}: ({self.x:.2f},{self.y:.2f}) → "
             f"({self.x + dx:.2f},{self.y + dy:.2f}) "
             f"ずれ {jump:.2f} m / {math.degrees(dyaw):+.0f} 度、適合度 {bfit:.2f} (2 番目 {fit2:.2f})")
         self.x += dx
