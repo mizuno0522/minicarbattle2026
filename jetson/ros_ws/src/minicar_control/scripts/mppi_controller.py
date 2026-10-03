@@ -931,14 +931,23 @@ class MppiController(ControllerBase):
             narrow = (self.zone is not None and self.zone.zone == ZoneState.ZONE_NARROW)
             # 速く追う見積もりとゆっくり追う見積もりの両方が遅く、しっかり見えているときだけ (遅い車 (1.2 m/s) の見積もりが一瞬
             # 0.3 を切っただけで止まった車とみなし、条件を外した回り込みを 7 回始めて当たった)
+            # 回り込み中は 3 周期見えていれば延ばす: 下がって見失ったあと数え直しの間 (6 周期に満たない) に保持 (1.5 s) が切れ、
+            # 回り込みを始めた 0.07 s 後に打ち切って後ろにつく → 行き詰まり、をくり返していた (fsn、✎ 2026-10-04)
+            need_n = self.avoid_confirm if self.avoid_mode == 'pass' else 2 * self.avoid_confirm
             if (abs(self.obs_speed) < self.static_v and self.obs_speed_slow < self.static_v
-                    and self._block_n >= 2 * self.avoid_confirm):
+                    and self._block_n >= need_n):
                 self._static_until = now + self.static_hold
             static = now < self._static_until and not self._in_boxes(self.static_no_pass, block)
-            if static and self._static_since is None:
-                self._static_since = now
-            elif not static:
-                self._static_since = None
+            if static:
+                self._static_lost = None
+                if self._static_since is None:
+                    self._static_since = now
+            else:
+                # 0.5 s 未満の途切れでは止まった時刻をやり直さない (やり直すと⑤の手前の 2 s の条件にまた掛かる)
+                if getattr(self, '_static_lost', None) is None:
+                    self._static_lost = now
+                elif now - self._static_lost > 0.5:
+                    self._static_since = None
             if static and self._in_boxes(self.static_swap_boxes, None) and now - self._static_since < self.static_swap_min:
                 static = False                      # ⑤の手前では 2 s 止まったままになるまで待つ (列の渋滞と見分ける)
             # 空きの見積もりは周期ごとにちらつく。いま回り込み中の側は条件を緩めて続ける
@@ -1023,6 +1032,12 @@ class MppiController(ControllerBase):
                 # ゴースト) と v_obs の推定が遅れ、固定の車間 0.55 m では 1.8 m/s で追突した
                 # (9/27 夜 ゴースト A v2・v8)
                 margin += self.avoid_follow_headway * max(self.speed_est, 0.0)
+                if (self._in_boxes(self.static_swap_boxes, None)
+                        and self.obs_speed < self.static_v):
+                    # ⑤の手前で止まっている (らしい) 車には、回り込みを始められる距離で止まる (✎ 2026-10-03)。0.45 m まで
+                    # 詰めると「0.7 m より近く進路に重なる → 回り込みを始めない」に掛かって永久に始められず、4 s 待って
+                    # 入り直し → 下がる間に見失って止まった車の判断 (2 s) がやり直し → また詰める、をくり返していた (sn)
+                    margin = max(margin, self.avoid_pass_min_s + 0.15)
                 d = max(0.0, block['s'] - margin)
                 # 車間が詰まるほど、前の車の推定速度を使う割合を下げ、車間 0 で止まる (✎ 2026-09-28)。
                 # 止まっている車の推定速度が差分のちらつきで 0.2〜0.7 m/s になり、車間がなくなっても
