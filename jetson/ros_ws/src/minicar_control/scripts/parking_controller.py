@@ -25,6 +25,7 @@ sim でカメラ方式を一度も通せておらず (sim の車両スタック�
   PRESET    後退の舵を切っておく
   REVERSE   後退の S 字 (右へ θ → 左へ θ、半径 turn_radius_m) で L1 から枠の中へ横に寄せ、東向きのまま止まる。
             経路を後退の Pure Pursuit で追う
+  FIX       枠の手前で下がれないまま同じ所で待つのをくり返したら、少し前へ出て向きを東へ戻し、後退をやり直す
   SETTLE    後軸が終点に着いた・後ろの超音波が仕切りを見た・下がれなくなった で止め、静定を待つ
   DONE      ESC をディスアーム (自律停止) して完了を通知
 経路の寸法は車体 (全長 0.47 m・後軸から前 0.32 / 後ろ 0.15、幅 0.22) の掃く範囲を計算して決めた
@@ -49,9 +50,9 @@ from controller_base import (ControllerBase, make_cmd, spin_controller,
                              PRIORITY_PARKING)
 
 
-ST_LANE, ST_STOP, ST_PRESET, ST_REVERSE, ST_SETTLE, ST_DONE, ST_HOLD = range(7)
+ST_LANE, ST_STOP, ST_PRESET, ST_REVERSE, ST_SETTLE, ST_DONE, ST_HOLD, ST_FIX = range(8)
 ST_NAMES = {ST_LANE: 'LANE', ST_STOP: 'STOP', ST_PRESET: 'PRESET',
-            ST_REVERSE: 'REVERSE', ST_SETTLE: 'SETTLE', ST_DONE: 'DONE', ST_HOLD: 'HOLD'}
+            ST_REVERSE: 'REVERSE', ST_SETTLE: 'SETTLE', ST_DONE: 'DONE', ST_HOLD: 'HOLD', ST_FIX: 'FIX'}
 
 
 def wrap(a):
@@ -126,6 +127,15 @@ class ParkingController(ControllerBase):
         d('rear_hold_m', 0.15)         # 枠の奥以外で後ろがこれより近いと止まって待つ (他の車)
         d('hold_s', 3.0)               # 待つ上限 (過ぎたら後退を続ける)
         d('stall_speed_mps', 0.03)
+        # 枠の手前で下がれない (後ろの角が奥の壁に着いた・向きが崩れた) まま HOLD → REVERSE を同じ所でくり返したら、
+        # fix_after 回目 (向きが fix_yaw_rad 以上崩れていれば 1 回目) に前へ fix_max_m まで出て向きを東へ戻し、後退をやり直す。
+        # ✎ 2026-10-04: S 字の前半で向きが 73 度まで回り、後軸 (2.89, 0.23)・向き 26 度で後ろの角が奥の壁に着いて
+        # 「下がれない → 待つ」を 40 s くり返し、駐車タイムアウト (3 台戦 valI 008 の青)
+        d('fix_after', 2)
+        d('fix_yaw_rad', 0.2)
+        d('fix_max_m', 0.35)
+        d('fix_speed_mps', 0.20)
+        d('fix_front_min_m', 0.35)     # 前の超音波がこれより近いと前へ出ない
         d('stall_time_s', 0.6)
         d('stop_speed_mps', 0.05)
         d('preset_s', 0.3)
@@ -170,6 +180,14 @@ class ParkingController(ControllerBase):
         self.rear_hold = float(g('rear_hold_m'))
         self.hold_s = float(g('hold_s'))
         self.stall_v = float(g('stall_speed_mps'))
+        self.fix_after = int(g('fix_after'))
+        self.fix_yaw = float(g('fix_yaw_rad'))
+        self.fix_max = float(g('fix_max_m'))
+        self.fix_v = float(g('fix_speed_mps'))
+        self.fix_front_min = float(g('fix_front_min_m'))
+        self._hold_n = 0
+        self._hold_xy = None
+        self._fix_xy = None
         self.stall_t = float(g('stall_time_s'))
         self.stop_v = float(g('stop_speed_mps'))
         self.preset_t = float(g('preset_s'))
@@ -329,6 +347,26 @@ class ParkingController(ControllerBase):
         m.data = bool(v)
         self.pub_done.publish(m)
 
+    def _hold_or_fix(self, x, y, yaw, why):
+        """枠の手前で下がれない: 止まって待つ。同じ所でくり返したら (向きが崩れていれば 1 回目から) 前へ出て向きを直す。"""
+        if self._hold_xy is not None and math.hypot(x - self._hold_xy[0], y - self._hold_xy[1]) < 0.08:
+            self._hold_n += 1
+        else:
+            self._hold_n = 1
+        self._hold_xy = (x, y)
+        front_ok = not (math.isfinite(self.front) and self.front < self.fix_front_min)
+        if front_ok and (self._hold_n >= self.fix_after or abs(wrap(yaw)) >= self.fix_yaw):
+            self.get_logger().warn(
+                f"駐車: 枠の手前で下がれない ({x:.2f}, {y:.2f}, 向き {math.degrees(yaw):.0f} 度、{why}、{self._hold_n} 回目)。"
+                f"前へ出て向きを直す")
+            self._fix_xy = (x, y)
+            self._hold_n = 0
+            self._goto(ST_FIX)
+        else:
+            self.get_logger().warn(f"駐車: 枠の手前で{why} ({x:.2f}, {y:.2f})。止まって待つ")
+            self._goto(ST_HOLD)
+        return make_cmd(speed_mps=0.0, brake=True)
+
     def _steer(self, kappa):
         delta = max(-self.max_steer, min(self.max_steer, math.atan(self.L * kappa)))
         return max(-1.0, min(1.0, delta * self.steer_scale))
@@ -342,6 +380,8 @@ class ParkingController(ControllerBase):
             self._backoff_x0 = None
             self.path = self._make_path()
             self.t_stall = None
+            self._hold_n = 0
+            self._hold_xy = None
             self._done(False)
             self._goto(ST_LANE)
             x, y, _ = self.pose if self.pose else (float('nan'),) * 3
@@ -446,9 +486,7 @@ class ParkingController(ControllerBase):
                         reason = "下がれない (奥の壁に着いた)"
                     else:
                         self.t_stall = None
-                        self._goto(ST_HOLD)
-                        self.get_logger().warn(f"駐車: 枠の手前で下がれない ({x:.2f}, {y:.2f})。止まって待つ")
-                        return make_cmd(speed_mps=0.0, brake=True)
+                        return self._hold_or_fix(x, y, yaw, '下がれない')
             else:
                 self.t_stall = None
             if reason is None and blocked_rear and not near_end:
@@ -483,6 +521,17 @@ class ParkingController(ControllerBase):
             if i >= self.i_mid:
                 v = min(v, self.v_rev2)
             return make_cmd(speed_mps=-v, steer_norm=self._steer(k))
+
+        if self.state == ST_FIX:
+            # 前へ出ながら向きを東 (0) へ戻す。戻った・出きった・前が近い・L1 に出そう・時間切れで後退をやり直す
+            moved = math.hypot(x - self._fix_xy[0], y - self._fix_xy[1])
+            if (abs(wrap(yaw)) < 0.06 or moved >= self.fix_max or t > 3.0 or y > self.lane_y - 0.35
+                    or (math.isfinite(self.front) and self.front < self.fix_front_min)):
+                self.t_stall = None
+                self._goto(ST_REVERSE)
+                return make_cmd(speed_mps=0.0, brake=True)
+            k = -math.copysign(1.0 / self.R, wrap(yaw))
+            return make_cmd(speed_mps=self.fix_v, steer_norm=self._steer(k))
 
         if self.state == ST_HOLD:
             # 後ろが空いたら (または hold_s 待ったら) 後退を続ける
