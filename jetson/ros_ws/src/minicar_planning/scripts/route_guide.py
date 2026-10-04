@@ -134,6 +134,7 @@ class RouteGuide(Node):
         self.arrow_votes = {ArrowSign.DIR_LEFT: 0, ArrowSign.DIR_RIGHT: 0}   # 窓の中の票
         self.arrow_in_window = False
         self.arrow_choice = None      # 分岐の間の決定: 'left' / 'main'
+        self.arrow_stable = (0, -1e9)   # 直近の矢印確定 (向き, 時刻)。票が同数のときに使う
         self.is_final = False
 
         self.x = self.y = self.yaw = 0.0
@@ -304,6 +305,10 @@ class RouteGuide(Node):
 
     # --- ⑥矢印の分岐 -----------------------------------------------
     def cb_arrow(self, msg):
+        # 看板が見えているときだけ: 多数決の結果は見えなくなっても残るので、見えない間も時刻を更新すると、信号が変わる前の
+        # 古い向きに従った (構成 I、票 0/0 で左へ入って外れ 2 件)
+        if msg.detected and msg.stable_direction in (ArrowSign.DIR_LEFT, ArrowSign.DIR_RIGHT):
+            self.arrow_stable = (int(msg.stable_direction), self._now())
         # 票は窓の中 (看板に向かって走っている間) だけ数える。窓の判定は _arrow_decide が毎周期更新する
         if (self.arrow_in_window and msg.detected
                 and msg.direction in (ArrowSign.DIR_LEFT, ArrowSign.DIR_RIGHT)):
@@ -362,6 +367,11 @@ class RouteGuide(Node):
             if self.arrow_choice is None:
                 v = self.arrow_votes
                 self.arrow_choice = 'left' if v[L] > v[R] else 'main'
+                sd, st = self.arrow_stable
+                if self.is_final and v[L] == v[R] and sd in (L, R) and self._now() - st < 10.0:
+                    # 票が同数 (前の車に看板が隠れて 0/0・1/1) なら直近の矢印確定に従う。本線に倒すと、確定が
+                    # 左のままの周に右へ入って +0.5 周を取りこぼした (3 台戦 valG で判断の外れ 19 件のうち 4 件、✎ 2026-10-04)
+                    self.arrow_choice = 'left' if sd == L else 'main'
                 self.get_logger().info(
                     f"矢印: {'左' if self.arrow_choice == 'left' else '右 (本線)'}の狭い道へ "
                     f"(看板に向かう間の票 LEFT {v[L]} / RIGHT {v[R]})")
