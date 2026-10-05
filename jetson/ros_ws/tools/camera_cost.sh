@@ -7,7 +7,7 @@ source $WS/install/setup.bash
 
 run_case () {
   tag=$1; shift
-  pids=$(pgrep -f 'lib/[m]inicar'; pgrep -f 'bin/ros2 launch [m]inicar')
+  pids=$("$(dirname "$0")/own_stack_pids.sh" 'lib/[m]inicar|bin/ros2 launch [m]inicar')   # このワークスペースのものだけ
   [ -n "$pids" ] && kill -9 $pids
   sleep 3
   ros2 launch minicar_sim sim.launch.py narrow_divider:=true arrow_dir:=center \
@@ -21,7 +21,7 @@ run_case () {
   python3 $WS/scratchpad/camera_cost.py --seconds 75 --tag $tag \
       --simlog /tmp/cc_$tag.log > /tmp/cc_$tag.out 2>&1
   echo "MEASURED $tag"
-  pids=$(pgrep -f 'lib/[m]inicar'; pgrep -f 'bin/ros2 launch [m]inicar')
+  pids=$("$(dirname "$0")/own_stack_pids.sh" 'lib/[m]inicar|bin/ros2 launch [m]inicar')   # このワークスペースのものだけ
   [ -n "$pids" ] && kill -9 $pids
   sleep 2
 }

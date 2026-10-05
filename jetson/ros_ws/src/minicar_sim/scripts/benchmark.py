@@ -68,11 +68,12 @@ def kill_stack():
     # 自 PID と親だけでは足りない: シェルスクリプトや `bash -c` 越しに
     # 起動すると、そのラッパーのコマンド行にも benchmark.py のパスが載る
     # ので、祖父が殺されてベンチが冒頭で黙って死ぬ (実際に踏んだ)。
+    # ✎ 2026-10-05: 名前だけで探すと、同じ PC の別のワークスペース (~/jetracer/jetracer_sim) の同名の sim
+    # (minicar_sim の vehicle_sim・ros2 launch minicar_sim) まで kill -9 していた。このワークスペースのものだけを選ぶ
     skip = ' '.join(f"-e '^{p}$'" for p in _ancestor_pids())
+    own = os.path.join(WS, 'tools', 'own_stack_pids.sh')
     subprocess.run(
-        "pids=$(pgrep -f 'lib/[m]inicar'; "
-        "pgrep -f 'bin/ros2 launch [m]inicar'; "
-        "pgrep -f '[s]rc/minicar_[a-z]*/scripts/.*\\.py'); "
+        f"pids=$('{own}' 'lib/[m]inicar|bin/ros2 launch [m]inicar|[s]rc/minicar_[a-z]*/scripts/.*\\.py'); "
         f"pids=$(echo \"$pids\" | grep -v {skip}); "
         "[ -n \"$pids\" ] && kill -9 $pids; exit 0",
         shell=True, capture_output=True)

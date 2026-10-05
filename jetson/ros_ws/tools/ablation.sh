@@ -13,7 +13,7 @@ source $WS/install/setup.bash
 
 run_case () {
   name=$1
-  pids=$(pgrep -f 'lib/[m]inicar'; pgrep -f 'bin/ros2 launch [m]inicar')
+  pids=$("$(dirname "$0")/own_stack_pids.sh" 'lib/[m]inicar|bin/ros2 launch [m]inicar')   # このワークスペースのものだけ
   [ -n "$pids" ] && kill -9 $pids
   sleep 3
   ros2 launch minicar_sim sim.launch.py narrow_divider:=true arrow_dir:=center \
@@ -34,7 +34,7 @@ print(f"RESULT {n}: 完走={d['completed']} 成績={d['score_s']} "
       f"{d['lap_time_s']}s/周 接触={d['contacts']} 壁={d['min_clearance_m']} "
       f"低μ上={d['on_mu_low']} 跨ぎ={d['straddle']} 平均速度={d['speed_mean']}", flush=True)
 PY
-  pids=$(pgrep -f 'lib/[m]inicar'; pgrep -f 'bin/ros2 launch [m]inicar')
+  pids=$("$(dirname "$0")/own_stack_pids.sh" 'lib/[m]inicar|bin/ros2 launch [m]inicar')   # このワークスペースのものだけ
   [ -n "$pids" ] && kill -9 $pids
   sleep 2
 }
