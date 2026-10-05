@@ -296,20 +296,22 @@ RECORD=~/Videos/race.mp4 RECORD_FROM=start ./unity/race2.sh   # 起動直後か�
 - 画面は GPU 上で幅 1280 (`RECORD_WIDTH`) に縮めてから取り出す。フル解像度 (1850x1016) だと
   センサ画像の配信が 30→21 Hz に落ちた。1280 幅では 29.4 Hz、走行中の動画は実効 26〜29 fps。
 
-## リアルな表示 (HDRP 版・部屋の会場・車体、✎ 2026-10-05)
+## リアルな表示 (URP 版・HDRP 版・部屋の会場・車体、✎ 2026-10-05)
 
 jetracer_sim (同じ PC の ~/jetracer/jetracer_sim) で作った表示の改良を移植した。**検証 (regress.sh・race2.sh・race3.sh の既定) は
 今までの Built-in のプレイヤー・会場 plain・従来の車体のまま**。リアルな表示は見る・録るためのもので、別のプレイヤーを指定して使う。
 
 | もの | 中身 | 既定 |
 |---|---|---|
-| HDRP 版のプレイヤー | `unity/migrate_hdrp.sh` が `unity/MinicarSim` (Built-in) から別プロジェクト `unity/MinicarSimHDRP` を作り (リポジトリには入れない)、HDRP 17.0.4 を入れてビルドする。スクリプトは同じもので、定義 `MINICAR_HDRP` のときだけ `RenderCompat.Hdrp.cs` が材質・光・空・露出・後処理を HDRP 用に置き換える | Built-in |
-| 部屋の会場 `-venue room` | 実際にコースを組んだ部屋らしく描く (`CourseBuilder.Room.cs`: 床材・壁の足・区域の板・枠の番号・ミラーボールの光)。コースの形・寸法・色の区別は plain と同じ。部屋の会場では車の屋根のセンサマストを付けない | HDRP 版は room、Built-in 版は plain |
+| URP 版のプレイヤー | `unity/migrate_urp.sh` (中身は `unity/migrate_pipeline.sh urp`) が別プロジェクト `unity/MinicarSimURP` を作り、URP 17.0.4 でビルドする。定義 `MINICAR_URP` のときだけ `RenderCompat.Urp.cs` が材質 (Lit・クリアコートの車体)・光 (Linear でも Gamma と同じ明るさに 2.2 乗)・影を置き換える。HDRP より軽い (部屋の会場の 3 台戦 medium で 60 FPS) | Built-in |
+| HDRP 版のプレイヤー | `unity/migrate_hdrp.sh` (中身は `unity/migrate_pipeline.sh hdrp`) が `unity/MinicarSim` (Built-in) から別プロジェクト `unity/MinicarSimHDRP` を作り (リポジトリには入れない)、HDRP 17.0.4 を入れてビルドする。スクリプトは同じもので、定義 `MINICAR_HDRP` のときだけ `RenderCompat.Hdrp.cs` が材質・光・空・露出・後処理を HDRP 用に置き換える | Built-in |
+| 部屋の会場 `-venue room` | 実際にコースを組んだ部屋らしく描く (`CourseBuilder.Room.cs`: 床材・壁の足・区域の板・枠の番号・ミラーボールの光)。コースの形・寸法・色の区別は plain と同じ。部屋の会場では車の屋根のセンサマストを付けない | URP・HDRP 版は room、Built-in 版は plain |
 | 画質 `-quality low\|medium\|high\|auto` | HDRP 版の段階 (`RenderQuality.cs`。auto は GPU から決める)。Built-in 版では `RenderQuality.ApplyBuiltin` を呼ばず、今の表示のまま | auto |
 | 車体 `-owncar` / `-rivalcar` / `-rival2car` | `b787` \| `nd` \| `rx7` (787B・ロードスター ND・RX-7。TT-02 の寸法の 1/10 相当、`CarModel.Shell.cs`)。見た目だけで物理は変わらない | 省略 = 従来の車体 |
 
 ```bash
-./unity/migrate_hdrp.sh                 # 初回: 同期 → ① HDRP パッケージ → ② 設定 → ③ ビルド (約 10 分、nice 15)
+./unity/migrate_urp.sh                  # URP 版 (初回 約 10 分)
+./unity/migrate_hdrp.sh                 # HDRP 版。初回: 同期 → ① HDRP パッケージ → ② 設定 → ③ ビルド (約 10 分、nice 15)
 STEPS="3" ./unity/migrate_hdrp.sh       # スクリプトだけ変えたあと (約 9 分)。sync をやり直したら 1・2 も
 DRI_PRIME=1 PLAYER=$PWD/unity/MinicarSimHDRP/Build/MinicarSim.x86_64 \
   UNITY_ARGS="-venue room -quality high -owncar rx7 -rivalcar nd -rival2car b787" RECORD=out.mp4 ./unity/race3.sh
@@ -320,6 +322,7 @@ DRI_PRIME=1 PLAYER=$PWD/unity/MinicarSimHDRP/Build/MinicarSim.x86_64 \
   ノート PC は `DRI_PRIME=1` で単体 GPU を使う (無いと内蔵 GPU で遅い)
 - 録画は描画 API で上下の反転を切り替える (HDRP 版 = Vulkan は返さない、`ScreenRecorder.cs`)
 - sync の直後の段 2 の 1 回目は Unity が HDRP の取り込み中に落ちることがある (fatal signal 5・crn の semaphore。2 回とも 2 回目で通った) → migrate_hdrp.sh が 1 回だけやり直す
-- URP 版は jetracer_sim で作業中。入ったら同じ形で移植する
+- URP 版の段 2 (UrpSetup) は、材質の変形 (Resources/URPVariants・Mat_URPCoat) を設定値とテクスチャも入れて保存する。UrpSetup.cs を直したら段 2 からやり直す
+- 車体の改定 (jetracer_sim 8188133): ロードスターを ND らしい断面・塗り分け・黒 8 本スポークに、RX-7 を 4 面図どおりの前後位置・窓まわりに
 - 同じ PC で jetracer_sim の sim も動く。ROS のポートはこちら 10000・向こう 10001、ドメインはこちら 0・81〜83・向こう 42〜44 で分かれている。
   片付けは `jetson/ros_ws/tools/own_stack_pids.sh` でこのワークスペースのプロセスだけに絞る
