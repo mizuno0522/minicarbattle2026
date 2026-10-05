@@ -206,6 +206,11 @@ class SensorFusion(Node):
         # 向きはジャイロで 1〜3 度しかずれないので、位置だけなら全域でも探せる。0 で使わない
         d('reloc_global_after', 4)
         d('reloc_global_min_fit', 0.85)
+        # 強い衝撃 (正面衝突・強く押された) のあとは、半径の探索の外れを待たずに早めに全域を探す。|a| 157 m/s² の衝突で 3.2 m ずれ、
+        # 全域の再位置決めまで 7 s 走って逆走し、約 3 周を失った (3 台戦 valI 014 の青、✎ 2026-10-05)
+        d('reloc_hard_shock_accel', 50.0)
+        d('reloc_hard_shock_hold_s', 6.0)
+        d('reloc_global_after_hard', 2)
         # 仮想の壁は、自己位置が確かなとき (通常のマッチが続けてこの回数採用され、
         # 疑いが無い) だけ置く。ずれた位置で置くと実際の走路をふさぎ、逆走の原因になる
         d('keepout_confirm_n', 3)
@@ -308,6 +313,10 @@ class SensorFusion(Node):
         self.reloc_wide_yaw = float(p('reloc_wide_yaw_range_rad').value)
         self.reloc_wide_radius = float(p('reloc_wide_radius_m').value)
         self.reloc_global_after = int(p('reloc_global_after').value)
+        self.reloc_hard_shock = float(p('reloc_hard_shock_accel').value)
+        self.reloc_hard_hold = float(p('reloc_hard_shock_hold_s').value)
+        self.reloc_global_after_hard = int(p('reloc_global_after_hard').value)
+        self._hard_shock_until = 0.0
         self.reloc_global_min_fit = float(p('reloc_global_min_fit').value)
         self.reloc_wide_min_fit = float(p('reloc_wide_min_fit').value)
         self._reloc_fail = 0               # 疑わしい間に続けて採れなかった回数 (奇数回目は向きを広げる)
@@ -517,6 +526,8 @@ class SensorFusion(Node):
         self.t_acc = self._now()
         if math.hypot(fwd, left) > self.reloc_shock:
             self._shock_until = self.t_acc + self.reloc_shock_hold
+        if math.hypot(fwd, left) > self.reloc_hard_shock:
+            self._hard_shock_until = self.t_acc + self.reloc_hard_hold
 
     def cb_ground_speed(self, msg: Float32):
         self.t_gs = self._now()
@@ -689,7 +700,9 @@ class SensorFusion(Node):
             if (ok_lidar and self.scan is not None and doubtful
                     and (now - self._t_reloc) > self.reloc_period):
                 self._t_reloc = now
-                if self.reloc_global_after > 0 and self._reloc_fail >= self.reloc_global_after:
+                n_global = (self.reloc_global_after_hard if now < self._hard_shock_until
+                            else self.reloc_global_after)
+                if self.reloc_global_after > 0 and self._reloc_fail >= n_global:
                     self._start_reloc(wide='global')
                 else:
                     self._start_reloc(wide=(self._reloc_fail % 2 == 1))
