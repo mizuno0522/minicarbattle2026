@@ -11,7 +11,8 @@ PAT=${1:-'lib/[m]inicar|bin/ros2 launch [m]inicar|[s]rc/minicar_[a-z]*/scripts/.
 ANC=" "; q=$$; while [ "$q" -gt 1 ] 2>/dev/null; do ANC="$ANC$q "; q=$(awk '{print $4}' /proc/$q/stat 2>/dev/null || echo 1); done
 for p in $(pgrep -f "$PAT"); do
   case "$ANC" in *" $p "*) continue ;; esac
-  if tr '\0' ' ' < /proc/$p/cmdline 2>/dev/null | grep -qF "$WS" \
+  [ -r "/proc/$p/environ" ] || continue      # 調べている間に終わったもの・他のユーザーのもの
+  if tr "\0" " " < /proc/$p/cmdline 2>/dev/null | grep -qF "$WS" \
      || tr '\0' '\n' < /proc/$p/environ 2>/dev/null | grep -q "^AMENT_PREFIX_PATH=.*$WS"; then
     echo "$p"
   fi

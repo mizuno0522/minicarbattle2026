@@ -132,7 +132,10 @@ class ArrowDetector(Node):
         self.declare_parameter('min_width_px', 26)
         self.declare_parameter('max_width_ratio', 0.85)
         self.declare_parameter('min_fill_ratio', 0.05)
-        self.declare_parameter('max_fill_ratio', 0.80)
+        # ✎ 2026-10-05: 0.80 → 0.95。小さく正面から見た点灯中の標識はほぼ塗りつぶしの矩形 (0.83) になり、部屋の会場
+        # (-venue room) では候補から落ちていた (Built-in の会場は空とつながって低く出ていた)。色の判定を通った候補だけを
+        # 使うようにしたので、標識の色でない塗りつぶしの矩形 (壁・板) は通らない
+        self.declare_parameter('max_fill_ratio', 0.95)
 
         # ---- 点灯画素の抽出 (背景に対する相対値) ----
         self.declare_parameter('bright_offset', 28.0)
@@ -222,7 +225,22 @@ class ArrowDetector(Node):
         roi = frame[y0:y1]
 
         mask = self._luminous_mask(roi)
-        cand = self._find_sign(mask, roi.shape[1])
+        # 点の高い候補から順に色を見て、標識の色 (シアン・マゼンタ・イエロー) に判定できた最初のものを使う。
+        # ✎ 2026-10-05: 実際の会場らしい部屋 (Unity の -venue room) では、明るく彩度の高いコースの赤い壁が細長い塊として
+        # 標識より高い点になり、色が判定できずに看板に向かう間の票が毎周 0 になっていた (標識そのものは候補に入っていた)
+        cands = self._find_signs(mask, roi.shape[1])
+        # 標識の色の画素だけのマスクからも候補を足す。明るい空と地平線・赤い壁の上端が横に長い 1 つの塊になり、そのすぐ上の
+        # 標識が飲み込まれて「細長すぎ」で落ちていた (✎ 2026-10-06、Built-in の地面と空だけの会場。部屋でも明るい壁に接すると起きうる)
+        cands += self._find_signs(self._luminous_mask(roi, colored_only=True), roi.shape[1])
+        cand, judged = (cands[0] if cands else None), None
+        for c in cands:
+            x, y, bw, bh, sub_mask = c
+            j = classify_arrow_color(roi[y:y + bh, x:x + bw], sub_mask,
+                                     sat_min=self.sat_min, val_min=self.val_min,
+                                     min_lit=self.min_lit, margin=self.color_margin)
+            if j[0] != D_UNKNOWN:
+                cand, judged = c, j
+                break
 
         out = ArrowSign()
         out.header = msg.header
@@ -234,11 +252,13 @@ class ArrowDetector(Node):
             out.confidence = 0.0
         else:
             x, y, bw, bh, sub_mask = cand
-            color_sub = roi[y:y + bh, x:x + bw]
-            direction, conf, _ = classify_arrow_color(
-                color_sub, sub_mask,
-                sat_min=self.sat_min, val_min=self.val_min,
-                min_lit=self.min_lit, margin=self.color_margin)
+            if judged is not None:
+                direction, conf, _ = judged
+            else:
+                direction, conf, _ = classify_arrow_color(
+                    roi[y:y + bh, x:x + bw], sub_mask,
+                    sat_min=self.sat_min, val_min=self.val_min,
+                    min_lit=self.min_lit, margin=self.color_margin)
 
             # 形状で裏取り (左右のみ)。一致で加点、矛盾で減点。
             if direction in (D_LEFT, D_RIGHT):
@@ -265,7 +285,7 @@ class ArrowDetector(Node):
             self._publish_debug(frame, mask, cand, y0, out)
 
     # =================================================================
-    def _luminous_mask(self, roi):
+    def _luminous_mask(self, roi, colored_only=False):
         """
         標識候補の画素を抽出する。
 
@@ -288,7 +308,7 @@ class ArrowDetector(Node):
             in_band |= (Hh >= lo) & (Hh <= hi)
         colored = in_band & (S >= self.sign_sat_min) & (V >= self.sign_val_min)
         bright_only = (V > th) & (S >= self.sign_sat_min * 0.6)
-        mask = (colored | bright_only).astype(np.uint8) * 255
+        mask = (colored if colored_only else (colored | bright_only)).astype(np.uint8) * 255
 
         k = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, k)
@@ -297,10 +317,14 @@ class ArrowDetector(Node):
         return mask
 
     def _find_sign(self, mask, img_w):
-        """細長い横長の連結成分を標識候補として選ぶ。"""
+        """細長い横長の連結成分を標識候補として選ぶ (いちばん点の高いもの)。"""
+        c = self._find_signs(mask, img_w)
+        return c[0] if c else None
+
+    def _find_signs(self, mask, img_w, limit=4):
+        """細長い横長の連結成分を、標識らしさの点の高い順に最大 limit 個返す。"""
         n, labels, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
-        best = None
-        best_score = 0.0
+        found = []
         for i in range(1, n):
             x, y, bw, bh, area = stats[i]
             if bw < self.min_w or bh < 4:
@@ -316,11 +340,10 @@ class ArrowDetector(Node):
             aspect_score = np.exp(-abs(aspect - 4.9) / 3.0)
             size_score = min(1.0, bw / (img_w * 0.35))
             score = aspect_score * (0.5 + 0.5 * size_score)
-            if score > best_score:
-                sub = (labels[y:y + bh, x:x + bw] == i).astype(np.uint8) * 255
-                best = (x, y, bw, bh, sub)
-                best_score = score
-        return best
+            found.append((score, i, x, y, bw, bh))
+        found.sort(key=lambda f: -f[0])
+        return [(x, y, bw, bh, (labels[y:y + bh, x:x + bw] == i).astype(np.uint8) * 255)
+                for _, i, x, y, bw, bh in found[:limit]]
 
     # =================================================================
     def _update_stable(self):

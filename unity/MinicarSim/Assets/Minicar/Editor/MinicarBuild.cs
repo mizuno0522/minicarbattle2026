@@ -38,6 +38,8 @@ namespace Minicar.EditorTools
             PlayerSettings.defaultScreenHeight = 720;
             PlayerSettings.resizableWindow = true;
             PlayerSettings.usePlayerLog = true;
+            // 色空間は 3 版 (Built-in・URP・HDRP) とも Linear。光と後処理の計算を同じにして、同じ絵を出す (docs/unity_sim.md)
+            PlayerSettings.colorSpace = ColorSpace.Linear;
 
             MakeMaterials();
             MakeScene();
@@ -56,6 +58,10 @@ namespace Minicar.EditorTools
             var post = Shader.Find("Minicar/SensorPost");
             if (post == null) Debug.LogError("[MinicarBuild] Minicar/SensorPost shader not found");
             else Save(new Material(post), "Mat_SensorPost");
+            // 画面表示の後処理 (Shaders/ViewPost.shader。表示用のカメラだけで、配信するセンサ画像には掛けない)
+            var vpost = Shader.Find("Minicar/ViewPost");
+            if (vpost == null) Debug.LogError("[MinicarBuild] Minicar/ViewPost shader not found");
+            else Save(new Material(vpost), "Mat_ViewPost");
             MakeStandardVariants();
         }
 

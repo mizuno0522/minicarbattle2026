@@ -182,9 +182,9 @@ namespace Minicar
             string layout = Arg("-layout", "aic");
             SetLayout(layout == "rviz" ? Layout.Rviz : layout == "chase" ? Layout.Chase : Layout.Aic);
             m_Rviz.Update();            // 接続前から右パネルの視野を合わせておく
-            // HDRP で動かしているときだけ材質・光・空・霞を HDRP 用に置き換える (Built-in では何もしない。docs/unity_sim.md の
-            // 「リアルな表示 (HDRP 版・部屋の会場)」。jetracer_sim から移植)。Built-in の画質 (RenderQuality.ApplyBuiltin) は
-            // 検証の表示を変えないため呼ばない
+            RenderQuality.ApplyBuiltin(false);
+            // 版 (Built-in / URP / HDRP) ごとの材質・光・空・霞・後処理に置き換える。絵の仕様は 3 版で同じで、違いはパソコンへの
+            // 負荷だけ (✎ 2026-10-06、HDRP を正として jetracer_sim と合わせた。docs/unity_sim.md「リアルな表示」)
             RenderCompat.AfterBuild(m_Course, new[] { m_SensorCam, m_RivalCam }, false);
 
             // -shotdir <dir> [-shotinterval 秒]: 画面 (追従視点 + センサ画像) を一定間隔で PNG で保存 (見た目の確認用)
@@ -201,8 +201,8 @@ namespace Minicar
             // 起動時の seed は引数 -seed で受ける (/sim/episode は LATCHED だが endpoint 経由の購読は
             // 接続前の latched メッセージを受け取れないため)。走行中の引き直し (lockstep Reset) は上の購読で
             if (uint.TryParse(Arg("-seed", ""), out uint seed0)) { m_Course.ApplyEpisode(seed0); RenderCompat.Refresh(); }
-            // -seed が無い起動 (M-05 の sim_host) でも、realism が有効なら床テープ・照明を realism.spectator_seed で 1 回引く
-            else if (m_Course.Realism != null && m_Course.Realism.enable) { m_Course.ApplyEpisode((uint)Mathf.Max(0, m_Course.Realism.spectator_seed)); RenderCompat.Refresh(); }
+            // -seed が無い起動 (M-05 の sim_host) でも、realism が有効なら床テープ・照明を決まった seed で 1 回引く
+            else if (m_Course.Realism != null && m_Course.Realism.enable) { m_Course.ApplyEpisode(1u); RenderCompat.Refresh(); }   // 決まった seed (旧 realism.spectator_seed は観戦者と一緒に無くなった)
             // 占有格子 (RViz の FusionGrid と同じもの)。全景に重ねる
             m_Ros.Subscribe<OccupancyGridMsg>("/fusion/local_map", msg => m_GridMsg[0] = msg);
             m_Ros.Subscribe<OccupancyGridMsg>("/sim/rival_local_map", msg => m_GridMsg[1] = msg);
@@ -379,8 +379,8 @@ namespace Minicar
         void BuildCars()
         {
             // 自車: 動画の濃紺メタリック。センサカメラには写さない
-            // 屋根のセンサマスト (カメラの柱) は部屋の会場 (-venue room) では付けない (表示用)
-            bool mast = !m_Course.Room;
+            // 屋根のセンサマスト (カメラの柱) はミニカーの会場では付けない (2026-10-05 水野)
+            bool mast = false;
             // -owncar / -rivalcar / -rival2car: b787 | nd | rx7 (省略で従来の見た目)。見た目だけで物理は変わらない (jetracer_sim から移植。
             // 787B・ND・RX-7 は TT-02 の寸法の 1/10 相当。検証では省略して従来の見た目のまま使う)
             m_OwnCar = new CarModel("OwnCar", new Color(0.06f, 0.10f, 0.42f), kOwnCarLayer, mast,
