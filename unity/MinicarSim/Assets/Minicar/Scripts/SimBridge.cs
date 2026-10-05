@@ -148,6 +148,7 @@ namespace Minicar
             // 描画の上限。カメラは 30 Hz で配るので 60 で足りる (1 コマおきに配る)。120 では描画だけで CPU を
             // 使い、3 台レースで PC が詰まった (✎ 2026-09-28)。-fps で変えられる
             Application.targetFrameRate = int.Parse(Arg("-fps", "60"));
+            RenderQuality.Init();                 // -quality low|medium|high|auto (HDRP 版の画質の段階。コースを組む前に決める)
             m_Course = GetComponent<CourseBuilder>();
             m_Course.Build();
 
@@ -181,6 +182,10 @@ namespace Minicar
             string layout = Arg("-layout", "aic");
             SetLayout(layout == "rviz" ? Layout.Rviz : layout == "chase" ? Layout.Chase : Layout.Aic);
             m_Rviz.Update();            // 接続前から右パネルの視野を合わせておく
+            // HDRP で動かしているときだけ材質・光・空・霞を HDRP 用に置き換える (Built-in では何もしない。docs/unity_sim.md の
+            // 「リアルな表示 (HDRP 版・部屋の会場)」。jetracer_sim から移植)。Built-in の画質 (RenderQuality.ApplyBuiltin) は
+            // 検証の表示を変えないため呼ばない
+            RenderCompat.AfterBuild(m_Course, new[] { m_SensorCam, m_RivalCam }, false);
 
             // -shotdir <dir> [-shotinterval 秒]: 画面 (追従視点 + センサ画像) を一定間隔で PNG で保存 (見た目の確認用)
             // -record <file.mp4> [-recordfps 30] [-recordwidth 1280]: 画面をそのまま ffmpeg で録画 (ScreenRecorder)
@@ -192,12 +197,12 @@ namespace Minicar
             m_Ros.RegisterPublisher<ImageMsg>(kImageTopic);
             m_Ros.Subscribe<Float64MultiArrayMsg>(kStateTopic, OnState);
             // エピソード seed (vehicle_sim が LATCHED で出す)。照明・床・観戦者を引き直す
-            m_Ros.Subscribe<UInt32Msg>("/sim/episode", msg => m_Course.ApplyEpisode(msg.data));
+            m_Ros.Subscribe<UInt32Msg>("/sim/episode", msg => { m_Course.ApplyEpisode(msg.data); RenderCompat.Refresh(); });
             // 起動時の seed は引数 -seed で受ける (/sim/episode は LATCHED だが endpoint 経由の購読は
             // 接続前の latched メッセージを受け取れないため)。走行中の引き直し (lockstep Reset) は上の購読で
-            if (uint.TryParse(Arg("-seed", ""), out uint seed0)) m_Course.ApplyEpisode(seed0);
+            if (uint.TryParse(Arg("-seed", ""), out uint seed0)) { m_Course.ApplyEpisode(seed0); RenderCompat.Refresh(); }
             // -seed が無い起動 (M-05 の sim_host) でも、realism が有効なら床テープ・照明を realism.spectator_seed で 1 回引く
-            else if (m_Course.Realism != null && m_Course.Realism.enable) m_Course.ApplyEpisode((uint)Mathf.Max(0, m_Course.Realism.spectator_seed));
+            else if (m_Course.Realism != null && m_Course.Realism.enable) { m_Course.ApplyEpisode((uint)Mathf.Max(0, m_Course.Realism.spectator_seed)); RenderCompat.Refresh(); }
             // 占有格子 (RViz の FusionGrid と同じもの)。全景に重ねる
             m_Ros.Subscribe<OccupancyGridMsg>("/fusion/local_map", msg => m_GridMsg[0] = msg);
             m_Ros.Subscribe<OccupancyGridMsg>("/sim/rival_local_map", msg => m_GridMsg[1] = msg);
@@ -240,7 +245,7 @@ namespace Minicar
             m_ViewCam.enabled = layout == Layout.Chase;
         }
 
-        static string Arg(string name, string def)
+        internal static string Arg(string name, string def)   // CourseBuilder.Room・RenderQuality も読む
         {
             var a = Environment.GetCommandLineArgs();
             for (int i = 0; i < a.Length - 1; i++)
@@ -374,16 +379,23 @@ namespace Minicar
         void BuildCars()
         {
             // 自車: 動画の濃紺メタリック。センサカメラには写さない
-            m_OwnCar = new CarModel("OwnCar", new Color(0.06f, 0.10f, 0.42f), kOwnCarLayer, true);
+            // 屋根のセンサマスト (カメラの柱) は部屋の会場 (-venue room) では付けない (表示用)
+            bool mast = !m_Course.Room;
+            // -owncar / -rivalcar / -rival2car: b787 | nd | rx7 (省略で従来の見た目)。見た目だけで物理は変わらない (jetracer_sim から移植。
+            // 787B・ND・RX-7 は TT-02 の寸法の 1/10 相当。検証では省略して従来の見た目のまま使う)
+            m_OwnCar = new CarModel("OwnCar", new Color(0.06f, 0.10f, 0.42f), kOwnCarLayer, mast,
+                                    CarModel.ParseStyle(Arg("-owncar", "")));
             m_Opponent = new CarModel("Opponent", new Color(0.85f, 0.85f, 0.83f), 0, false);
             m_Opponent.Root.gameObject.SetActive(false);
             // レース相手 (黄)。/sim/rival_state が来たときだけ出す
-            m_Rival = new CarModel("Rival", new Color(0.95f, 0.72f, 0.05f), kRivalLayer, true);
+            m_Rival = new CarModel("Rival", new Color(0.95f, 0.72f, 0.05f), kRivalLayer, mast,
+                                   CarModel.ParseStyle(Arg("-rivalcar", "")));
             m_Rival.Root.gameObject.SetActive(false);
             m_OwnLabel = Arg("-ownlabel", "BLUE");
             m_RivalLabel = Arg("-rivallabel", "YELLOW");
             // 3 台レースの 2 台目の相手 (緑)。/sim/rival2_state が来たときだけ出す
-            m_Rival2 = new CarModel("Rival2", new Color(0.20f, 0.75f, 0.30f), kRival2Layer, true);
+            m_Rival2 = new CarModel("Rival2", new Color(0.20f, 0.75f, 0.30f), kRival2Layer, mast,
+                                    CarModel.ParseStyle(Arg("-rival2car", "")));
             m_Rival2.Root.gameObject.SetActive(false);
             m_Rival2Label = Arg("-rival2label", "GREEN");
         }
@@ -410,6 +422,7 @@ namespace Minicar
             {
                 m_StateDirty = false;
                 ApplyState();
+                RenderCompat.Tick();
             }
 
             UpdateVisuals(Time.deltaTime);

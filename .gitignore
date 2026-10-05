@@ -16,3 +16,5 @@ unity/MinicarSim/[Bb]uild/
 unity/MinicarSim/[Uu]ser[Ss]ettings/
 unity/MinicarSim/*.csproj
 unity/MinicarSim/*.sln
+# HDRP 版 (unity/migrate_hdrp.sh が unity/MinicarSim から作る。リポジトリには入れない)
+unity/MinicarSimHDRP/

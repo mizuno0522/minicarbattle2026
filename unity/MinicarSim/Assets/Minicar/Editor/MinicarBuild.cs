@@ -23,7 +23,11 @@ namespace Minicar.EditorTools
         public static void Setup()
         {
             // ROS-TCP-Connector を ROS 2 の配線 (Header に seq が無い等) でコンパイルする
-            PlayerSettings.SetScriptingDefineSymbols(NamedBuildTarget.Standalone, "ROS2");
+            // HDRP 版 (unity/migrate_hdrp.sh) が足す MINICAR_HDRP などは残す
+            var defs = new System.Collections.Generic.List<string>(
+                PlayerSettings.GetScriptingDefineSymbols(NamedBuildTarget.Standalone).Split(new[] { ';' }, System.StringSplitOptions.RemoveEmptyEntries));
+            if (!defs.Contains("ROS2")) defs.Insert(0, "ROS2");
+            PlayerSettings.SetScriptingDefineSymbols(NamedBuildTarget.Standalone, string.Join(";", defs));
 
             PlayerSettings.productName = "MinicarSim";
             PlayerSettings.companyName = "minicarbattle2026";
@@ -52,6 +56,30 @@ namespace Minicar.EditorTools
             var post = Shader.Find("Minicar/SensorPost");
             if (post == null) Debug.LogError("[MinicarBuild] Minicar/SensorPost shader not found");
             else Save(new Material(post), "Mat_SensorPost");
+            MakeStandardVariants();
+        }
+
+        // Standard の法線・detail・切り抜き・半透明は shader_feature なので、ビルドに入る材質が使っていない組み合わせは
+        // プレイヤーから削られる (車のクリア層が白く塗りつぶす)。実行時に作る組み合わせを材質として置いておく
+        // (787B・ND・RX-7 の車体 CarModel.Shell.cs 用。jetracer_sim から移植)
+        static void MakeStandardVariants()
+        {
+            Directory.CreateDirectory(kResDir + "/StdVariants");
+            string[] modes = { null, "_ALPHATEST_ON", "_ALPHABLEND_ON", "_ALPHAPREMULTIPLY_ON" };
+            for (int i = 0; i < modes.Length; i++)
+                for (int k = 0; k < 4; k++)
+                {
+                    if (i == 0 && k == 0) continue;            // Mat_Lit と同じ
+                    var m = new Material(Shader.Find("Standard"));
+                    if (modes[i] != null) m.EnableKeyword(modes[i]);
+                    if ((k & 1) != 0) m.EnableKeyword("_NORMALMAP");
+                    if ((k & 2) != 0) m.EnableKeyword("_DETAIL_MULX2");
+                    Save(m, $"StdVariants/Std_{i}{k}");
+                }
+            // 車体のシェル: 金属感・滑らかさの絵 (不透明)
+            var mg = new Material(Shader.Find("Standard"));
+            mg.EnableKeyword("_METALLICGLOSSMAP");
+            Save(mg, "StdVariants/Std_MetalMap");
         }
 
         static void Save(Material m, string name)
