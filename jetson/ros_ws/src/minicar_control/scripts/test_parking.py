@@ -144,6 +144,34 @@ def t_fix_blocked_front():
     return True, ''
 
 
+def t_front_wait_has_limit():
+    """前の超音波が 0.9 m のまま変わらなくても (斜め前の車・仕切りを拾ったまま)、待ち続けずに駐車を終える。"""
+    c = start(1)
+    x0 = c._x_stop() - 1.5
+    c.pose = (x0, 1.20, 0.0)
+    c.front = 0.9
+    c.on_activate()
+    ok, (x, y, yaw) = drive(c, x0, 1.20, 0.0, 0.0)
+    if not ok:
+        return False, f'前 0.9 m のまま完了しない ({x:.2f}, {y:.2f}, {math.degrees(yaw):.0f} 度)'
+    if not any('待っても空かない' in m for m in LOG):
+        return False, '待ちの上限の記録が出ていない'
+    return True, ''
+
+
+def t_front_close_still_waits():
+    """前が 0.30 m (front_creep_stop より近い) なら、上限を過ぎても前へは進まない (近すぎるときに下がって空けるのは従来どおり)。"""
+    c = start(1)
+    x0 = c._x_stop() - 1.5
+    c.pose = (x0, 1.20, 0.0)
+    c.front = 0.30
+    c.on_activate()
+    _, (x, y, yaw) = drive(c, x0, 1.20, 0.0, 0.0, t_max=15.0)
+    if x - x0 > 0.05:
+        return False, f'前 0.30 m なのに前へ {x - x0:.2f} m 進んだ'
+    return True, ''
+
+
 def scenario(name, fn):
     try:
         ok, detail = fn()
@@ -158,6 +186,8 @@ def main():
         scenario('L1 から P1〜P3 に駐車を終える', t_normal),
         scenario('向きが崩れて奥の壁に着いたら、前へ出て直して駐車を終える', t_fix_from_jammed),
         scenario('前が近いときは前へ出ない', t_fix_blocked_front),
+        scenario('前の超音波が近いままでも待ち続けず駐車を終える', t_front_wait_has_limit),
+        scenario('前がとても近いときは上限を過ぎても進まない', t_front_close_still_waits),
     ]
     passed = sum(results)
     print(f'\n=== {passed}/{len(results)} 件成功 ===')

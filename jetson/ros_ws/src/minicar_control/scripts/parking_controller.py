@@ -121,6 +121,11 @@ class ParkingController(ControllerBase):
         d('backoff_wait_s', 1.0)
         d('backoff_max_m', 0.60)
         d('backoff_speed_mps', 0.20)
+        # 前の車を待つのは front_wait_max_s まで。過ぎたら一度記録して、前が front_creep_stop_m より近くなるまでゆっくり (0.15 m/s) 進む。
+        # ✎ 2026-10-06: 斜め前を通った PP を前の超音波が拾って待ちに入り、その車が隣の枠に入ったあとも前が 1.1 m 未満のまま
+        # 40 s 動かず駐車失敗 (3 台戦 valO 018 の黄)。待っている理由が記録に残らなかった
+        d('front_wait_max_s', 8.0)
+        d('front_creep_stop_m', 0.35)
         # 後退を始める前に、後ろから車が近づいている (後ろの超音波が rear_start_m 未満で 0.5 s に 0.1 m 以上縮む) 間は待つ
         # (最長 hold_s)。S 字の前半は車の前が L1 の車線側へ振れ、横を通り過ぎる車と当たった (✎ 2026-09-30)
         d('rear_start_m', 1.2)     # 停止点を行き過ぎたら、そのぶん止める位置を東へずらす上限 (枠 1.24 m・車 0.40 m)
@@ -177,6 +182,9 @@ class ParkingController(ControllerBase):
         self.backoff_v = float(g('backoff_speed_mps'))
         self._t_close = None
         self._backoff_x0 = None
+        self.front_wait_max = float(g('front_wait_max_s'))
+        self.front_creep_stop = float(g('front_creep_stop_m'))
+        self._t_front_wait = None
         self.rear_hold = float(g('rear_hold_m'))
         self.hold_s = float(g('hold_s'))
         self.stall_v = float(g('stall_speed_mps'))
@@ -382,6 +390,8 @@ class ParkingController(ControllerBase):
             self.t_stall = None
             self._hold_n = 0
             self._hold_xy = None
+            self._t_front_wait = None
+            self._warned_front = False
             self._done(False)
             self._goto(ST_LANE)
             x, y, _ = self.pose if self.pose else (float('nan'),) * 3
@@ -429,6 +439,20 @@ class ParkingController(ControllerBase):
                 return make_cmd(speed_mps=-self.backoff_v, steer_norm=0.0)
             if math.isfinite(self.front):
                 gap = self.front - self.front_stop
+                if gap <= 0.0 and self.front >= self.front_creep_stop:
+                    # 前の車を待つ。長く変わらなければ、ぶつからない近さまでゆっくり進む (待ち続けて動けなくなるのを防ぐ)
+                    if self._t_front_wait is None:
+                        self._t_front_wait = now
+                    elif now - self._t_front_wait > self.front_wait_max:
+                        if not getattr(self, '_warned_front', False):
+                            self._warned_front = True
+                            self.get_logger().warn(
+                                f"駐車: 前 {self.front:.2f} m を {self.front_wait_max:.0f} s 待っても空かない ({x:.2f}, {y:.2f})。"
+                                f"{self.front_creep_stop:.2f} m までゆっくり進む")
+                        k = pursuit_curvature(x + self.ld_fwd, self.lane_y, x, y, yaw)
+                        return make_cmd(speed_mps=min(v, 0.15), steer_norm=self._steer(k))
+                else:
+                    self._t_front_wait = None
                 if gap <= 0.0:
                     too_close = self.front < self.front_stop - self.backoff_margin and abs(self.speed) < self.stop_v
                     if not too_close:
