@@ -19,3 +19,5 @@ unity/MinicarSim/*.sln
 # HDRP 版 (unity/migrate_hdrp.sh が unity/MinicarSim から作る。リポジトリには入れない)
 unity/MinicarSimHDRP/
 unity/MinicarSimURP/
+# 録画・3 台戦の記録 (unity/race3.sh などの出力。リポジトリには入れない)
+/runs/
