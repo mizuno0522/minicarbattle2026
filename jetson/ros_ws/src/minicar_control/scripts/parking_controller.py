@@ -141,6 +141,16 @@ class ParkingController(ControllerBase):
         d('fix_max_m', 0.35)
         d('fix_speed_mps', 0.20)
         d('fix_front_min_m', 0.35)     # 前の超音波がこれより近いと前へ出ない
+        # 止まった姿勢が終点からずれていたら (向きが done_yaw_rad 以上・後軸が終点より done_back_m 以上奥・
+        # 後軸の y が終点より done_dy_m 以上手前 = 車の前が枠から出る)、完了にせず
+        # 前へ出て直してやり直す (最大 redo_max 回。超えたらそのまま完了)。SETTLE の終わりにも見直す (位置の推定の飛び)
+        # ✎ 2026-10-06: 駐車のサロゲート (推定が後退の途中で 1〜3 s 遅れる) で、向き 50〜66 度のまま奥の壁に着いたのを
+        # 「奥の壁に着いた」で完了にしていた。valP 015 では位置が 1.3 m 飛んだあと隣の枠で完了した
+        d('done_yaw_rad', 0.25)
+        d('done_back_m', 0.20)
+        d('done_dy_m', 0.08)
+        d('redo_max', 3)
+        d('settle_doubt_max_s', 3.0)   # 自己位置が疑わしい (/fusion/loc_doubt) 間は完了を待つ上限 (解けたら姿勢を見直す)
         d('stall_time_s', 0.6)
         d('stop_speed_mps', 0.05)
         d('preset_s', 0.3)
@@ -193,6 +203,14 @@ class ParkingController(ControllerBase):
         self.fix_max = float(g('fix_max_m'))
         self.fix_v = float(g('fix_speed_mps'))
         self.fix_front_min = float(g('fix_front_min_m'))
+        self.done_yaw = float(g('done_yaw_rad'))
+        self.done_back = float(g('done_back_m'))
+        self.done_dy = float(g('done_dy_m'))
+        self.settle_doubt_max = float(g('settle_doubt_max_s'))
+        self._t_doubt_end = -1e9
+        self.redo_max = int(g('redo_max'))
+        self._redo_n = 0
+        self._fix_to_x = None
         self._hold_n = 0
         self._hold_xy = None
         self._fix_xy = None
@@ -209,6 +227,7 @@ class ParkingController(ControllerBase):
         self.rear_sonar = float('inf')
         self.rear_diag = [float('inf'), float('inf')]
         self.front = float('inf')
+        self.loc_doubt = False
         self.slot = 1
         self.phase = RaceStatus.PHASE_IDLE
 
@@ -243,6 +262,11 @@ class ParkingController(ControllerBase):
         yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
         self.pose = (msg.pose.pose.position.x, msg.pose.pose.position.y, yaw)
         self.speed = msg.twist.twist.linear.x
+
+    def cb_doubt(self, msg: Bool):
+        if self.loc_doubt and not msg.data:
+            self._t_doubt_end = self._now()
+        self.loc_doubt = bool(msg.data)
 
     def _cb_diag(self, i, msg):
         self.rear_diag[i] = msg.range
@@ -280,7 +304,8 @@ class ParkingController(ControllerBase):
                                          lambda m: setattr(self, 'front', m.range), self._sensor_qos),
                 # 後ろの左右の斜めの ToF (あれば。✎ 2026-10-01): S 字で後ろの角が先に近づく隣の車・壁
                 self.create_subscription(Range, '/sensors/tof_rl', lambda m: self._cb_diag(0, m), self._sensor_qos),
-                self.create_subscription(Range, '/sensors/tof_rr', lambda m: self._cb_diag(1, m), self._sensor_qos)]
+                self.create_subscription(Range, '/sensors/tof_rr', lambda m: self._cb_diag(1, m), self._sensor_qos),
+                self.create_subscription(Bool, '/fusion/loc_doubt', self.cb_doubt, 10)]
         elif not parking and self._phase_subs and msg.phase != RaceStatus.PHASE_FINISHED:
             for s in self._phase_subs:
                 self.destroy_subscription(s)
@@ -375,6 +400,26 @@ class ParkingController(ControllerBase):
             self._goto(ST_HOLD)
         return make_cmd(speed_mps=0.0, brake=True)
 
+    def _pose_ok(self, x, y, yaw):
+        """止まった姿勢で完了にしてよいか (向きが崩れていない・終点より奥へ行き過ぎていない・枠の手前に残っていない)。"""
+        return (abs(wrap(yaw)) < self.done_yaw and x >= self._x_end() - self.done_back
+                and y <= self.end_y + self.done_dy)
+
+    def _redo(self, x, y, yaw, why):
+        """止まった姿勢がずれている: 前へ出て直して後退をやり直す。前が近い・回数を使い切ったら None (そのまま完了)。"""
+        front_ok = not (math.isfinite(self.front) and self.front < self.fix_front_min)
+        if self._redo_n >= self.redo_max or not front_ok:
+            return None
+        self._redo_n += 1
+        self.get_logger().warn(
+            f"駐車: {why}の姿勢がずれている ({x:.2f}, {y:.2f}, 向き {math.degrees(yaw):.0f} 度、終点 x {self._x_end():.2f})。"
+            f"前へ出て直す ({self._redo_n} 回目)")
+        self._fix_xy = (x, y)
+        self._fix_to_x = self._x_end() if x < self._x_end() else None
+        self.t_stall = None
+        self._goto(ST_FIX)
+        return make_cmd(speed_mps=0.0, brake=True)
+
     def _steer(self, kappa):
         delta = max(-self.max_steer, min(self.max_steer, math.atan(self.L * kappa)))
         return max(-1.0, min(1.0, delta * self.steer_scale))
@@ -392,6 +437,8 @@ class ParkingController(ControllerBase):
             self._hold_xy = None
             self._t_front_wait = None
             self._warned_front = False
+            self._redo_n = 0
+            self._fix_to_x = None
             self._done(False)
             self._goto(ST_LANE)
             x, y, _ = self.pose if self.pose else (float('nan'),) * 3
@@ -517,6 +564,10 @@ class ParkingController(ControllerBase):
                 self._goto(ST_HOLD)
                 self.get_logger().warn(f"駐車: 後ろに何か ({self.rear:.2f} m)。止まって待つ")
                 return make_cmd(speed_mps=0.0, brake=True)
+            if reason and not self._pose_ok(x, y, yaw):
+                cmd = self._redo(x, y, yaw, '停止')
+                if cmd is not None:
+                    return cmd
             if reason:
                 self.get_logger().info(
                     f"駐車: 停止 ({reason}) ({x:.2f}, {y:.2f}, 向き {math.degrees(yaw):.0f} 度)")
@@ -549,12 +600,17 @@ class ParkingController(ControllerBase):
         if self.state == ST_FIX:
             # 前へ出ながら向きを東 (0) へ戻す。戻った・出きった・前が近い・L1 に出そう・時間切れで後退をやり直す
             moved = math.hypot(x - self._fix_xy[0], y - self._fix_xy[1])
-            if (abs(wrap(yaw)) < 0.06 or moved >= self.fix_max or t > 3.0 or y > self.lane_y - 0.35
+            straight = abs(wrap(yaw)) < 0.06 and (self._fix_to_x is None or x >= self._fix_to_x)
+            if (straight or moved >= self.fix_max or t > 3.0 or y > self.lane_y - 0.35
                     or (math.isfinite(self.front) and self.front < self.fix_front_min)):
                 self.t_stall = None
+                self._fix_to_x = None
                 self._goto(ST_REVERSE)
                 return make_cmd(speed_mps=0.0, brake=True)
-            k = -math.copysign(1.0 / self.R, wrap(yaw))
+            if self._fix_to_x is not None and abs(wrap(yaw)) < 0.06:
+                k = pursuit_curvature(x + self.ld_fwd, self.end_y, x, y, yaw)   # 向きは良い: 終点まで真っすぐ前へ
+            else:
+                k = -math.copysign(1.0 / self.R, wrap(yaw))
             return make_cmd(speed_mps=self.fix_v, steer_norm=self._steer(k))
 
         if self.state == ST_HOLD:
@@ -567,6 +623,13 @@ class ParkingController(ControllerBase):
 
         if self.state == ST_SETTLE:
             if t > self.settle_t and abs(self.speed) < self.stop_v:
+                # 自己位置が疑わしい間 (と解けて 0.5 s) は完了にしない。解けると位置が飛ぶことがある (valP 015: 1.3 m)
+                if (self.loc_doubt or now - self._t_doubt_end < 0.5) and t < self.settle_t + self.settle_doubt_max:
+                    return make_cmd(speed_mps=0.0, brake=True)
+                if not self._pose_ok(x, y, yaw):
+                    cmd = self._redo(x, y, yaw, '止まったあと')
+                    if cmd is not None:
+                        return cmd
                 self.get_logger().info(
                     f"駐車完了: P{self.slot} ({x:.2f}, {y:.2f}, 向き {math.degrees(yaw):.0f} 度)、"
                     f"引き継いでから {now - self.t_engage:.1f} s")

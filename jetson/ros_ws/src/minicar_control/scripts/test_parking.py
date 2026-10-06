@@ -62,6 +62,13 @@ def body_min_y(x, y, yaw):
     return min(y + dx * sn + dy * cs for dx in (-0.15, 0.32) for dy in (-0.11, 0.11))
 
 
+def in_slot(c, x, y, yaw):
+    """車体の四隅が目標の枠 (中心 ±0.62 m・y 0〜0.5) の中か。"""
+    cs, sn = math.cos(yaw), math.sin(yaw)
+    return all(abs(x + dx * cs - dy * sn - c._cx()) <= 0.62 and 0.0 <= y + dx * sn + dy * cs <= 0.5
+               for dx in (-0.15, 0.32) for dy in (-0.11, 0.11))
+
+
 def drive(c, x, y, yaw, v, t_max=50.0):
     """駐車が終わるまで回す。奥の壁 (y 0) に車体が触れる動きは止める。駐車完了なら True と最後の姿勢。"""
     while CLK.t < t_max and c.state != pc.ST_DONE:
@@ -172,6 +179,41 @@ def t_front_close_still_waits():
     return True, ''
 
 
+def t_wall_with_bad_yaw_redoes():
+    """終点の近くで向き 55 度のまま奥の壁に着いたら、完了にせず直してやり直す (駐車のサロゲート、✎ 2026-10-06)。"""
+    c = start(2)
+    pose = (c._x_end() + 0.05, 0.30, math.radians(55))
+    c.pose = pose
+    c.on_activate()
+    c._goto(pc.ST_REVERSE)
+    ok, (x, y, yaw) = drive(c, *pose, 0.0)
+    if not any('姿勢がずれている' in m for m in LOG):
+        return False, '向き 55 度で完了にした'
+    if not ok or not in_slot(c, x, y, yaw):
+        return False, f'直した後の車体が枠から出ている ({x:.2f}, {y:.2f}, {math.degrees(yaw):.0f} 度)'
+    return True, ''
+
+
+def t_settle_rechecks_after_jump():
+    """止まったあとで位置が飛んで (疑いが解けて再位置決め) 終点より 0.4 m 奥と分かったら、前へ出て終点へ戻す。
+    疑いの間は完了にしない。"""
+    c = start(1)
+    pose = (c._x_end() - 0.40, c.end_y, 0.0)
+    c.pose = pose
+    c.on_activate()
+    c._goto(pc.ST_SETTLE)
+    c.loc_doubt = True
+    drive(c, *pose, 0.0, t_max=2.0)
+    if c.state == pc.ST_DONE:
+        return False, '疑いの間に完了した'
+    c.loc_doubt = False
+    c._t_doubt_end = CLK.t
+    ok, (x, y, yaw) = drive(c, *pose, 0.0)
+    if not ok or abs(x - c._x_end()) > 0.12:
+        return False, f'終点へ戻らずに完了 ({x:.2f}, {y:.2f}, {math.degrees(yaw):.0f} 度、終点 x {c._x_end():.2f})'
+    return True, ''
+
+
 def scenario(name, fn):
     try:
         ok, detail = fn()
@@ -188,6 +230,8 @@ def main():
         scenario('前が近いときは前へ出ない', t_fix_blocked_front),
         scenario('前の超音波が近いままでも待ち続けず駐車を終える', t_front_wait_has_limit),
         scenario('前がとても近いときは上限を過ぎても進まない', t_front_close_still_waits),
+        scenario('向きが崩れたまま奥の壁に着いたら完了にせず直す', t_wall_with_bad_yaw_redoes),
+        scenario('止まったあと位置が飛んだら見直して終点へ戻す', t_settle_rechecks_after_jump),
     ]
     passed = sum(results)
     print(f'\n=== {passed}/{len(results)} 件成功 ===')
