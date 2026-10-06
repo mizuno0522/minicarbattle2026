@@ -296,28 +296,35 @@ RECORD=~/Videos/race.mp4 RECORD_FROM=start ./unity/race2.sh   # 起動直後か�
 - 画面は GPU 上で幅 1280 (`RECORD_WIDTH`) に縮めてから取り出す。フル解像度 (1850x1016) だと
   センサ画像の配信が 30→21 Hz に落ちた。1280 幅では 29.4 Hz、走行中の動画は実効 26〜29 fps。
 
-## リアルな表示 (URP 版・HDRP 版・部屋の会場・車体、✎ 2026-10-05)
+## 3 つの版 (Built-in・URP・HDRP) と会場・車体 (✎ 2026-10-05・10-06)
 
-jetracer_sim (同じ PC の ~/jetracer/jetracer_sim) で作った表示の改良を移植した。**検証 (regress.sh・race2.sh・race3.sh の既定) は
-今までの Built-in のプレイヤー・会場 plain・従来の車体のまま**。リアルな表示は見る・録るためのもので、別のプレイヤーを指定して使う。
+jetracer_sim (同じ PC の ~/jetracer/jetracer_sim) と同じ仕様。**3 版の絵の仕様は HDRP を正として同じで、違いはパソコンへの負荷だけ**
+(水野 2026-10-06)。絵の数値は `RenderCompat` にまとめてあり、色空間は 3 版とも Linear。
 
-| もの | 中身 | 既定 |
-|---|---|---|
-| URP 版のプレイヤー | `unity/migrate_urp.sh` (中身は `unity/migrate_pipeline.sh urp`) が別プロジェクト `unity/MinicarSimURP` を作り、URP 17.0.4 でビルドする。定義 `MINICAR_URP` のときだけ `RenderCompat.Urp.cs` が材質 (Lit・クリアコートの車体)・光 (Linear でも Gamma と同じ明るさに 2.2 乗)・影を置き換える。HDRP より軽い (部屋の会場の 3 台戦 medium で 60 FPS) | Built-in |
-| HDRP 版のプレイヤー | `unity/migrate_hdrp.sh` (中身は `unity/migrate_pipeline.sh hdrp`) が `unity/MinicarSim` (Built-in) から別プロジェクト `unity/MinicarSimHDRP` を作り (リポジトリには入れない)、HDRP 17.0.4 を入れてビルドする。スクリプトは同じもので、定義 `MINICAR_HDRP` のときだけ `RenderCompat.Hdrp.cs` が材質・光・空・露出・後処理を HDRP 用に置き換える | Built-in |
-| 部屋の会場 `-venue room` | 実際にコースを組んだ部屋らしく描く (`CourseBuilder.Room.cs`: 床材・壁の足・区域の板・枠の番号・ミラーボールの光)。コースの形・寸法・色の区別は plain と同じ。部屋の会場では車の屋根のセンサマストを付けない | URP・HDRP 版は room、Built-in 版は plain |
-| 画質 `-quality low\|medium\|high\|auto` | HDRP 版の段階 (`RenderQuality.cs`。auto は GPU から決める)。Built-in 版では `RenderQuality.ApplyBuiltin` を呼ばず、今の表示のまま | auto |
-| 車体 `-owncar` / `-rivalcar` / `-rival2car` | `b787` \| `nd` \| `rx7` (787B・ロードスター ND・RX-7。TT-02 の寸法の 1/10 相当、`CarModel.Shell.cs`)。見た目だけで物理は変わらない | 省略 = 従来の車体 |
+| 版 | 会場 | 使いどころ | 重さ (部屋・medium、jetracer_sim の計測) |
+|---|---|---|---|
+| Built-in (`unity/build_player.sh`、`unity/MinicarSim/Build`) | **コースそのもの + 地面と空だけ** (部屋の壁・窓・椅子などは描かない。コースの走路・壁板・区域・矢印板・暗幕・ミラーボールは同じ) | **検証の既定** (regress.sh・race2.sh・race3.sh)。走りの論理・3 台戦の得点 | 192 fps |
+| URP (`unity/migrate_urp.sh`、`unity/MinicarSimURP/Build`) | 実際にコースを組んだ部屋 (`CourseBuilder.Room.cs`) | カメラが効く確認 (矢印の検出を部屋の背景で) | 227 fps |
+| HDRP (`unity/migrate_hdrp.sh`、`unity/MinicarSimHDRP/Build`) | 部屋 | 見た目の基準・録画 | 114 fps (プレイヤーだけで CPU 250〜290 %) |
+
+- `-venue` は無い (従来の会場 plain・カプセルの観戦者・背景の幕は無くした、水野 2026-10-06)
+- 画質 `-quality low|medium|high|auto` は 3 版とも同じに当たる (`RenderQuality`)。配信するセンサ画像は段階によらず同じ
+- 車体 `-owncar` / `-rivalcar` / `-rival2car`: `b787` | `nd` | `rx7` (787B・ロードスター ND・RX-7。TT-02 の寸法の 1/10 相当、`CarModel.Shell.cs`)。
+  見た目だけで物理は変わらない。省略で従来の車体。ミニカーの会場では車の屋根のセンサマストを付けない
+- 版を変えるとセンサ画像の背景が変わる (Built-in = 空と地平線、URP・HDRP = 部屋)。矢印の検出は 3 版で確かめた (下の結果)
 
 ```bash
 ./unity/migrate_urp.sh                  # URP 版 (初回 約 10 分)
 ./unity/migrate_hdrp.sh                 # HDRP 版。初回: 同期 → ① HDRP パッケージ → ② 設定 → ③ ビルド (約 10 分、nice 15)
 STEPS="3" ./unity/migrate_hdrp.sh       # スクリプトだけ変えたあと (約 9 分)。sync をやり直したら 1・2 も
 DRI_PRIME=1 PLAYER=$PWD/unity/MinicarSimHDRP/Build/MinicarSim.x86_64 \
-  UNITY_ARGS="-venue room -quality high -owncar rx7 -rivalcar nd -rival2car b787" RECORD=out.mp4 ./unity/race3.sh
+  UNITY_ARGS="-quality high -owncar rx7 -rivalcar nd -rival2car b787" RECORD=out.mp4 ./unity/race3.sh
 ```
 
-- ⚠️ 部屋の会場・車体を変えると、配信するセンサ画像 (矢印の検出・他車の検出) にも写る。**検証・検出器の評価では付けない**
+- ⚠️ 車体を変えると、配信するセンサ画像 (矢印の検出) に写る相手の形も変わる。**検証では車体の引数を付けない**
+- 矢印の検出 (2026-10-06): 部屋では赤い壁を標識と取り違え、Built-in の空では地平線の明るい帯に標識が飲み込まれていたのを直した
+  (色で候補を選ぶ・標識の色の画素だけのマスクからも候補・min_width_px 14・max_fill_ratio 0.95)。3 台戦で、看板に向かう間の票は
+  Built-in 15.3・URP の部屋 14〜15 票/回 (0 票の回なし)、得点 Built-in 20 本 17.86 ±0.22・URP 10 本 17.43 ±0.39
 - HDRP 版のプレイヤーは CPU を 250〜290 % 使う (この PC で部屋の会場の 3 台戦 1280×720 high が 37〜60 FPS)。検証の計測と同時に動かさない。
   ノート PC は `DRI_PRIME=1` で単体 GPU を使う (無いと内蔵 GPU で遅い)
 - 録画は描画 API で上下の反転を切り替える (HDRP 版 = Vulkan は返さない、`ScreenRecorder.cs`)

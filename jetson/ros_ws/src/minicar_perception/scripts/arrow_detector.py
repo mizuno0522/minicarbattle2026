@@ -133,7 +133,7 @@ class ArrowDetector(Node):
         self.declare_parameter('max_width_ratio', 0.85)
         self.declare_parameter('min_fill_ratio', 0.05)
         # ✎ 2026-10-05: 0.80 → 0.95。小さく正面から見た点灯中の標識はほぼ塗りつぶしの矩形 (0.83) になり、部屋の会場
-        # (-venue room) では候補から落ちていた (Built-in の会場は空とつながって低く出ていた)。色の判定を通った候補だけを
+        # (URP・HDRP の会場) では候補から落ちていた (以前の Built-in の会場は空とつながって低く出ていた)。色の判定を通った候補だけを
         # 使うようにしたので、標識の色でない塗りつぶしの矩形 (壁・板) は通らない
         self.declare_parameter('max_fill_ratio', 0.95)
 
@@ -226,7 +226,7 @@ class ArrowDetector(Node):
 
         mask = self._luminous_mask(roi)
         # 点の高い候補から順に色を見て、標識の色 (シアン・マゼンタ・イエロー) に判定できた最初のものを使う。
-        # ✎ 2026-10-05: 実際の会場らしい部屋 (Unity の -venue room) では、明るく彩度の高いコースの赤い壁が細長い塊として
+        # ✎ 2026-10-05: 実際の会場らしい部屋 (Unity の URP・HDRP 版) では、明るく彩度の高いコースの赤い壁が細長い塊として
         # 標識より高い点になり、色が判定できずに看板に向かう間の票が毎周 0 になっていた (標識そのものは候補に入っていた)
         cands = self._find_signs(mask, roi.shape[1])
         # 標識の色の画素だけのマスクからも候補を足す。明るい空と地平線・赤い壁の上端が横に長い 1 つの塊になり、そのすぐ上の
