@@ -52,6 +52,7 @@ HOST_ARGS = {
     'start_offset_m': '0.0',
     'truth_topics': 'false',
     'rear_diag_tof': 'false',
+    'range_sensors': 'all',
 }
 VEHICLE_ARGS = {
     'mode': 'qualify',

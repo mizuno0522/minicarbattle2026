@@ -94,6 +94,8 @@ class VehicleSim(Node):
         self.declare_parameter('rear_sonar_max_m', 2.0)
         # 後ろの左右の斜めの ToF (✎ 2026-10-01、ハード案の検証用。既定は無し)。後端の角から ±rear_diag_angle で外向き
         self.declare_parameter('rear_diag_tof', False)
+        # 超音波・ToF を出すか (all / none / no_tof / no_sonar)。実機で不安定なときに外して走れるかの検証用 (✎ 2026-10-06)
+        self.declare_parameter('range_sensors', 'all')
         self.declare_parameter('rear_diag_angle_deg', 35.0)
         self.declare_parameter('rear_diag_max_m', 1.2)
         self.declare_parameter('publish_ground_truth', True)
@@ -293,6 +295,10 @@ class VehicleSim(Node):
         self.noise = float(p('sensor_noise_m').value)
         self.rear_sonar_max = float(p('rear_sonar_max_m').value)
         self.rear_diag = bool(p('rear_diag_tof').value)
+        rs = str(p('range_sensors').value)
+        self._range_off = (('sonar', 'tof') if rs == 'none' else ('tof',) if rs == 'no_tof'
+                           else ('sonar',) if rs == 'no_sonar'
+                           else ('sonar_front', 'tof') if rs == 'rear_sonar_only' else ())
         self.rear_diag_ang = math.radians(float(p('rear_diag_angle_deg').value))
         self.rear_diag_max = float(p('rear_diag_max_m').value)
         self.odom_period = 1.0 / max(1e-3, float(p('odom_rate_hz').value))
@@ -2224,6 +2230,8 @@ class VehicleSim(Node):
     # =================================================================
     def _pub_range(self, pub, stamp, frame, value, max_r,
                    rtype=Range.INFRARED):
+        if frame.startswith(self._range_off):
+            return
         m = Range()
         m.header.stamp = stamp
         m.header.frame_id = frame

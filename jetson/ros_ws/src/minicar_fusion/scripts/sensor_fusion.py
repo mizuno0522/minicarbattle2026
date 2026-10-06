@@ -758,7 +758,10 @@ class SensorFusion(Node):
         worst = max(ages) if ages else self.timeout
         fresh_f = max(0.5, min(1.0, 1.0 - max(0.0, worst - self.age_grace)
                                 / max(1e-3, self.timeout - self.age_grace)))
-        src_f = {0: 0.0, 1: 0.75}.get(n_sources, 1.0)
+        # LiDAR が生きていれば前方は全部見えているので、ToF・超音波が無くても速さは落とさない。
+        # ✎ 2026-10-06: 超音波・ToF を外した 3 台戦 20 本 (valR) で、LiDAR だけ = 1 種類 → 0.75 倍になり
+        # 平均の速さが 25% 落ちて得点 17.5 → 15.7 (実機で超音波・ToF が途切れるだけで同じことが起きる)
+        src_f = 1.0 if ok_lidar else {0: 0.0, 1: 0.75}.get(n_sources, 1.0)
         pose_f = 1.0 if ok_imu else 0.7
         st.worst_age_s = float(worst)
         st.data_health = float(max(0.0, min(1.0, fresh_f * src_f * pose_f)))
