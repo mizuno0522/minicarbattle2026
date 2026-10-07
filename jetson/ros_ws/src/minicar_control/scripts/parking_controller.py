@@ -155,6 +155,7 @@ class ParkingController(ControllerBase):
         d('done_margin_m', 0.03)
         d('done_dy_m', 0.08)
         d('redo_max', 3)
+        d('diag_hold_max', 2)
         d('settle_doubt_max_s', 3.0)   # 自己位置が疑わしい (/fusion/loc_doubt) 間は完了を待つ上限 (解けたら姿勢を見直す)
         d('stall_time_s', 0.6)
         d('stop_speed_mps', 0.05)
@@ -215,6 +216,7 @@ class ParkingController(ControllerBase):
         self.done_margin = float(g('done_margin_m'))
         self.done_dy = float(g('done_dy_m'))
         self.settle_doubt_max = float(g('settle_doubt_max_s'))
+        self.diag_hold_max = int(g('diag_hold_max'))
         self._t_doubt_end = -1e9
         self.redo_max = int(g('redo_max'))
         self._redo_n = 0
@@ -234,6 +236,12 @@ class ParkingController(ControllerBase):
         self.rear = float('inf')
         self.rear_sonar = float('inf')
         self.rear_diag = [float('inf'), float('inf')]
+        # 後ろの斜めの ToF だけが近いまま同じ所で diag_hold_max 回待ったら、この駐車では斜めの ToF を使わない
+        # (✎ 2026-10-08: 斜めの ToF が隣の枠の車を 0.02〜0.15 m に見たまま「後ろに何か、待つ」をくり返して
+        # 駐車タイムアウト、3 台戦 20 本で 35 度 2 回・45 度 3 回。真後ろの超音波は空いていた)
+        self._diag_off = False
+        self._diag_hold_n = 0
+        self._diag_hold_xy = None
         self.front = float('inf')
         self.loc_doubt = False
         self.slot = 1
@@ -276,13 +284,16 @@ class ParkingController(ControllerBase):
             self._t_doubt_end = self._now()
         self.loc_doubt = bool(msg.data)
 
+    def _update_rear(self):
+        self.rear = min([self.rear_sonar] + ([] if self._diag_off else self.rear_diag))
+
     def _cb_diag(self, i, msg):
         self.rear_diag[i] = msg.range
-        self.rear = min([self.rear_sonar] + self.rear_diag)
+        self._update_rear()
 
     def cb_rear(self, msg):
         self.rear_sonar = msg.range
-        self.rear = min([self.rear_sonar] + self.rear_diag)
+        self._update_rear()
         now = self._now()
         self._rear_hist.append((now, self.rear))
         while self._rear_hist and now - self._rear_hist[0][0] > 0.6:
@@ -449,6 +460,10 @@ class ParkingController(ControllerBase):
             self._warned_front = False
             self._redo_n = 0
             self._fix_to_x = None
+            self._diag_off = False
+            self._diag_hold_n = 0
+            self._diag_hold_xy = None
+            self._update_rear()
             self._done(False)
             self._goto(ST_LANE)
             x, y, _ = self.pose if self.pose else (float('nan'),) * 3
@@ -571,6 +586,20 @@ class ParkingController(ControllerBase):
             else:
                 self.t_stall = None
             if reason is None and blocked_rear and not near_end:
+                sonar_clear = not (math.isfinite(self.rear_sonar) and self.rear_sonar < self.rear_hold)
+                if sonar_clear:
+                    if self._diag_hold_xy is not None and math.hypot(x - self._diag_hold_xy[0], y - self._diag_hold_xy[1]) < 0.10:
+                        self._diag_hold_n += 1
+                    else:
+                        self._diag_hold_n = 1
+                    self._diag_hold_xy = (x, y)
+                    if self._diag_hold_n > self.diag_hold_max:
+                        self._diag_off = True
+                        self._update_rear()
+                        self.get_logger().warn(
+                            f"駐車: 斜めの ToF だけが近いまま {self.diag_hold_max} 回待った ({x:.2f}, {y:.2f})。"
+                            f"この駐車では斜めの ToF を使わずに下がる")
+                        return make_cmd(speed_mps=0.0, brake=True)
                 self._goto(ST_HOLD)
                 self.get_logger().warn(f"駐車: 後ろに何か ({self.rear:.2f} m)。止まって待つ")
                 return make_cmd(speed_mps=0.0, brake=True)

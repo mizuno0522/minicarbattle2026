@@ -232,6 +232,25 @@ def t_shifted_end_inside_slot_completes():
     return True, ''
 
 
+def t_diag_tof_close_does_not_block_forever():
+    """後ろの斜めの ToF だけが 0.05 m を見たまま (隣の枠の車)、真後ろの超音波は空いている: 待ちをくり返さず駐車を終える。
+    斜めの ToF を使わない版は駐車タイムアウトになる (再現の確認)。"""
+    for limit, expect in ((10 ** 6, False), (2, True)):
+        c = start(2, {'diag_hold_max': limit, 'total_timeout_s': 30.0})
+        x0 = c._x_stop() - 1.5
+        c.pose = (x0, 1.20, 0.0)
+        c.on_activate()
+        c._cb_diag(0, types.SimpleNamespace(range=0.05))
+        ok, (x, y, yaw) = drive(c, x0, 1.20, 0.0, 0.8, t_max=35.0)
+        if ok != expect:
+            return False, f'diag_hold_max={limit}: 完了 {ok} (期待 {expect})'
+        if expect and not in_slot(c, x, y, yaw):
+            return False, f'枠の外で完了 ({x:.2f}, {y:.2f})'
+    if not any('斜めの ToF を使わずに下がる' in m for m in LOG):
+        return False, '斜めの ToF を外した記録が無い'
+    return True, ''
+
+
 def scenario(name, fn):
     try:
         ok, detail = fn()
@@ -251,6 +270,7 @@ def main():
         scenario('向きが崩れたまま奥の壁に着いたら完了にせず直す', t_wall_with_bad_yaw_redoes),
         scenario('止まったあと位置が飛んだら見直して終点へ戻す', t_settle_rechecks_after_jump),
         scenario('終点を東へずらしたあとも枠の中なら完了する', t_shifted_end_inside_slot_completes),
+        scenario('後ろの斜めの ToF だけが近いままでも待ち続けず駐車を終える', t_diag_tof_close_does_not_block_forever),
     ]
     passed = sum(results)
     print(f'\n=== {passed}/{len(results)} 件成功 ===')
