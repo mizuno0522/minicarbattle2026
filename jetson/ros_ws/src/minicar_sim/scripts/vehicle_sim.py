@@ -96,6 +96,11 @@ class VehicleSim(Node):
         self.declare_parameter('rear_diag_tof', False)
         # 超音波・ToF を出すか (all / none / no_tof / no_sonar)。実機で不安定なときに外して走れるかの検証用 (✎ 2026-10-06)
         self.declare_parameter('range_sensors', 'all')
+        # 不安定なセンサの模擬 (✎ 2026-10-07): range_flaky の名前で始まるセンサは、1 回ごとに range_drop_p で出さない
+        # (途切れ)、range_ghost_p で 0.03〜0.40 m の近い値 (誤検出・他車の超音波の混信) を出す
+        self.declare_parameter('range_flaky', '')
+        self.declare_parameter('range_drop_p', 0.0)
+        self.declare_parameter('range_ghost_p', 0.0)
         self.declare_parameter('rear_diag_angle_deg', 35.0)
         self.declare_parameter('rear_diag_max_m', 1.2)
         self.declare_parameter('publish_ground_truth', True)
@@ -298,7 +303,12 @@ class VehicleSim(Node):
         rs = str(p('range_sensors').value)
         self._range_off = (('sonar', 'tof') if rs == 'none' else ('tof',) if rs == 'no_tof'
                            else ('sonar',) if rs == 'no_sonar'
-                           else ('sonar_front', 'tof') if rs == 'rear_sonar_only' else ())
+                           else ('sonar_front', 'tof') if rs == 'rear_sonar_only'
+                           else ('sonar_front', 'tof_left', 'tof_right', 'tof_fl', 'tof_fr') if rs == 'rear_only'
+                           else ())
+        self._flaky = tuple(x for x in str(p('range_flaky').value).split(',') if x)
+        self._drop_p = float(p('range_drop_p').value)
+        self._ghost_p = float(p('range_ghost_p').value)
         self.rear_diag_ang = math.radians(float(p('rear_diag_angle_deg').value))
         self.rear_diag_max = float(p('rear_diag_max_m').value)
         self.odom_period = 1.0 / max(1e-3, float(p('odom_rate_hz').value))
@@ -2232,6 +2242,12 @@ class VehicleSim(Node):
                    rtype=Range.INFRARED):
         if frame.startswith(self._range_off):
             return
+        if self._flaky and frame.startswith(self._flaky):
+            u = float(self.rng.random())
+            if u < self._drop_p:
+                return
+            if u < self._drop_p + self._ghost_p:
+                value = float(self.rng.uniform(0.03, 0.40))
         m = Range()
         m.header.stamp = stamp
         m.header.frame_id = frame

@@ -53,6 +53,10 @@ HOST_ARGS = {
     'truth_topics': 'false',
     'rear_diag_tof': 'false',
     'range_sensors': 'all',
+    'range_flaky': '',
+    'range_drop_p': '0.0',
+    'range_ghost_p': '0.0',
+    'rear_diag_angle_deg': '35.0',
 }
 VEHICLE_ARGS = {
     'mode': 'qualify',
@@ -71,6 +75,7 @@ VEHICLE_ARGS = {
     'truth_topics': 'false',
     'start_offset_m': '0.0',
     'start_lateral_m': '0.0',
+    'rear_diag_angle_deg': '35.0',
 }
 
 

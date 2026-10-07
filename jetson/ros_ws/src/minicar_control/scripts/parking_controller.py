@@ -141,13 +141,18 @@ class ParkingController(ControllerBase):
         d('fix_max_m', 0.35)
         d('fix_speed_mps', 0.20)
         d('fix_front_min_m', 0.35)     # 前の超音波がこれより近いと前へ出ない
-        # 止まった姿勢が終点からずれていたら (向きが done_yaw_rad 以上・後軸が終点より done_back_m 以上奥・
-        # 後軸の y が終点より done_dy_m 以上手前 = 車の前が枠から出る)、完了にせず
+        # 止まった姿勢が終点からずれていたら (向きが done_yaw_rad 以上・車体の前後が目標の枠 (中心 ±slot_half_width_m) から
+        # done_margin_m 以内に入っていない・後軸の y が終点より done_dy_m 以上手前 = 車の前が枠から出る)、完了にせず
         # 前へ出て直してやり直す (最大 redo_max 回。超えたらそのまま完了)。SETTLE の終わりにも見直す (位置の推定の飛び)
         # ✎ 2026-10-06: 駐車のサロゲート (推定が後退の途中で 1〜3 s 遅れる) で、向き 50〜66 度のまま奥の壁に着いたのを
         # 「奥の壁に着いた」で完了にしていた。valP 015 では位置が 1.3 m 飛んだあと隣の枠で完了した
         d('done_yaw_rad', 0.25)
-        d('done_back_m', 0.20)
+        # ✎ 2026-10-07: 前後は終点でなく枠で見る。終点で見ると (後軸が終点より 0.20 m 奥で不可)、停止点を行き過ぎて終点を
+        # 東へ 0.5 m ずらした駐車で、枠に入っていたのにやり直し、3 回目に隣の枠で完了した (valC2 008 の黄)
+        d('slot_half_width_m', 0.62)
+        d('body_rear_m', 0.15)         # 後軸から車体の後端
+        d('body_front_m', 0.32)        # 後軸から車体の前端
+        d('done_margin_m', 0.03)
         d('done_dy_m', 0.08)
         d('redo_max', 3)
         d('settle_doubt_max_s', 3.0)   # 自己位置が疑わしい (/fusion/loc_doubt) 間は完了を待つ上限 (解けたら姿勢を見直す)
@@ -204,7 +209,10 @@ class ParkingController(ControllerBase):
         self.fix_v = float(g('fix_speed_mps'))
         self.fix_front_min = float(g('fix_front_min_m'))
         self.done_yaw = float(g('done_yaw_rad'))
-        self.done_back = float(g('done_back_m'))
+        self.slot_half = float(g('slot_half_width_m'))
+        self.body_rear = float(g('body_rear_m'))
+        self.body_front = float(g('body_front_m'))
+        self.done_margin = float(g('done_margin_m'))
         self.done_dy = float(g('done_dy_m'))
         self.settle_doubt_max = float(g('settle_doubt_max_s'))
         self._t_doubt_end = -1e9
@@ -401,8 +409,10 @@ class ParkingController(ControllerBase):
         return make_cmd(speed_mps=0.0, brake=True)
 
     def _pose_ok(self, x, y, yaw):
-        """止まった姿勢で完了にしてよいか (向きが崩れていない・終点より奥へ行き過ぎていない・枠の手前に残っていない)。"""
-        return (abs(wrap(yaw)) < self.done_yaw and x >= self._x_end() - self.done_back
+        """止まった姿勢で完了にしてよいか (向きが崩れていない・車体の前後が目標の枠の中・枠の手前に残っていない)。"""
+        lo = self._cx() - self.slot_half + self.done_margin
+        hi = self._cx() + self.slot_half - self.done_margin
+        return (abs(wrap(yaw)) < self.done_yaw and x - self.body_rear >= lo and x + self.body_front <= hi
                 and y <= self.end_y + self.done_dy)
 
     def _redo(self, x, y, yaw, why):

@@ -214,6 +214,24 @@ def t_settle_rechecks_after_jump():
     return True, ''
 
 
+def t_shifted_end_inside_slot_completes():
+    """停止点を行き過ぎて終点を東へ 0.5 m ずらしたあと、終点より奥でも枠の中に止まっていれば、やり直さずに完了する
+    (終点で見ると 3 回やり直して隣の枠で完了した、valC2 008 の黄)。"""
+    c = start(2)
+    c.on_activate()
+    c.end_shift = 0.5
+    c.path = c._make_path()
+    pose = (c._cx() - 0.35, c.end_y, 0.0)
+    c.pose = pose
+    c._goto(pc.ST_SETTLE)
+    ok, (x, y, yaw) = drive(c, *pose, 0.0, t_max=5.0)
+    if any('姿勢がずれている' in m for m in LOG):
+        return False, f'枠の中なのにやり直した ({x:.2f}, {y:.2f}、終点 x {c._x_end():.2f})'
+    if not ok or not in_slot(c, x, y, yaw):
+        return False, f'完了しない・枠の外 ({x:.2f}, {y:.2f})'
+    return True, ''
+
+
 def scenario(name, fn):
     try:
         ok, detail = fn()
@@ -232,6 +250,7 @@ def main():
         scenario('前がとても近いときは上限を過ぎても進まない', t_front_close_still_waits),
         scenario('向きが崩れたまま奥の壁に着いたら完了にせず直す', t_wall_with_bad_yaw_redoes),
         scenario('止まったあと位置が飛んだら見直して終点へ戻す', t_settle_rechecks_after_jump),
+        scenario('終点を東へずらしたあとも枠の中なら完了する', t_shifted_end_inside_slot_completes),
     ]
     passed = sum(results)
     print(f'\n=== {passed}/{len(results)} 件成功 ===')

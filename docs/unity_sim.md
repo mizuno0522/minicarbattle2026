@@ -216,6 +216,11 @@ FINAL_S=30 ./unity/race3.sh                        # 決勝を 30 s にして駐
 - 検証用の仕掛け: `MINICAR_YAW_KICK_AT_XY="x,y,t_min,角度deg"` (向きだけを一瞬で回し、ジャイロには出さない = 推定の向きの
   大きなずれを作る)。止まった車は位置を 2 行だけ書いたゴーストの CSV で置ける。`MINICAR_POS_KICK_AT_XY="x,y,t_min,dx,dy"` (位置だけを地図の向きで
   ずらし、車輪・IMU には出さない = 他の車に押されて自己位置がずれた状態を作る。✎ 2026-09-30)
+- 距離センサの構成の検証 (✎ 2026-10-07): `BLUE_RANGE` / `YELLOW_RANGE` (all|none|no_tof|no_sonar|rear_sonar_only|rear_only) で
+  超音波・ToF を出さない (実機で外した・`ranges_off` で使わないのと同じ)。`REAR_DIAG_TOF=true` で後ろの左右の斜めの ToF (±35°、
+  回帰の `race_ghost.sh` にも通る。向きは起動引数 `rear_diag_angle_deg`)。`FLAKY=sonar_rear DROP_P=0.2 GHOST_P=0.05` で
+  青と黄のそのセンサを不安定に (1 回ごとに 20% 出さない・5% で 0.03〜0.40 m の近い値)。回帰は `BLUE_RANGE=... ./unity/regress.sh`。
+  結果は docs/final3_logic_tree.md 26.・27.
 
 ## 回帰の固定の場面 (✎ 2026-09-29)
 

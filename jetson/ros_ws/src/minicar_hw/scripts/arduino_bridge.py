@@ -105,8 +105,15 @@ class ArduinoBridge(Node):
 
         self.declare_parameter('cmd_timeout_s', 0.25)
         self.declare_parameter('publish_rate_hz', 100.0)
+        # 使わない距離センサ (frame 名の頭、例 ['tof', 'sonar_front'])。不安定なセンサを外したのと同じにする
+        # (出さない)。sim の 3 台戦で前の超音波と ToF は外してよく、後ろの超音波は駐車に要る (✎ 2026-10-07、
+        # docs/final3_logic_tree.md 26.)
+        self.declare_parameter('ranges_off', [''])
 
         p = self.get_parameter
+        self.ranges_off = tuple(x for x in (p('ranges_off').value or []) if x)
+        if self.ranges_off:
+            self.get_logger().warn(f"距離センサを使わない: {', '.join(self.ranges_off)}")
         self.port = p('port').value
         self.baud = p('baudrate').value
 
@@ -362,6 +369,8 @@ class ArduinoBridge(Node):
     # =================================================================
     def _publish_range(self, pub, frame_id, mm, min_r, max_r, fov,
                        rtype=Range.INFRARED):
+        if self.ranges_off and frame_id.startswith(self.ranges_off):
+            return
         msg = Range()
         msg.header.stamp = self.get_clock().now().to_msg()
         msg.header.frame_id = frame_id

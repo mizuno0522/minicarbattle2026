@@ -33,6 +33,9 @@ arduino_bridge:
 
     cmd_timeout_s: 0.25
     publish_rate_hz: 100.0
+    # 不安定な距離センサを使わない (出さない)。sim の 3 台戦 20 本で、前の超音波と ToF を外しても得点は落ちず
+    # (17.5 → 18.2)、後ろの超音波まで外すと駐車が 40/40 → 35/40 (docs/final3_logic_tree.md 26.)。外すなら:
+    # ranges_off: ['tof', 'sonar_front']
 
 camera_node:
   ros__parameters:
