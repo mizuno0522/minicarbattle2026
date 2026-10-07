@@ -98,6 +98,13 @@ class VehicleSim(Node):
         self.declare_parameter('range_sensors', 'all')
         # 不安定なセンサの模擬 (✎ 2026-10-07): range_flaky の名前で始まるセンサは、1 回ごとに range_drop_p で出さない
         # (途切れ)、range_ghost_p で 0.03〜0.40 m の近い値 (誤検出・他車の超音波の混信) を出す
+        # トンネルの漆黒シートの模擬 (✎ 2026-10-07、設計記録の未評価リスク①): lidar_black_area (x0,y0,x1,y1) の中の壁に
+        # 当たった LiDAR の光線は lidar_black_p の確率で返らない (他車は返る)。tof_black なら ToF (LiDAR から切り出す) も
+        # 同じく返らない。前の超音波は影響を受けない。wheel_speed_scale は車輪速の縮尺の誤り (較正のずれ)
+        self.declare_parameter('lidar_black_area', '')
+        self.declare_parameter('lidar_black_p', 1.0)
+        self.declare_parameter('tof_black', False)
+        self.declare_parameter('wheel_speed_scale', 1.0)
         self.declare_parameter('range_flaky', '')
         self.declare_parameter('range_drop_p', 0.0)
         self.declare_parameter('range_ghost_p', 0.0)
@@ -204,6 +211,7 @@ class VehicleSim(Node):
         # ★ minicar_fusion/config/fusion.yaml の lidar_mount_* と必ず同じ値にすること。
         self.declare_parameter('lidar_mount_x_m', 0.0)
         self.declare_parameter('lidar_mount_y_m', 0.0)
+        self.declare_parameter('lidar_mount_yaw_rad', 0.0)
         self.declare_parameter('lidar_sector_deg', 30.0)   # 仮想ToF切り出し窓(全幅)
 
         # --- 合成カメラ (非魚眼・ピンホール) ---
@@ -306,6 +314,11 @@ class VehicleSim(Node):
                            else ('sonar_front', 'tof') if rs == 'rear_sonar_only'
                            else ('sonar_front', 'tof_left', 'tof_right', 'tof_fl', 'tof_fr') if rs == 'rear_only'
                            else ())
+        ba = [float(v) for v in str(p('lidar_black_area').value).split(',') if v.strip()]
+        self.black_area = tuple(ba) if len(ba) == 4 else None
+        self.black_p = float(p('lidar_black_p').value)
+        self.tof_black = bool(p('tof_black').value)
+        self.wheel_scale = float(p('wheel_speed_scale').value)
         self._flaky = tuple(x for x in str(p('range_flaky').value).split(',') if x)
         self._drop_p = float(p('range_drop_p').value)
         self._ghost_p = float(p('range_ghost_p').value)
@@ -417,6 +430,8 @@ class VehicleSim(Node):
         self.lidar_min = float(p('lidar_min_range_m').value)
         self.lidar_mx = float(p('lidar_mount_x_m').value)
         self.lidar_my = float(p('lidar_mount_y_m').value)
+        # 実際の取付の向き (✎ 2026-10-07)。sensor_fusion の lidar_mount_yaw_rad (既定 0) と違えると取付の測り違いを作れる
+        self.lidar_myaw = float(p('lidar_mount_yaw_rad').value)
         self.lidar_sector = math.radians(float(p('lidar_sector_deg').value))
         # 車体前方を中心とした 270° のビーム角 (車体座標)
         n_beams = int(round(self.lidar_fov / self.lidar_res)) + 1
@@ -1406,6 +1421,7 @@ class VehicleSim(Node):
             st.wheel_speed_mps = float(self.v * (1.0 - slip))      # 制動中は車輪が遅くなる
         else:
             st.wheel_speed_mps = float(self.v / max(1e-6, 1.0 - slip))
+        st.wheel_speed_mps *= self.wheel_scale
         st.link_hz = 60.0
         self.pub_status.publish(st)
 
@@ -2011,9 +2027,24 @@ class VehicleSim(Node):
         sy = self.y + self.lidar_mx * s + self.lidar_my * c
         pre = getattr(self, '_lidar_ranges_pre', None)     # 派生 (vehicle_sim_race) が同じ線分で計算済みなら使う
         ranges = pre if pre is not None else raycast_multi(self.segs, sx, sy,
-                                                           self.yaw + self.lidar_angles, self.lidar_max)
+                                                           self.yaw + self.lidar_myaw + self.lidar_angles, self.lidar_max)
         if not self._sees_wall['lidar']:          # スキャン面が板の帯の外
             ranges = np.full_like(ranges, self.lidar_max)
+        ranges_tof = ranges
+        if self.black_area is not None:
+            # 黒シートの壁に当たった光線は返らない (他車に当たった光線は返す。壁だけの距離はレース版が渡す)
+            walls = getattr(self, '_lidar_walls_pre', None)
+            walls = ranges if walls is None else walls
+            ang = self.yaw + self.lidar_myaw + self.lidar_angles
+            hx, hy = sx + ranges * np.cos(ang), sy + ranges * np.sin(ang)
+            x0, y0, x1, y1 = self.black_area
+            black = ((ranges < self.lidar_max) & (ranges >= walls - 1e-4)
+                     & (hx >= x0) & (hx <= x1) & (hy >= y0) & (hy <= y1)
+                     & (self.rng.random(ranges.shape) < self.black_p))
+            ranges_tof = ranges
+            ranges = np.where(black, self.lidar_max, ranges)
+            if self.tof_black:
+                ranges_tof = ranges
         # 仮想他車の車体 (M-05 0.40 × 0.19 m の四角形) も LiDAR に写す。
         # 以前は前方超音波にしか反映しておらず、LiDAR だけの障害物検出を試せなかった
         opp_w = getattr(self, '_opp_world', None) if self.spawn_opp else None
@@ -2024,9 +2055,10 @@ class VehicleSim(Node):
                        for a, b in ((0.20, 0.095), (0.20, -0.095),
                                     (-0.20, -0.095), (-0.20, 0.095))]
             box = [(*corners[k], *corners[(k + 1) % 4]) for k in range(4)]
-            r_opp = raycast_multi(np.asarray(box), sx, sy, self.yaw + self.lidar_angles,
+            r_opp = raycast_multi(np.asarray(box), sx, sy, self.yaw + self.lidar_myaw + self.lidar_angles,
                                   self.lidar_max)
             ranges = np.minimum(ranges, r_opp)
+            ranges_tof = np.minimum(ranges_tof, r_opp)
 
         # --- /scan (可視化・将来のフルスキャン利用向け) ---
         noisy = ranges + self.rng.normal(0.0, self.noise, size=ranges.shape)
@@ -2055,7 +2087,7 @@ class VehicleSim(Node):
         def sector_min(center):
             m = (self.lidar_angles >= center - half) & \
                 (self.lidar_angles <= center + half)
-            return float(np.min(ranges[m])) if np.any(m) else float('inf')
+            return float(np.min(ranges_tof[m])) if np.any(m) else float('inf')
 
         d_l = sector_min(math.pi / 2.0)
         d_r = sector_min(-math.pi / 2.0)
