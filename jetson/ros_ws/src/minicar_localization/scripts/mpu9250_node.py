@@ -78,6 +78,11 @@ class MPU9250Node(Node):
         self.declare_parameter('dlpf_cfg', 3)             # 3 = 41Hz
         self.declare_parameter('enable_magnetometer', True)
         self.declare_parameter('calibration_file', 'mag_calib.yaml')
+        # 地磁気 (AK8963) の軸を加速度・ジャイロの軸にそろえる (✎ 2026-10-07)。MPU-9250 の中の AK8963 は
+        # x と y が入れ替わり z が逆向き (データシートの軸の図)。そろえないと地磁気の方位がヨーと逆に回る。
+        # 'ak8963' = (y, x, -z) にそろえる (既定)、'none' = そのまま (以前の動き)。実機で
+        # tools/hw_live_check.py --mag-turn (手で左へ回して地磁気とジャイロの回る向きを比べる) で確かめる
+        self.declare_parameter('mag_axis_remap', 'ak8963')
         self.declare_parameter('accel_calibration_file', 'accel_calib.yaml')
         self.declare_parameter('gyro_bias_samples', 400)
         # 読み出し失敗がこの回数続いたら掴み直す (100Hz なら約 0.5 秒)
@@ -101,6 +106,7 @@ class MPU9250Node(Node):
         self.frame_id = p('frame_id').value
         self.rate = float(p('rate_hz').value)
         self.use_mag = bool(p('enable_magnetometer').value)
+        self.mag_remap = str(p('mag_axis_remap').value)
         self.bias_samples = int(p('gyro_bias_samples').value)
         self.still_g_th = float(p('still_gyro_threshold').value)
         self.still_a_th = float(p('still_accel_threshold').value)
@@ -499,7 +505,9 @@ class MPU9250Node(Node):
         my = to_int16(d[4], d[3]) * self.asa[1]
         mz = to_int16(d[6], d[5]) * self.asa[2]
 
-        # 16bit 出力の分解能 0.15 uT/LSB → T
+        # 16bit 出力の分解能 0.15 uT/LSB → T。軸を加速度・ジャイロにそろえる (/imu/mag_raw も そろえた後の軸)
+        if self.mag_remap == 'ak8963':
+            mx, my, mz = my, mx, -mz
         mag = np.array([mx, my, mz]) * 0.15e-6
 
         raw_msg = MagneticField()

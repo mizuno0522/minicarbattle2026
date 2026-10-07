@@ -25,6 +25,7 @@ ROS2 パッケージ本体ではなく、開発時に使う道具。すべて `~
 | `test_arrow.py` | ⑥矢印信号の検出を距離・向きを変えて確認 |
 | `render_test.py` / `render_walls_test.py` | 合成カメラの描画をオフラインで確認 |
 | `bag_check.py` | 実車の rosbag に解析用のトピックが揃っているかを現地で確認 (docs/rosbag_trial_1010.md) |
+| `hw_live_check.py` | 起動後のハードウェア点検 (IMU・地磁気・LiDAR・ToF/超音波・車輪速・カメラ・融合)。`jetson/scripts/check_live.sh` から。判定の単体テストは `test_hw_live_check.py` (docs/calibration.md 0a.) |
 
 成績そのものの採点は `src/minicar_sim/scripts/bench_eval.py` と
 `benchmark.py` (シナリオ一括) を使う。`bench_baseline.json` はその基準値。

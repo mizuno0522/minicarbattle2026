@@ -9,11 +9,12 @@
 
 ## チェックリスト
 
-- [ ] 0. 接続確認
+- [ ] 0. 接続確認 (起動前 `check_hw.sh`、起動後 `check_live.sh` = 0a.)
 - [ ] 0b. **センサ取付位置の実測 (LiDAR / ToF / 超音波)。ビームの高さが壁の帯 30〜119 mm に入っているかも** ← 実走前に必須
 - [ ] 1. PWM 較正 (ステアリング / スロットル)
 - [ ] 2. 車輪速較正 (ドライブトレイン定数)
 - [ ] 3. IMU バイアス確認
+- [ ] 3b. **地磁気の較正 (fusion が向きに使う)**。スクリプト: `./jetson/scripts/calibrate.sh`
 - [ ] 4. カメラ内部パラメータ (魚眼)
 - [ ] 5. BEV ホモグラフィ
 - [ ] 6. 床色・壁色の閾値
@@ -49,6 +50,30 @@ ros2 topic echo /vehicle_status
 `tof_left_ok`, `tof_right_ok`, `sonar_ok`, `rpm_ok` がすべて `true` で、
 `link_hz` が 60 前後であること。FW v3.1 では前方 45 度 ToF (bit7/8) と
 後方超音波 (bit11) も見ること。**bit9/bit10 は欠番**なので常に 0。
+
+### 0a. 起動後の点検 (中身) — `check_live.sh`
+
+`check_hw.sh` は「繋がっているか」まで。起動後に**値が正しいか**を一括で見る
+(各トピックの周期・遅延、IMU の重力・ジャイロの残り・雑音・ドリフト・凍結、地磁気の大きさ・伏角・
+融合のゲート・較正ファイル、LiDAR の点数・有効点・写り込み・TF、ToF/超音波の途切れ・近い誤検出、
+車輪速・状態ビット・link_hz・受信エラー、カメラの fps・明るさ、/fusion/state の ok_* と data_health)。
+項目ごとに OK / 注意 / ★NG と直し方を出し、★NG があれば終了コード 1。
+
+```bash
+ros2 launch minicar_bringup calibration.launch.py      # 別端末。LiDAR も見るなら minicar_hw lidar.launch.py を足す
+# 「ジャイロバイアス確定」のログが出てから、車を床に置いて触らずに:
+./jetson/scripts/check_live.sh                         # 静止点検 15 秒 (LiDAR 無しなら --no-lidar)
+./jetson/scripts/check_live.sh --duration 60           # ヨーのドリフトを 1 分で (3. の確認を兼ねる)
+./jetson/scripts/check_live.sh --heading-deg 0         # 車をコースの x 軸の向きに置いて、地磁気の方位と mag_declination_deg を見る
+./jetson/scripts/check_live.sh --mag-turn              # 手で左に 90〜180° 回し、地磁気とジャイロの回る向き・量を比べる
+./jetson/scripts/check_live.sh --motor-test --actuators   # ★車輪を浮かせて★ モーター電流で地磁気が乱れないか・舵と車輪を目視
+```
+
+- `--motor-test` / `--actuators` は `/actuator_cmd` を直接出す。cmd_arbiter (race.launch.py) が動いていると拒否する。
+  `yes` と打つまで動かさず、終わり・Ctrl-C で必ずニュートラル + ディスアームを送る。
+- 静止中に動いていたら「静止していたか: 注意」になり、静止前提の項目は参考値。測り直す。
+- **`--mag-turn` は初回に必ずやる。** 地磁気の方位がジャイロと逆に回ったら ★NG (軸の取り違え)。
+  直すまで `fusion.yaml` の `use_magnetometer: false` で走る。
 
 ---
 
@@ -92,6 +117,13 @@ ros2 topic echo /fusion/state --once   # free_ahead_m を見る
 `free_ahead_m` が実測距離とほぼ一致すること。ずれた量がそのまま
 `lidar_mount_x_m` の誤差になる。
 
+> **スクリプトでやるなら** (`./jetson/scripts/calibrate.sh` の 10):
+> コースの角 (まっすぐな板の横に平行、前にも板) に置いて、メジャーで車体の側面・前端から板までを測り
+> `python3 tools/calib/lidar_mount_calib.py --side left --side-dist 0.20 --front-dist 0.60 --write --also-sim`。
+> 横の板の線の傾き → `lidar_mount_yaw_rad`、距離の差 → `lidar_mount_y_m` / `lidar_mount_x_m` を出し、
+> fusion.yaml (と `--also-sim` で sim.yaml) を書き換える (元は `.bak`)。車体中心からの寸法は
+> `--body-half-width` (既定 0.11) / `--front-overhang` (既定 0.20) を実測で渡す。車体が板と平行でないと、その角度がそのまま yaw に入る。
+
 ### ToF / 超音波
 
 `minicar_hw/config/hw_params.yaml` の `tof_side_offset_m`,
@@ -100,6 +132,12 @@ ros2 topic echo /fusion/state --once   # free_ahead_m を見る
 「ぶつかる前に止まれるか」がこの 1 本に懸かっているので特に実測すること。
 併せて `control.yaml` の `rear_corner_margin_m` (既定 0.05) を、
 舵を切ったまま下がったときに車体の角が真後ろより何 cm 先へ出るかで決める。
+
+> **スクリプトでやるなら** (`calibrate.sh` の 11 / 12): `python3 tools/calib/range_calib.py measure --open`
+> で、各センサの前 0.2 / 0.5 / 1.0 m に板を置いて 5 秒ずつ記録し、ずれ・sd・外れ・途切れ (inf)・何も無いときの誤検出の割合を出す
+> (不安定さの数値化)。`range_calib.py live` は全センサを流しっぱなしで表示 (配線を揺すって途切れを探す)。
+> 車体中心からの距離で置けば (`--ref base_link --write`) 上の 3 つの取付値も書くが、**今のコード (arduino_bridge・
+> sensor_fusion) はこの 3 つを読んでいない** (読みを車体中心からの距離として格子に置く = 取付距離ぶん近くに見る安全側)。
 
 ### ビームの高さ ★壁は床から 30 mm 浮いている★
 
@@ -142,6 +180,19 @@ ros2 topic pub -r 10 /actuator_cmd minicar_msgs/DriveCommand \
 `lane_follow_controller.max_steer_rad` と
 `steer_norm_per_rad = 1.0 / max_steer_rad` を更新する。
 
+> **スクリプトでやるなら** (`calibrate.sh` の 6 / 7):
+> - ステア: `python3 tools/calib/steer_calib.py pwm --write` (対話式。a/d で ±10 us、z/c で ±2 us、1/2/3 で
+>   中央・左端・右端を決め、w で hw_params.yaml の `steer_center_us` / `steer_left_us` / `steer_right_us` を書く)。
+>   arduino_bridge に us を直接送る口は無いので、/actuator_cmd の steer_norm を今の設定から逆算して送る。
+>   届くのは bridge の今の [right, left] の中だけ (既定 1100〜1900 = FW のクランプと同じ)。範囲を広げて試すなら
+>   bridge を止めて `--serial` (Arduino に直結)。書いたら arduino_bridge を再起動。
+> - スロットル: `python3 tools/calib/throttle_calib.py --write` (駆動輪を浮かせる)。5 us 刻みで前進・後退の
+>   動き始めを探し、`cmd_arbiter.min_throttle_to_move` (浮かせた値 + 0.02) を書く。デッドバンドの中点が 15 us 以上
+>   ずれていれば `throttle_neutral_us` も。**前進指令で車輪が前に回るかは人が見て答える** (RPM センサは向きが分からず、
+>   bridge は指令の符号で車輪速に符号を付けるので数値では分からない)。逆なら FW の `THROTTLE_REVERSED`。
+>   後退は FW がブレーキ → 中立 → 後退の順に出すので、スクリプトは負の指令を出すだけ。
+> - どちらも `--max-throttle` / `--max-time` に上限があり、終了と Ctrl-C でニュートラル・中央を送る。
+
 ---
 
 ## 2. 車輪速較正 ★最重要★
@@ -174,6 +225,14 @@ ros2 topic echo /distance --once
 
 > **旧構成では TT-02 の内部減速比 2.6 が抜けていたため、
 > 距離が約2.6倍に出ていました。** 必ずこの手順で実測してください。
+
+> **スクリプトでやるなら** (`calibrate.sh` の 8 / 9):
+> - メジャー: `python3 tools/calib/wheel_scale_calib.py tape --distance 5.0 --runs 2 --write`。始点と終点で Enter、
+>   その間の /sensors/wheel_distance を積分して上の式で `tire_diameter_m` を書く (手で押す。`--drive` で低速走行)。
+> - LiDAR: `python3 tools/calib/wheel_scale_calib.py lidar --runs 2 --write`。平らな壁に正対して 3〜5 m 離して置き、
+>   壁までの距離 (点に当てた直線までの垂線) の変化を真の距離にする。メジャー不要。UST-20LX の誤差 ±40 mm が効くので 3 m 以上動かす。
+>   `--drive` なら壁の手前 0.8 m (`--stop-dist`) で自動で止まる。
+> - 「今の値」は起動中の arduino_bridge の値 (yaml と違えば警告)。書いたら arduino_bridge を再起動。
 
 ### 速度ゲインの較正
 
@@ -217,6 +276,35 @@ ros2 topic echo /imu/yaw
 ```bash
 ros2 topic pub -1 /imu/recalibrate std_msgs/Bool "data: true"
 ```
+
+> **スクリプトでやるなら** (`calibrate.sh` の 1 / 2): `python3 tools/calib/imu_calib.py --recalib`
+> (水平な床で 30 秒触らない)。ジャイロの残りのバイアス・ノイズ・ヨーのドリフト (度/分)、加速度ノルム
+> (9.807 から 0.15 以上ずれたら 6 面較正 `accel_calib.py` を促す)、取付の傾き (roll / pitch)、IMU が上下逆・横倒しでないか、
+> `/imu/is_still` が成り立つかを出す。ジャイロのバイアスは mpu9250_node が起動ごとに推定するので書く値は無い
+> (静止判定の閾値 `still_gyro_sd` / `still_accel_sd` が実測ノイズに対して狭いときだけ `--write` で広げる)。
+
+## 3b. 地磁気 (AK8963) ★sensor_fusion が向きに使う★
+
+`fusion.yaml` は `use_magnetometer: true` (EKF のヨーを地磁気で補正する) なので、
+`mag_calib.yaml` が既定値 (オフセット 0・単位行列) のままだと車体の鉄・配線の分だけ向きがずれる。
+`/imu/mag_raw` は mpu9250_node が `mag_axis_remap` (既定 `ak8963`) で imu_link の軸にそろえた後の値 [T]、
+`/imu/mag = mag_softiron_matrix @ (raw - mag_offset)`。sensor_fusion は x, y だけを使い、
+方位 = `-atan2(y, x) + mag_declination_deg`、`|B水平|` が `mag_nominal_ut` の ±45 % を外れた更新は捨てる。
+
+**スクリプトでやる** (`calibrate.sh` の 3 → 4 → 5、コースで 14):
+
+1. `python3 tools/calib/mag_calib.py fit --write` — 鉄の少ない床で、走るときの構成のまま、最初の 3 秒は静止、
+   その後ゆっくり水平に 2 周以上 (できれば持ち上げて 8 の字も)。水平だけなら楕円 (ellipse)、傾けたデータが十分なら
+   楕円体 (ellipsoid) で hard-iron / soft-iron を出し `mag_calib.yaml` と `mag_nominal_ut` を書く。
+   方位の区画 (12 分割) の埋まり・回転数・補正後の大きさのばらつき (目安 2 % 以下)・**方位とジャイロの食い違い**
+   (p95 < 5 度) を出し、足りなければ警告 (警告があると `--force` 無しでは書かない)。
+   方位の回る向きがジャイロと逆なら `mag_axis_remap` が実機と合っていない (直して取り直す)。書いたら mpu9250_node と sensor_fusion を再起動。
+2. `mag_calib.py check` — 再起動後に回して、方位/ジャイロの傾き (+1) と食い違いを確かめる。
+3. `mag_calib.py motor` — 車輪を浮かせてスロットル 0.10 / 0.15 / 0.20 とステア左右いっぱいで地磁気の変化 (uT・方位の度) を測る。
+   5 度を超えたら IMU を電源線から離す・線をより合わせる・直るまで `use_magnetometer: false`。浮かせた空転は走行より電流が小さい。
+4. コースで `mag_calib.py heading --write` — 地図の x 軸 (スタートの直線の外壁に平行、進行方向) を 0 度として
+   0 / 90 / 180 / 270 度に置き、`mag_declination_deg` (= 地図のヨー + atan2(by, bx) の平均) と `mag_nominal_ut` を書く。
+   姿勢ごとの食い違いが 10 度を超えたら、その場所で fit をやり直す。
 
 ---
 
@@ -635,6 +723,10 @@ MPPI はロールアウトが車両モデルそのものなので、ここがず
 当日の順番・所要・合格線は設計記録の **「当日メニュー」タブ**
 ([minicar2026_design_record.html](minicar2026_design_record.html)) が正。
 ここには結果を書き込む先だけ書く。
+
+> **スクリプトでやるなら**: 舵の実現率は `python3 tools/calib/steer_calib.py radius --steer 0.5,-0.5 --write`
+> でも確かめられる (床で一定舵・低速の円。半径 = 車輪速 / ヨーレート → 実舵角 = atan(L/R) → 実現率を
+> `mppi_controller.steer_realization` に書く)。車輪速の縮尺 (2.) を先に直しておくこと。タイヤ径は 2. のスクリプト。
 
 | 測る量 | やり方 | 合格線 | 書き込む先 (`planning.yaml` → `mppi_controller`) |
 |---|---|---|---|
