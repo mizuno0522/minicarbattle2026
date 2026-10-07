@@ -36,6 +36,27 @@
    `du -sh ~/bags/<その bag>` を 30 で割れば 1 秒あたりの大きさ。
 4. **印刷して持って行く**: この手順書・走行記録表 (下)・測定メニュー。
 
+## 当日: 走る前の点検と較正 (✎ 10/8、この順で。詳しくは docs/calibration.md)
+
+1. **起動前**: `./jetson/scripts/check_hw.sh` (依存・シリアル・I2C・カメラ・LiDAR の到達・MAXN)
+2. **起動後・静止**: `ros2 launch minicar_bringup calibration.launch.py` を上げて `./jetson/scripts/check_live.sh`
+   (★NG があれば直してから先へ。IMU の重力・ジャイロ、地磁気の大きさ・伏角、LiDAR の写り込み、ToF・超音波の途切れと誤検出)
+3. **地磁気の回る向き (最初に必ず)**: `./jetson/scripts/check_live.sh --mag-turn` (手で左へ 90° ほど回す)。
+   ★NG (地磁気がジャイロと逆に回る) なら mpu9250_node の `mag_axis_remap` を切り替える (既定 `ak8963` ↔ `none`)。
+   直るまでは fusion.yaml の `use_magnetometer: false` で走る
+4. **モーターの電流で地磁気が乱れないか** (車輪を浮かせる): `check_live.sh --motor-test`。乱れが 15° を超えるなら
+   地磁気を ESC・モーターから離すか、`use_magnetometer: false`
+5. **較正** (`./jetson/scripts/calibrate.sh` のメニューの順): 地磁気 fit (水平に 2 周) → IMU → ステア PWM → スロットル →
+   LiDAR の取付 (板に平行に置く) → 車輪速の縮尺 (5 m のメジャー or 前の壁) → 地磁気 heading (コースの 0/90/180/270° に置く) →
+   ToF・超音波 (0.2/0.5/1.0 m の板)。書き換えは `--write` のときだけ (元は .bak に残る)
+6. **アクチュエータ** (車輪を浮かせる): `check_live.sh --actuators` (ステア左右・スロットルの向きを目で見て y/n)
+
+sim での事前の確かめ (10/7〜10/8、docs/final3_logic_tree.md 27.・28.): 車輪速の縮尺 0.8〜1.1 倍・LiDAR の向き 1〜3°・取付 3 cm の
+ずれでも予選 3 周は走れる (少し遅くなる)。トンネルの壁が LiDAR に見えなくても (黒シート) 予選は走れるが、3 台戦で
+トンネルの中で接触すると自己位置を取り戻せず出られない回があった (40 台中 1)。**① 黒シートの反射の測定では、LiDAR・ToF と
+一緒に前の超音波の値も記録する** (ToF・前の超音波を外すかの判断に使う)。不安定な距離センサは hw_params.yaml の
+`ranges_off` で外せる (前の超音波・ToF は外しても sim の得点は変わらない。**後ろの超音波は残す**)
+
 ## 当日: 毎回の走行 (⑤⑤b⑥⑦⑧⑧b)
 
 録画は `race.launch.py` の既定 (`record:=true`) で入る。bag は `~/bags/<日時>_<mode>/` にできる。

@@ -15,7 +15,7 @@
 # LiDAR・超音波・ToF への映り込みを各車の sim が判定する。Unity は青のドメインで 3 台とも描く。
 # 環境変数: MODE (final|qualify)、LAPS (予選の周回)、ARROW (alternate|random|left|right|center)、
 #   BLUE_PROFILE / YELLOW_PROFILE / GREEN_PROFILE (safe|attack)、YELLOW_MPPI / GREEN_MPPI (既定 false = PP)、
-#   BLUE_RANGE / YELLOW_RANGE (all|none|no_tof|no_sonar|rear_sonar_only|rear_only: 超音波・ToF を外す検証用)、FLAKY・DROP_P・GHOST_P (青と黄のセンサを不安定に: 例 FLAKY=sonar_rear DROP_P=0.2 GHOST_P=0.05)、REAR_DIAG_TOF (true で後ろの左右の斜めの ToF、ハード案の検証用)、FINAL_S (決勝の走行時間 [s]、既定 180。短くすると駐車のフェーズを早く試せる)、RECORD (mp4)、PLAYER、UNITY_ARGS。Ctrl-C で全部止まる。ログは ~/.ros/log/race3_*.log
+#   BLUE_RANGE / YELLOW_RANGE (all|none|no_tof|no_sonar|rear_sonar_only|rear_only: 超音波・ToF を外す検証用)、FLAKY・DROP_P・GHOST_P (青と黄のセンサを不安定に: 例 FLAKY=sonar_rear DROP_P=0.2 GHOST_P=0.05)、CAR_SIM_ARGS (青と黄の sim に足す引数、+ で区切る: 例 lidar_black_area:=7.5,0.56,10.2,3.25+wheel_speed_scale:=1.1)、REAR_DIAG_TOF (true で後ろの左右の斜めの ToF、ハード案の検証用)、FINAL_S (決勝の走行時間 [s]、既定 180。短くすると駐車のフェーズを早く試せる)、RECORD (mp4)、PLAYER、UNITY_ARGS。Ctrl-C で全部止まる。ログは ~/.ros/log/race3_*.log
 MODE="${MODE:-final}"; LAPS="${LAPS:-3}"; ARROW="${ARROW:-alternate}"
 D1=81; D2=82; D3=83
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
@@ -57,12 +57,12 @@ trap 'cleanup; exit 0' INT TERM
 
 echo "青 (MPPI・カメラ) を起動: ドメイン $D1、ライン 1 (P1)"
 ROS_DOMAIN_ID=$D1 ros2 launch minicar_sim sim.launch.py $COMMON profile:=${BLUE_PROFILE:-safe} \
-  use_camera:=true camera_backend:=unity use_mppi:=true start_offset_m:=$S1 start_lane:=1 range_sensors:=${BLUE_RANGE:-all} range_flaky:=${FLAKY:-none} range_drop_p:=${DROP_P:-0.0} range_ghost_p:=${GHOST_P:-0.0} \
+  use_camera:=true camera_backend:=unity use_mppi:=true start_offset_m:=$S1 start_lane:=1 range_sensors:=${BLUE_RANGE:-all} range_flaky:=${FLAKY:-none} range_drop_p:=${DROP_P:-0.0} range_ghost_p:=${GHOST_P:-0.0} ${CAR_SIM_ARGS//+/ } \
   > "$LOG/race3_blue.log" 2>&1 &
 PIDS+=($!)
 echo "黄 を起動: ドメイン $D2、ライン 2 (P2)"
 ROS_DOMAIN_ID=$D2 ros2 launch minicar_sim sim.launch.py $COMMON profile:=${YELLOW_PROFILE:-safe} \
-  use_camera:=false camera_backend:=unity use_mppi:=${YELLOW_MPPI:-false} start_offset_m:=$S2 start_lane:=2 range_sensors:=${YELLOW_RANGE:-all} range_flaky:=${FLAKY:-none} range_drop_p:=${DROP_P:-0.0} range_ghost_p:=${GHOST_P:-0.0} \
+  use_camera:=false camera_backend:=unity use_mppi:=${YELLOW_MPPI:-false} start_offset_m:=$S2 start_lane:=2 range_sensors:=${YELLOW_RANGE:-all} range_flaky:=${FLAKY:-none} range_drop_p:=${DROP_P:-0.0} range_ghost_p:=${GHOST_P:-0.0} ${CAR_SIM_ARGS//+/ } \
   arrow_follow:=true arrow_sign_from_sim:=true \
   > "$LOG/race3_yellow.log" 2>&1 &
 PIDS+=($!)

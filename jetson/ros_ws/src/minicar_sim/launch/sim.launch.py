@@ -57,6 +57,13 @@ HOST_ARGS = {
     'range_drop_p': '0.0',
     'range_ghost_p': '0.0',
     'rear_diag_angle_deg': '35.0',
+    'lidar_black_area': '',
+    'lidar_black_p': '1.0',
+    'tof_black': 'false',
+    'wheel_speed_scale': '1.0',
+    'lidar_mount_x_m': '0.0',
+    'lidar_mount_y_m': '0.0',
+    'lidar_mount_yaw_rad': '0.0',
 }
 VEHICLE_ARGS = {
     'mode': 'qualify',

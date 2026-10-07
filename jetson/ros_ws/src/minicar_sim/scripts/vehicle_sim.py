@@ -313,6 +313,7 @@ class VehicleSim(Node):
                            else ('sonar',) if rs == 'no_sonar'
                            else ('sonar_front', 'tof') if rs == 'rear_sonar_only'
                            else ('sonar_front', 'tof_left', 'tof_right', 'tof_fl', 'tof_fr') if rs == 'rear_only'
+                           else ('sonar_front',) if rs == 'no_front_sonar'
                            else ())
         ba = [float(v) for v in str(p('lidar_black_area').value).split(',') if v.strip()]
         self.black_area = tuple(ba) if len(ba) == 4 else None
@@ -1406,7 +1407,7 @@ class VehicleSim(Node):
         ds = getattr(self, '_ds_wheel_pending', 0.0)
         self._ds_wheel_pending = 0.0
         m = Float32()
-        m.data = float(ds * 5.0)   # 20Hz publish 相当にまとめる
+        m.data = float(ds * 5.0 * self.wheel_scale)   # 20Hz publish 相当にまとめる。車輪速の縮尺の誤りも (自己位置が使うのはこちら)
         self.pub_wheel.publish(m)
 
         st = VehicleStatus()
@@ -2039,7 +2040,7 @@ class VehicleSim(Node):
             hx, hy = sx + ranges * np.cos(ang), sy + ranges * np.sin(ang)
             x0, y0, x1, y1 = self.black_area
             black = ((ranges < self.lidar_max) & (ranges >= walls - 1e-4)
-                     & (hx >= x0) & (hx <= x1) & (hy >= y0) & (hy <= y1)
+                     & (hx >= x0 - 0.05) & (hx <= x1 + 0.05) & (hy >= y0 - 0.05) & (hy <= y1 + 0.05)   # 縁の壁も含める
                      & (self.rng.random(ranges.shape) < self.black_p))
             ranges_tof = ranges
             ranges = np.where(black, self.lidar_max, ranges)

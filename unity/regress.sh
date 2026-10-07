@@ -30,7 +30,12 @@ pat='unity/race|install/minicar|MinicarSim\.x86_64 -rosip|ghost_replay|default_s
 
 one() {  # one <名前> <profile> <ゴースト> <倍率>
   local N=$1 P=$2 GH=$3 RATE=$4 O=$OUT/$1; mkdir -p "$O"
-  [ "$(ps -eo args | grep -E "$pat" | grep -vc grep)" != 0 ] && { echo "★$N: 前の sim が残っている。止める"; exit 1; }
+  # 前の sim が残っていないか (ドメイン 81 のものだけ。同じ PC で別の検証が別のドメインで sim を動かしていても止めない)
+  local left=0 q
+  for q in $(ps -eo pid,args | grep -E "$pat" | grep -v grep | awk '{print $1}'); do
+    tr '\0' '\n' < /proc/$q/environ 2>/dev/null | grep -qx 'ROS_DOMAIN_ID=81' && { left=1; ps -o pid=,args= -p $q | cut -c1-120; }
+  done
+  [ "$left" != 0 ] && { echo "★$N: 前の sim が残っている。止める"; exit 1; }
   rm -f ~/.ros/log/race2_blue.log ~/.ros/log/race2_pose_*.csv
   (cd "$REPO" && GHOST_RATE=$RATE GHOST_CSV=$GH GHOST2_CSV=${GH2:-} BLUE_AHEAD_M=3.847 UNITY_ARGS="-screen-width 1280 -screen-height 720 -screen-fullscreen 0" \
     exec setsid bash unity/race_ghost.sh 3) > "$O/host.log" 2>&1 &

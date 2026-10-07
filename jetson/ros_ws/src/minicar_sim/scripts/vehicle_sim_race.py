@@ -224,11 +224,14 @@ class VehicleSimCC(base.VehicleSim):
             c, s = math.cos(self.yaw), math.sin(self.yaw)
             sx = self.x + self.lidar_mx * c - self.lidar_my * s
             sy = self.y + self.lidar_mx * s + self.lidar_my * c
-            ang = self.yaw + self.lidar_angles
+            ang = self.yaw + self.lidar_myaw + self.lidar_angles
             r_all = raycast_multi(allsegs, sx, sy, ang, self.lidar_max)
-            if self.rival_opp_info:
-                # 壁だけの距離は /opponent_info (既定で無効) を作るときだけ要る
+            r_wall = None
+            if self.rival_opp_info or self.black_area is not None:
+                # 壁だけの距離は /opponent_info (既定で無効) と黒シートの模擬のときだけ要る
                 r_wall = raycast_multi(base, sx, sy, ang, self.lidar_max)
+                self._lidar_walls_pre = r_wall
+            if self.rival_opp_info:
                 m = (r_all < r_wall - 1e-4) & (r_all >= self.lidar_min)   # 壁より手前で相手に当たった光線
                 hits = (self.lidar_angles[m], r_all[m])
             self.segs = allsegs
@@ -238,6 +241,7 @@ class VehicleSimCC(base.VehicleSim):
         finally:
             self.segs = base
             self._lidar_ranges_pre = None
+            self._lidar_walls_pre = None
         if self.rival_opp_info:
             self._publish_detected_opponent(hits, pose)
 

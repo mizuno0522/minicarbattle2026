@@ -221,6 +221,11 @@ FINAL_S=30 ./unity/race3.sh                        # 決勝を 30 s にして駐
   回帰の `race_ghost.sh` にも通る。向きは起動引数 `rear_diag_angle_deg`)。`FLAKY=sonar_rear DROP_P=0.2 GHOST_P=0.05` で
   青と黄のそのセンサを不安定に (1 回ごとに 20% 出さない・5% で 0.03〜0.40 m の近い値)。回帰は `BLUE_RANGE=... ./unity/regress.sh`。
   結果は docs/final3_logic_tree.md 26.・27.
+- 実機の前の悪条件 (✎ 2026-10-07): `CAR_SIM_ARGS` で青と黄の sim に引数を足す (+ で区切る)。`lidar_black_area:=7.5,0.56,10.2,3.25`
+  (トンネルの黒シート: 範囲の壁に当たった LiDAR の光線が返らない。`lidar_black_p:=0.5` で半分、`tof_black:=true` で ToF も)、
+  `wheel_speed_scale:=0.9` (車輪速の縮尺の誤り)、`lidar_mount_yaw_rad:=0.0175`・`lidar_mount_x_m:=0.03` (実際の LiDAR の取付。
+  sensor_fusion の値と違えると取付の測り違いになる)、`rear_diag_angle_deg:=45.0` (後ろの斜めの ToF の向き)。
+  回帰も `CAR_SIM_ARGS=... ./unity/regress.sh`。`BLUE_RANGE=no_front_sonar` で前の超音波だけ外す。結果は 28.
 
 ## 回帰の固定の場面 (✎ 2026-09-29)
 
