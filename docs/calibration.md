@@ -30,8 +30,15 @@
 ## 0. 接続確認
 
 ```bash
-./jetson/scripts/check_hw.sh
+./jetson/scripts/check_hw.sh                       # 依存・デバイスの有無・LiDAR の到達・MAXN
+python3 jetson/ros_ws/tools/hw_check.py            # ROS を上げずに装置へ直接つないで一括チェック (✎ 10/8)
 ```
+
+`hw_check.py` は Jetson 本体 (温度・電源・ディスク)・ネットワーク・LiDAR (SCIP 直結、点数・周期・前方の写り込み)・
+IMU (I2C 直読、加速度ノルム・ジャイロ)・CSI カメラ・Nano 経由の ToF 4 本・超音波 2 本・RPM を見る。
+arduino_bridge・urg_node・camera_node が動いている間は使えない (同じ装置を掴む)。`--reset-nano` で Nano を再起動して
+ToF の初期化からやり直す。ToF・超音波の値だけ見続けるなら `tools/sensor_watch.py` (ROS 不要)、
+サーボの限界を見るなら `tools/steer_step.py <us>:<秒> ...` (車体を浮かせて)。
 
 期待される結果:
 - `/dev/ttyUSB0` が存在する
