@@ -105,6 +105,13 @@ class VehicleSim(Node):
         self.declare_parameter('lidar_black_p', 1.0)
         self.declare_parameter('tof_black', False)
         self.declare_parameter('wheel_speed_scale', 1.0)
+        # 実機の ESC・RPM センサの癖 (✎ 2026-10-08、10/7 の実走 fwd_lidar.py より):
+        #   throttle_deadband_rev/fwd: スロットルがこれ未満では動かない (後退は 0.12 で動かず 0.22 で動き出した)。
+        #     超えたぶんを 0〜1 に伸ばし直して目標速度にする
+        #   wheel_pulse_coast: True で惰行中 (|スロットル| < 0.05) は車輪のパルスが出ない (疑いあり、1 例)
+        self.declare_parameter('throttle_deadband_rev', 0.0)
+        self.declare_parameter('throttle_deadband_fwd', 0.0)
+        self.declare_parameter('wheel_pulse_coast', False)
         self.declare_parameter('range_flaky', '')
         self.declare_parameter('range_drop_p', 0.0)
         self.declare_parameter('range_ghost_p', 0.0)
@@ -320,6 +327,9 @@ class VehicleSim(Node):
         self.black_p = float(p('lidar_black_p').value)
         self.tof_black = bool(p('tof_black').value)
         self.wheel_scale = float(p('wheel_speed_scale').value)
+        self.db_rev = float(p('throttle_deadband_rev').value)
+        self.db_fwd = float(p('throttle_deadband_fwd').value)
+        self.pulse_coast = bool(p('wheel_pulse_coast').value)
         self._flaky = tuple(x for x in str(p('range_flaky').value).split(',') if x)
         self._drop_p = float(p('range_drop_p').value)
         self._ghost_p = float(p('range_ghost_p').value)
@@ -1158,7 +1168,11 @@ class VehicleSim(Node):
             self._cmd_stale = True
             self.cmd_throttle = 0.0
             self.get_logger().warn(f'指令が {self.cmd_timeout:.1f} s 来ない: スロットルを 0 に (失効)')
-        target_v = 0.0 if not self.armed else self.cmd_throttle * self.max_speed
+        thr_eff = self.cmd_throttle
+        db = self.db_rev if thr_eff < 0.0 else self.db_fwd
+        if db > 0.0:
+            thr_eff = 0.0 if abs(thr_eff) < db else math.copysign((abs(thr_eff) - db) / (1.0 - db), thr_eff)
+        target_v = 0.0 if not self.armed else thr_eff * self.max_speed
         if stuck:
             target_v = 0.0
 
@@ -1407,6 +1421,8 @@ class VehicleSim(Node):
         ds = getattr(self, '_ds_wheel_pending', 0.0)
         self._ds_wheel_pending = 0.0
         m = Float32()
+        if self.pulse_coast and abs(self.cmd_throttle) < 0.05:
+            ds = 0.0                                   # 惰行中はパルスが出ない (実機の疑い)
         m.data = float(ds * 5.0 * self.wheel_scale)   # 20Hz publish 相当にまとめる。車輪速の縮尺の誤りも (自己位置が使うのはこちら)
         self.pub_wheel.publish(m)
 
