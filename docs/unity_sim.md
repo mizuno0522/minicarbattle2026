@@ -226,6 +226,9 @@ FINAL_S=30 ./unity/race3.sh                        # 決勝を 30 s にして駐
   `wheel_speed_scale:=0.9` (車輪速の縮尺の誤り)、`lidar_mount_yaw_rad:=0.0175`・`lidar_mount_x_m:=0.03` (実際の LiDAR の取付。
   sensor_fusion の値と違えると取付の測り違いになる)、`rear_diag_angle_deg:=45.0` (後ろの斜めの ToF の向き)。
   回帰も `CAR_SIM_ARGS=... ./unity/regress.sh`。`BLUE_RANGE=no_front_sonar` で前の超音波だけ外す。結果は 28.
+- 実機の ESC・RPM センサの癖 (✎ 2026-10-09、10/7 の実走 `tools/fwd_lidar.py` より): `throttle_deadband_rev:=0.22` (後退はスロットル
+  0.22 未満で動かない。超えたぶんを 0〜1 に伸ばし直す)、`throttle_deadband_fwd:=0.10`、`wheel_pulse_coast:=true` (惰行中 |スロットル| < 0.05 は
+  車輪のパルスが出ない)。3 台戦 20 本で 17.69・駐車 40/40 (結果は 30.)
 
 ## 回帰の固定の場面 (✎ 2026-09-29)
 
