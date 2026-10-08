@@ -26,6 +26,10 @@ ROS2 パッケージ本体ではなく、開発時に使う道具。すべて `~
 | `render_test.py` / `render_walls_test.py` | 合成カメラの描画をオフラインで確認 |
 | `bag_check.py` | 実車の rosbag に解析用のトピックが揃っているかを現地で確認 (docs/rosbag_trial_1010.md) |
 | `hw_live_check.py` | 起動後のハードウェア点検 (IMU・地磁気・LiDAR・ToF/超音波・車輪速・カメラ・融合)。`jetson/scripts/check_live.sh` から。判定の単体テストは `test_hw_live_check.py` (docs/calibration.md 0a.) |
+| `hw_check.py` | 起動前のハードウェア一括チェック (ROS 不要・アクチュエータは動かさない)。Jetson 本体・ネットワーク・LiDAR 直結・IMU・CSI カメラ・Nano 経由の ToF/超音波/RPM。arduino_bridge などと同時には使えない |
+| `sensor_watch.py` | ToF 4 本と超音波 2 本の現在値を 1 秒ごとに表示 (ROS 不要、Nano へは指令しない) |
+| `steer_step.py` | サーボを指定のパルス幅へ順に動かして保持する (車体を浮かせて舵の限界を見る) |
+| `fwd_lidar.py` | LiDAR で距離を測りながら通路を直進して止まる (負の距離は後退)。車輪速の換算の突き合わせ用。`fwd_log.csv` は 2026-10-07 の実走ログ (hw_params.yaml のタイヤ径の根拠) |
 
 成績そのものの採点は `src/minicar_sim/scripts/bench_eval.py` と
 `benchmark.py` (シナリオ一括) を使う。`bench_baseline.json` はその基準値。
