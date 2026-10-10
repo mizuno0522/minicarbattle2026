@@ -260,6 +260,30 @@ ros2 topic echo /vehicle_status --field wheel_speed_mps
 同時に `surface_estimator.expected_speed_per_throttle = speed / throttle_norm`
 も更新する (人工芝の検出に使う)。
 
+#### RPM センサなしのとき (✎ 10/11、実機は 10/10 夕から RPM なし)
+
+`/vehicle_status` の車輪速は見積もりなので上の手順は使えない。正面の壁までの LiDAR の距離の減り方から速度を出す。
+
+```bash
+# hw.launch.py を rpm_model:=false で起動 (true だとスロットルが 0.16 で頭打ち)。race.launch.py (cmd_arbiter) は止めておく
+python3 tools/calib/throttle_speed_lidar.py --throttle 0.12 --dry   # 走らずに正面の距離と置き方だけ確かめる
+python3 tools/calib/throttle_speed_lidar.py --throttle 0.12         # 3 m 走って止まる (--dist で変更)
+python3 tools/calib/throttle_speed_lidar.py --throttle 0.16         # 1 段ずつ上げる: 0.12 → 0.16 → 0.20 → 0.25
+python3 tools/calib/throttle_speed_lidar.py --fit                   # 記録から v = gain × (thr − offset) を出す
+```
+
+- 置き方: 正面に壁が見える長い直線 (L1 のスタート位置から東向き)。要る直線の長さは起動時に表示され、足りなければ走らない
+- 止まる条件: 進んだ距離・時間 (`--max-time`)・正面の残り・横の近さ・スキャンの途絶。スロットルは `--max-throttle` (既定 0.30) まで
+- 速度が伸び続けている段 (定常に達していない) は式に使わない。`--dist` を長くして取り直す
+- 記録は `scratchpad/realcar_run/throttle_speed.csv`。出た式を 2 か所に入れる:
+  - `hw_params.yaml` の arduino_bridge: `rpm_model_fwd_gain`・`rpm_model_fwd_offset`・`rpm_model_max_throttle`・`rpm_model_v_max`
+    (既定 10.0 / 0.075 / 0.16 / 1.2)
+  - 速度制御の見込み: `race.launch.py` に `ff_gain:=<1/gain> ff_offset:=<offset>`
+    (恒久にするなら control.yaml の `throttle_ff_gain`・`throttle_ff_offset`)
+- ★ 既定の `throttle_ff_gain` 0.45 は sim の線形の車用で、実機の ESC (10/10 の低速の実測で v = 10×(thr−0.075)) には 2〜3 倍強い
+  (目標 0.4 m/s に 1.05 m/s ぶんのスロットル)。較正の前でも `ff_gain:=0.10 ff_offset:=0.075` を付ける (実機未確認)
+- sim で通した結果: 実際 13.0×(thr−0.070) に対し 12.5×(thr−0.068)。実機では未実施
+
 ---
 
 ## 3. IMU バイアス確認
