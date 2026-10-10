@@ -54,7 +54,7 @@ class TurnaroundController(ControllerBase):
     def __init__(self):
         super().__init__('turnaround_controller', 'turnaround',
                          PRIORITY_RECOVERY, rate_hz=30.0)
-        self.required_inputs = {'/route/reference', '/sensors/tof_left', '/sensors/tof_right'}  # 選ばれてからそろうまで待つ入力 (controller_base)
+        self.required_inputs = {'/route/reference'}  # 選ばれてからそろうまで待つ入力 (controller_base)。左右の ToF は積んでいない車があるので待たない
         d = self.declare_parameter
         d('look_ahead_m', 0.6)          # 進むべき方向を取る参照点の距離
         d('done_angle_rad', 0.78)       # 約 45 度以内になったら完了

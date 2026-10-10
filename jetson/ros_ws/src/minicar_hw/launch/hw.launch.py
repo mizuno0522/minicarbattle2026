@@ -9,6 +9,7 @@ from launch.actions import DeclareLaunchArgument
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 
 def generate_launch_description():
@@ -20,9 +21,12 @@ def generate_launch_description():
     serial_port = LaunchConfiguration('serial_port')
 
     return LaunchDescription([
-        DeclareLaunchArgument('use_camera', default_value='true'),
+        DeclareLaunchArgument('use_camera', default_value='true',
+                              description='カメラを積んでいないなら false (camera_node を起動しない)'),
         DeclareLaunchArgument('use_arduino', default_value='true'),
         DeclareLaunchArgument('serial_port', default_value='/dev/ttyUSB0'),
+        DeclareLaunchArgument('rpm_model', default_value='false',
+                              description='RPM を使わずスロットルから車輪速を見積もる (センサ不良時の縮退)'),
 
         Node(
             package='minicar_hw',
@@ -30,7 +34,8 @@ def generate_launch_description():
             name='arduino_bridge',
             output='screen',
             condition=IfCondition(use_arduino),
-            parameters=[params, {'port': serial_port}],
+            parameters=[params, {'port': serial_port,
+                                 'rpm_model': ParameterValue(LaunchConfiguration('rpm_model'), value_type=bool)}],
         ),
         Node(
             package='minicar_hw',

@@ -91,5 +91,7 @@ def generate_launch_description():
         Node(package='urg_node', executable='urg_node_driver',
              name='urg_node', output='screen',
              parameters=[params, {'ip_address': ip_address}],
-             remappings=[('scan', '/scan')]))
+             # ★ 応急 (2026-10-10): LiDAR が前下がりで床を拾うあいだ、環境変数で出力先を
+             #    /scan_raw に変え、床の点を捨てるフィルタを挟めるようにする。未設定なら従来どおり /scan
+             remappings=[('scan', os.environ.get('MINICAR_SCAN_TOPIC', '/scan'))]))
     return LaunchDescription(actions)

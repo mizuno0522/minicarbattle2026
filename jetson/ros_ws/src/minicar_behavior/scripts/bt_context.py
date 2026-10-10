@@ -280,6 +280,10 @@ class BTContext:
         node.create_subscription(Bool, '/mppi/healthy',
                                  self._cb_mppi_health, 10)
         node.create_subscription(FusionState, '/fusion/state', self._cb_fusion, 10)
+        # LiDAR の景色が動いていない (= 止められている)。車輪速が嘘をつく実機のための入力。来なければ無効
+        self.lidar_stalled = False
+        self._lidar_stalled_t = 0.0
+        node.create_subscription(Bool, '/fusion/stalled', self._cb_lidar_stalled, 10)
         node.create_subscription(PlanStatus, '/route/status', self._cb_route, 10)
         node.create_subscription(Bool, '/behavior/turnaround_done',
                                  self._cb_turnaround_done, 10)
@@ -352,6 +356,10 @@ class BTContext:
         brief = (self._mppi_bad_since is not None and self.mppi_health_time > 0.0
                  and now - self._mppi_bad_since < self.mppi_grace)
         return fresh and (self.mppi_health or brief)
+
+    def _cb_lidar_stalled(self, msg):
+        self.lidar_stalled = bool(msg.data)
+        self._lidar_stalled_t = time.monotonic()
 
     def _cb_fusion(self, msg):
         if self._too_old(msg.header):
@@ -523,6 +531,8 @@ class BTContext:
 
         wants_to_move = abs(self.commanded_speed) > self.stuck_cmd_th
         moving = abs(self.speed) > self.stuck_speed_th
+        if self.lidar_stalled and now - self._lidar_stalled_t < 1.0:
+            moving = False                # 車輪は回っていると言うが景色が動いていない
 
         # 前方に他車がいて意図的に低速追走している間は、スタック発火を遅らせる。
         # 前車が一時的に詰まっているだけの状況で毎回脱出に入ると、

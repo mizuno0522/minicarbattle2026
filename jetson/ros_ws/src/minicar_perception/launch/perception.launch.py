@@ -20,6 +20,7 @@ def generate_launch_description():
     use_parking = LaunchConfiguration('use_parking')
     use_opponent = LaunchConfiguration('use_opponent')
     cam = LaunchConfiguration('camera_for_driving')
+    has_cam = IfCondition(LaunchConfiguration('use_camera'))
     lane_drv = LaunchConfiguration('camera_lane_driving')
     opp_drv = LaunchConfiguration('camera_opponent_driving')
 
@@ -37,6 +38,10 @@ def generate_launch_description():
         DeclareLaunchArgument('vehicle', default_value='m05', description='車両 m05|tt02'),
         DeclareLaunchArgument('debug_view', default_value='false',
                               description='デバッグ画像を publish する'),
+        # カメラを積んでいない車では画像を読むノードを起動しない (路面・区間の推定は IMU と自己位置で動くので残す)。
+        # sim の vehicle_stack.launch.py の use_camera と同じ切り分け
+        DeclareLaunchArgument('use_camera', default_value='true',
+                              description='false=カメラなし。走路・矢印・駐車枠・他車の検出を起動しない'),
         DeclareLaunchArgument('use_parking', default_value='true',
                               description='駐車枠検出を起動する (決勝のみ必要)'),
         DeclareLaunchArgument('use_opponent', default_value='true',
@@ -54,6 +59,7 @@ def generate_launch_description():
 
         Node(package='minicar_perception', executable='lane_detector.py',
              name='lane_detector', output='screen',
+             condition=has_cam,
              parameters=[params, {'debug_view': debug}],
              # 対地速度はモードに依らず走行に使わない (トンネル内は画像が取れず、速いと位相相関が外れて
              # ほぼ 0 を出す。速度は IMU・車輪・LiDAR から出す。ユーザー方針 2026-09-28)
@@ -62,6 +68,7 @@ def generate_launch_description():
 
         Node(package='minicar_perception', executable='arrow_detector.py',
              name='arrow_detector', output='screen',
+             condition=has_cam,
              parameters=[params, {'debug_view': debug}],
              remappings=[('/arrow_sign', cam_topic('/arrow_sign'))]),
 
@@ -76,14 +83,16 @@ def generate_launch_description():
 
         Node(package='minicar_perception', executable='parking_detector.py',
              name='parking_detector', output='screen',
-             condition=IfCondition(use_parking),
+             condition=IfCondition(PythonExpression(
+                 ["'", LaunchConfiguration('use_camera'), "'.lower() == 'true' and '", use_parking, "'.lower() == 'true'"])),
              parameters=[params, vehicle_params, {'debug_view': debug}],
              # 駐車は地図と自己位置で行う (9/28〜)。枠の検出は記録だけ
              remappings=[('/parking_target', '/camera_debug/parking_target')]),
 
         Node(package='minicar_perception', executable='opponent_detector.py',
              name='opponent_detector', output='screen',
-             condition=IfCondition(use_opponent),
+             condition=IfCondition(PythonExpression(
+                 ["'", LaunchConfiguration('use_camera'), "'.lower() == 'true' and '", use_opponent, "'.lower() == 'true'"])),
              parameters=[params, {'debug_view': debug}],
              remappings=[('/opponent_info', cam_topic_if('/opponent_info', opp_drv))]),
     ])

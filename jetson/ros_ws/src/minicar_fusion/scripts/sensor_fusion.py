@@ -34,6 +34,7 @@
     到着時刻で代用する (実機ドライバ側でスタンプ付きに揃えるのが本筋)。
 """
 
+import collections
 import math
 import os
 import sys
@@ -94,6 +95,37 @@ def _stride(step_rad, increment):
 
 def yaw_to_quat(yaw):
     return Quaternion(w=math.cos(yaw * 0.5), x=0.0, y=0.0, z=math.sin(yaw * 0.5))
+
+
+def stall_evidence(r_prev, r_now, angle_min, angle_inc, moved_m, max_range=3.0, half_fov=1.22):
+    """2 枚のスキャンが「動いていない」「車輪の言うとおり moved_m 進んだ」のどちらに合うかを比べる。
+
+    戻り値 (res_still, res_moved, n): それぞれの仮説での測距の食い違い (中央値 [m]) と使えた点数。
+    壁に沿ってまっすぐ進むときは、どちらの仮説でも食い違いが小さい (= 判断できない) のが正しい。
+    実機の RPM センサは、モータが止められたまま通電されていると誤パルスを出す
+    (2026-10-10: 人工芝で前輪が止まっているのに 0.16 m/s 相当を数え続けた)。
+    """
+    r_prev = np.asarray(r_prev, dtype=float)
+    r_now = np.asarray(r_now, dtype=float)
+    if r_prev.shape != r_now.shape:
+        return 0.0, 0.0, 0
+    a = angle_min + np.arange(r_prev.size) * angle_inc
+    m = np.isfinite(r_prev) & (r_prev > 0.05) & (r_prev < max_range) & (np.abs(a) < half_fov)
+    if m.sum() < 40:
+        return 0.0, 0.0, int(m.sum())
+    # 前の点を「moved_m 進んだ車」から見た位置へ移し、いまのスキャンの同じ方位の測距と比べる
+    x = r_prev[m] * np.cos(a[m]) - moved_m
+    y = r_prev[m] * np.sin(a[m])
+    idx = np.rint((np.arctan2(y, x) - angle_min) / angle_inc).astype(int)
+    ok = (idx >= 0) & (idx < r_now.size) & (x > 0.05)
+    idx, r2 = idx[ok], np.hypot(x, y)[ok]
+    ok2 = np.isfinite(r_now[idx]) & (r_now[idx] > 0.05)
+    same = m & np.isfinite(r_now) & (r_now > 0.05)
+    if ok2.sum() < 40 or same.sum() < 40:
+        return 0.0, 0.0, int(min(ok2.sum(), same.sum()))
+    res_moved = float(np.median(np.abs(r_now[idx][ok2] - r2[ok2])))
+    res_still = float(np.median(np.abs(r_now[same] - r_prev[same])))
+    return res_still, res_moved, int(min(ok2.sum(), same.sum()))
 
 
 class SensorFusion(Node):
@@ -159,6 +191,21 @@ class SensorFusion(Node):
         # 車輪速は空転で過大になる (sim を真値なしにしたら attack で 2.6 倍)。IMU の前後加速度で
         # 予測し、予測に近い車輪速だけで補正する。LiDAR の位置補正の進行方向成分でも速度を直す
         d('imu_forward_axis', 'x')          # /imu/data_raw の前向きの軸 (x|y|-x|-y)
+        # 実機の RPM は 1 パルス 3 cm と粗く、20 Hz の 1 メッセージが「0 か 0.62 m/s」になる。
+        # そのまま観測器へ入れると空転判定 (obs_slip_gate) が毎周期ばたつき、進んだ距離が
+        # 25 % ずれた (実機 2026-10-10、目印で実測)。この窓 [s] のパルスをならして速度にする。0 = ならさない (sim)
+        d('wheel_speed_window_s', 0.0)
+        # 車輪速を LiDAR の景色の動きと突き合わせる (実機だけ有効にする)。車輪が進んだと言う距離ぶん
+        # 景色が動いておらず、動いていない仮説のほうがはっきり合うとき、車輪速を 0 として扱う
+        d('stall_check', False)
+        # 車輪速が 0 のままこの秒数つづいたら、加速度の積分をやめて速度 0 とみなす (0 = 無効、sim)。
+        # 実機 2026-10-10: IMU が一瞬切れて再接続した直後、静止中に速度が 4.6 m/s へ暴走した
+        d('zero_wheel_stop_s', 0.0)
+        # false: IMU の加速度を速度の計算に使わない (車輪速だけ)。実機 2026-10-10 に 3 回、加速度の積分が
+        # 空転とみなした枝に入ったまま戻らず、速度が 4〜7 m/s へ暴走して自己位置を失った
+        d('use_accel_speed', True)
+        d('stall_flag', False)             # true: /fusion/stalled に出すだけ (車輪速は触らない)。スタック判定用
+        d('stall_baseline_s', 1.0)
         d('obs_wheel_gain', 0.25)           # 車輪速を信じるときの補正率 (1 周期あたり)
         d('obs_wheel_gain_slip', 0.02)      # 空転・滑走とみなしたときの補正率
         d('obs_slip_gate', 0.35)            # 予測との差がこれ [m/s] ＋ 15 % を超えたら空転・滑走とみなす
@@ -258,6 +305,21 @@ class SensorFusion(Node):
         self.pub_grid_on = bool(p('publish_grid').value)
         self.use_match = bool(p('use_scan_matching').value)
         self.match_period = 1.0 / max(0.5, float(p('match_rate_hz').value))
+        self.wheel_win = float(p('wheel_speed_window_s').value)
+        self.stall_check = bool(p('stall_check').value)
+        self.stall_flag = bool(p('stall_flag').value)
+        self.zero_wheel_stop = float(p('zero_wheel_stop_s').value)
+        self.use_accel_speed = bool(p('use_accel_speed').value)
+        self._wheel_nonzero_t = 0.0
+        self._t_imu_raw = 0.0
+        self.stall_base = float(p('stall_baseline_s').value)
+        self.stalled = False
+        self._stall_prev = None
+        self._stall_t = 0.0
+        self._stall_ds = 0.0          # 基準のスキャンからの車輪の走行距離 (絶対値の和)
+        self._stall_dyaw = 0.0        # 同じく向きの変化
+        self._stall_n = 0
+        self._wheel_hist = collections.deque()
         self.imu_fwd = str(p('imu_forward_axis').value)
         self.obs_k = float(p('obs_wheel_gain').value)
         self.obs_k_slip = float(p('obs_wheel_gain_slip').value)
@@ -370,10 +432,15 @@ class SensorFusion(Node):
         self.ax_imu = 0.0                 # IMU の前後加速度 [m/s^2]
         self.ay_imu = 0.0                 # IMU の横加速度 [m/s^2] (左が正)
         self.t_acc = 0.0
+        self.imu_still = False
+        self.still_seen = False
+        self.acc_bias_f = self.acc_bias_l = 0.0   # 静止中に取った前後・左右の加速度の偏り
+        self.acc_bias_n = 0
         self.obs_spin = False
         self.x = self.y = 0.0
         self.distance = 0.0
         self._pose_init = False
+        self._reinit_after = 0.0
         self._last_predict = now
         self._mag_ok = False
 
@@ -387,6 +454,7 @@ class SensorFusion(Node):
         self.create_subscription(Float32, '/perception/ground_speed',
                                  self.cb_ground_speed, 10)
         self.create_subscription(Imu, '/imu/data_raw', self.cb_imu_raw, 50)
+        self.create_subscription(Bool, '/imu/is_still', self.cb_still, 10)
         self.create_subscription(SurfaceState, '/surface_state/fast', self.cb_surface, 10)  # 滑り率を毎周期
         for topic, name, ang, mx in (
                 ('/sensors/tof_left', 'tof_left', math.pi / 2, 1.3),
@@ -421,6 +489,7 @@ class SensorFusion(Node):
         # 自己位置が疑わしい (再位置決めを回している) 間 True。変わったときと 0.5 s ごと。MPPI が速さを抑える
         # (✎ 2026-09-30: 他の車に押された後、自己位置が 1.8 m ずれたまま 2.9 m/s で逆向きに走って壁に当たった)
         self.pub_doubt = self.create_publisher(Bool, '/fusion/loc_doubt', 10)
+        self.pub_stalled = self.create_publisher(Bool, '/fusion/stalled', 10)
         # 再位置決めで飛ばした量 [m, rad] (MPPI が大きく飛んだ直後に止まる)
         self.pub_reloc_jump = self.create_publisher(Float32MultiArray, '/fusion/reloc_jump', 10)
         self._doubt_last = None
@@ -469,6 +538,8 @@ class SensorFusion(Node):
         self.gyro = float(msg.data)
         self.t_gyro = now
         self.ekf.predict(self.gyro, dt)
+        if 0.0 < dt < 0.5:
+            self._stall_dyaw += self.gyro * dt
 
     def cb_mag(self, msg: MagneticField):
         t = self._accept(msg.header)
@@ -502,6 +573,7 @@ class SensorFusion(Node):
         # 以前はこの値をそのまま速度として使っており、20 Hz なら実速度の 1/20 に
         # なっていた (9/27: 実速度 3.0 m/s で 0.15)。受信間隔で割って速度にする
         now = self._now()
+        self._stall_ds += abs(float(msg.data))
         dt = now - self.t_wheel if self.t_wheel > 0.0 else 0.0
         self.t_wheel = now
         if dt < 0.01 or dt > 0.3:
@@ -509,20 +581,94 @@ class SensorFusion(Node):
         else:
             # 受信間隔は通信で揺れるので、周期を平滑して使う
             self.wheel_period += 0.1 * (dt - self.wheel_period)
-        self.wheel_speed = float(msg.data) / max(1e-3, self.wheel_period)
+        if self.wheel_win > 0.0:
+            h = self._wheel_hist
+            h.append((now, float(msg.data)))
+            while h and now - h[0][0] > self.wheel_win:
+                h.popleft()
+            self.wheel_speed = sum(x[1] for x in h) / self.wheel_win
+        else:
+            self.wheel_speed = float(msg.data) / max(1e-3, self.wheel_period)
+
+    def _update_stall(self, now, ok_lidar):
+        """車輪が進んだと言うのに LiDAR の景色が動いていなければ self.stalled を立てる。"""
+        if not ok_lidar or self.scan is None:
+            self._stall_prev = None
+            self.stalled = False
+            return
+        if self._stall_prev is None:
+            self._stall_prev = np.asarray(self.scan.ranges, dtype=float)
+            self._stall_t, self._stall_ds, self._stall_dyaw = now, 0.0, 0.0
+            return
+        if now - self._stall_t < self.stall_base:
+            return
+        r_now = np.asarray(self.scan.ranges, dtype=float)
+        moved, dyaw = self._stall_ds, self._stall_dyaw
+        res_still, res_moved, n = stall_evidence(self._stall_prev, r_now, self.scan.angle_min,
+                                                 self.scan.angle_increment, moved)
+        self._stall_prev = r_now
+        self._stall_t, self._stall_ds, self._stall_dyaw = now, 0.0, 0.0
+        if moved < 0.08:
+            # 車輪が回っていない (本当に止まっているか、止められて誤パルスも出ていない) → 判断材料なし
+            self._stall_n = 0
+            self.stalled = False
+            return
+        if n >= 40 and abs(dyaw) <= 0.05 and res_moved > 0.03 and res_still < 0.4 * res_moved:
+            self._stall_n += 1
+        else:
+            # 景色が足りない・旋回中・どちらとも言えない (壁沿いの直線) は「止められていない」に倒す。
+            # 前の状態を保つと、待機中に立った判定が発進後も残る
+            self._stall_n = 0
+        was = self.stalled
+        self.stalled = self._stall_n >= 2
+        if self.stalled != was:
+            self.get_logger().warn(
+                f"車輪速と LiDAR の食い違い: {'止められている (車輪速を 0 とみなす)' if self.stalled else '解消'}"
+                f" (車輪 {moved:.2f} m / 景色の食い違い 静止 {res_still*1000:.0f} mm・前進 {res_moved*1000:.0f} mm)")
 
     def cb_reset(self, msg: Bool):
         if msg.data:
             self.distance = 0.0
+            # スタート位置へ置き直してからの発進: 待機中に運ばれて流れた位置を捨て、
+            # odometry_node がリセットを済ませた後の /odom から取り直す (実機 2026-10-10。
+            # 置いてすぐ発進できるよう、スタックは置く前から起動しておく)
+            self._pose_init = False
+            self._reinit_after = self._now() + 0.15
+            self._stall_n = 0
+            self.stalled = False
+            self._stall_prev = None
+            self.match_ng_run = 0
+            self._reloc_fail = 0
+
+    def cb_still(self, msg: Bool):
+        self.still_seen = True
+        self.imu_still = bool(msg.data)
 
     def cb_imu_raw(self, msg: Imu):
+        # IMU が途切れて再接続した直後の値は使わない: 偏りを取り直すまで加速度を外す
+        t_raw = self._now()
+        if self.still_seen and self._t_imu_raw > 0.0 and t_raw - self._t_imu_raw > 0.5:
+            self.acc_bias_n = 0
+            self.t_acc = 0.0
+        self._t_imu_raw = t_raw
         a = msg.linear_acceleration
         ax = self.imu_fwd.lstrip('-')
         sgn = -1.0 if self.imu_fwd.startswith('-') else 1.0
         # 前が x なら左は y、前が y なら左は -x (右手系・z 上)
         fwd, left = (a.x, a.y) if ax == 'x' else (a.y, -a.x)
-        self.ax_imu = sgn * fwd
-        self.ay_imu = sgn * left
+        # 基板の取付の傾きで、静止していても重力が前後・左右に写る (実機 10/10: 前 1.29 m/s²)。
+        # そのまま積むと静止中に速度が 4 m/s 超まで暴走し、自己位置ごと流れた。
+        # 静止中 (/imu/is_still) の平均を取付の偏りとして引く。偏りが取れるまでは加速度を使わない
+        if self.imu_still:
+            self.acc_bias_n = min(self.acc_bias_n + 1, 200)
+            k = 1.0 / self.acc_bias_n
+            self.acc_bias_f += k * (sgn * fwd - self.acc_bias_f)
+            self.acc_bias_l += k * (sgn * left - self.acc_bias_l)
+        # /imu/is_still を出すのは実機の mpu9250_node だけ。来ていない構成 (sim) は従来どおり使う
+        if self.still_seen and self.acc_bias_n < 50:
+            return
+        self.ax_imu = sgn * fwd - self.acc_bias_f
+        self.ay_imu = sgn * left - self.acc_bias_l
         self.t_acc = self._now()
         if math.hypot(fwd, left) > self.reloc_shock:
             self._shock_until = self.t_acc + self.reloc_shock_hold
@@ -556,7 +702,7 @@ class SensorFusion(Node):
         self.scan = msg
 
     def cb_odom_init(self, msg: Odometry):
-        if self._pose_init:
+        if self._pose_init or self._now() < self._reinit_after:
             return
         self.x = msg.pose.pose.position.x
         self.y = msg.pose.pose.position.y
@@ -596,11 +742,18 @@ class SensorFusion(Node):
         ok_lidar = self._fresh(self.t_lidar)
         ok_cam = self._fresh(self.t_cam) and self.lane is not None and self.lane.valid
 
+        if self.stall_check or self.stall_flag:
+            self._update_stall(now, ok_lidar)
+            if self.stall_flag:
+                self.pub_stalled.publish(Bool(data=bool(self.stalled)))
+            if self.stall_check and self.stalled:
+                self.wheel_speed = 0.0          # 次の車輪メッセージまで。止められているあいだは毎周期ここで 0 にする
+
         # --- 速度とスリップ ---
         # 観測器 (IMU・車輪・スキャンマッチ) は常に回し、カメラの対地速度はそれと整合するときだけ使う。
         # lane_detector の位相相関は速いと 1 フレームのずれが測れる範囲を超え、真の 1.4〜1.8 m/s で
         # ほぼ 0 を出した → 融合速度 0.1 m/s・滑り率 0.99 で停止した (2026-09-28、PC の検証)
-        if self._fresh(self.t_acc):
+        if self.use_accel_speed and self._fresh(self.t_acc):
             v_obs = self._observe_speed(dt, ok_wheel)
             gs_ok = (self._fresh(self.t_gs)
                      and abs(self.ground_speed - v_obs) < self.gs_max_diff
@@ -617,6 +770,11 @@ class SensorFusion(Node):
             speed, self.slip = blend_speed(
                 self.wheel_speed if ok_wheel else self.speed,
                 self.ground_speed, self._fresh(self.t_gs), self.slip)
+        if self.zero_wheel_stop > 0.0:
+            if abs(self.wheel_speed) > 0.02:
+                self._wheel_nonzero_t = now
+            elif now - self._wheel_nonzero_t > self.zero_wheel_stop:
+                speed = 0.0
         self.speed = speed
 
         # --- 位置 (融合ヨーによるデッドレコニング) ---

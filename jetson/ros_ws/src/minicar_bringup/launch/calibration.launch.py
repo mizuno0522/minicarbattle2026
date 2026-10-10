@@ -43,9 +43,13 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('serial_port', default_value='/dev/ttyUSB0'),
 
-        include(hw, 'hw.launch.py', {'serial_port': serial_port}),
+        # 実機はカメラを外してある (2026-10-10)。積み直したら use_camera:=true
+        DeclareLaunchArgument('use_camera', default_value='false'),
+        include(hw, 'hw.launch.py', {'serial_port': serial_port,
+                                     'use_camera': LaunchConfiguration('use_camera')}),
         include(loc, 'localization.launch.py'),
         # デバッグ画像を必ず出す。制御と BT は起動しないので車は動かない。
         include(perc, 'perception.launch.py', {'debug_view': 'true',
+                                               'use_camera': LaunchConfiguration('use_camera'),
                                                'use_parking': 'true'}),
     ])

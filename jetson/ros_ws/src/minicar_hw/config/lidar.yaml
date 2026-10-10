@@ -31,8 +31,10 @@ urg_node:
     # (H01 版は 0.125度 / 2161点。これを全点使う)
     # 後方 90 度は測れないので、その範囲は後方超音波 1 本だけが見ている。
     laser_frame_id: laser
-    angle_min: -2.356194          # -135 度
-    angle_max: 2.356194           # +135 度
+    # ★ 2026-10-10: ±95 度より後ろは自車 (L 字の縦板・ケーブル) が 0.004〜0.3m に写り、
+    #    占有格子が「前も横も 0.03m で塞がっている」になった。写り込む範囲は出さない
+    angle_min: -1.658063          # -95 度 (センサの全幅は ±135 度)
+    angle_max: 1.658063           # +95 度
     publish_intensity: false      # 走行では使わない (帯域と CPU の節約)
     publish_multiecho: false
     calibrate_time: false         # 起動を速くする。時刻同期は stamp で足りる

@@ -9,8 +9,12 @@
 決勝ラウンド (3分レース + 駐車チャレンジ):
     ros2 launch minicar_bringup race.launch.py mode:=final start_lane:=2
 
-LiDAR を積まない / 故障した場合 (ToF x4 + 超音波 x2 + カメラだけで走る):
-    ros2 launch minicar_bringup race.launch.py use_lidar:=false
+★ 2026-10-10 夕〜 実機のセンサは LiDAR と IMU だけ (ToF・超音波・カメラ・RPM センサは外した)。
+   既定をそれに合わせてある: use_camera:=false / rpm_model:=true、距離センサは hw_params.yaml の ranges_off。
+   速度は スロットルからの見積もり + IMU の加速度、位置は LiDAR の地図照合で締める。
+   rpm_model の間はスロットルを 0.16 (約 0.85 m/s) で頭打ちにする (見積もりを較正した範囲)。
+   センサを積み直したら:
+    ros2 launch minicar_bringup race.launch.py use_camera:=true rpm_model:=false
 
 反応制御だけの従来構成に戻す (フュージョンとプランナを止める。切り分け用):
     ros2 launch minicar_bringup race.launch.py use_fusion:=false
@@ -100,14 +104,35 @@ def generate_launch_description():
                               description='qualify (3周タイムアタック) | final (3分レース)'),
         DeclareLaunchArgument('start_lane', default_value='1',
                               description='スタートレーン 1/2/3 → 駐車枠 P1/P2/P3'),
+        DeclareLaunchArgument('reloc_enable', default_value='true',
+                              description='false で広域の再位置決めを止める (地図が実物と合わない区間で 1 枠ずれた解へ飛ぶとき)'),
+        DeclareLaunchArgument('use_accel_speed', default_value='true',
+                              description='false で IMU の加速度を速度の計算に使わない'),
+        # ★ 2026-10-10 16:54 の実走 (bag 20261010_165343): 発進 4.4 秒で地磁気が初めて採用され、向きが 1 回で -25 度飛び、
+        #    ジャイロの偏りの推定も 0 → 1.4 度/秒へ狂って、止まっていても向きが流れ続けた (MPPI は左へ切り続けて北壁へ)。
+        #    走行中の地磁気は方位が 0.2 秒で 150 度振れる (モータの電流とみられる)。その雑音で自動のハードアイアン補正の
+        #    「8 方位のうち 6 つが埋まった」が直線 4 秒で成立していた。同じ録画を地磁気なしで再生すると向きはジャイロ・壁と合う。
+        #    実機では使わない。使うなら IMU をモータから離し、ハードアイアン補正の成立条件を直してから
+        DeclareLaunchArgument('use_mag', default_value='false',
+                              description='地磁気を向きの補正に使う (実機の既定は使わない)'),
+        DeclareLaunchArgument('rpm_model', default_value='true',
+                              description='RPM センサなし (既定): スロットルから車輪速を見積もる + LiDAR でスタック判定。'
+                                          'RPM センサを積んだら false'),
+        DeclareLaunchArgument('use_camera', default_value='false',
+                              description='カメラを積んでいる (既定は積んでいない)。false で camera_node と画像の検出器を起動しない'),
+        DeclareLaunchArgument('scan_match', default_value='true',
+                              description='false で地図照合を切り、車輪+IMU の推測航法だけで走る (切り分け用)'),
+        DeclareLaunchArgument('start_x', default_value='',
+                              description='スタート位置 x [m] の直接指定 (途中から走らせる時)。空なら start_lane から'),
+        DeclareLaunchArgument('start_y', default_value='1.21'),
+        DeclareLaunchArgument('start_yaw', default_value='0.0'),
         DeclareLaunchArgument('debug_view', default_value='false',
                               description='知覚のデバッグ画像を publish する'),
         DeclareLaunchArgument('serial_port', default_value='/dev/ttyUSB0'),
         DeclareLaunchArgument('use_parking', default_value='true',
                               description='駐車チャレンジ関連ノードを起動する'),
         DeclareLaunchArgument('use_lidar', default_value='true',
-                              description='北陽 UST-20LX を使う (無制限部門)。'
-                                          'false なら ToF/超音波/カメラだけで走る'),
+                              description='北陽 UST-20LX を使う。いまの実機は距離を見るのがこれだけなので false では走れない'),
         DeclareLaunchArgument('lidar_ip', default_value='192.168.0.10',
                               description='UST-20LX の IP アドレス'),
         DeclareLaunchArgument('use_fusion', default_value='true',
@@ -131,21 +156,35 @@ def generate_launch_description():
                               description='bag の保存先ディレクトリ'),
 
         LogInfo(msg=['起動モード: ', mode, ' / スタートレーン: ', start_lane,
-                     ' / LiDAR: ', use_lidar, ' / フュージョン: ', use_fusion,
+                     ' / LiDAR: ', use_lidar, ' / カメラ: ', LaunchConfiguration('use_camera'),
+                     ' / RPM なし: ', LaunchConfiguration('rpm_model'), ' / フュージョン: ', use_fusion,
                      ' / MPPI: ', use_mppi, '(空=yaml) / v_max: ', v_max,
                      '(空=yaml) / 録画: ', record]),
 
-        include(hw, 'hw.launch.py', {'serial_port': serial_port}),
+        include(hw, 'hw.launch.py', {'serial_port': serial_port,
+                                     'use_camera': LaunchConfiguration('use_camera'),
+                                     'rpm_model': LaunchConfiguration('rpm_model')}),
 
         # LiDAR (無制限部門)。/scan の供給元。
         include(hw, 'lidar.launch.py', {'lidar_ip': lidar_ip},
                 condition=IfCondition(use_lidar)),
 
-        include(loc, 'localization.launch.py'),
+        # スタート位置 (地図座標)。L1 の中心 y = 1.21 m で東向き。
+        # 1 は実測 (2026-10-10): 床の写り込みを除いた P1 のスキャン照合が 2.41 m (適合度 0.88)。
+        # 1 駐車枠ぶんずれた 3.62 m も同点だが、走行の録画で駐車枠の東端が 2.4〜2.7 m 始まりの側に合う。
+        # 図面のラベル枠 (250) とも合う。
+        # ★ 2 / 3 は未実測 (ユーザー目視で P1→P3 が約 2.5 m なので 1 枠 1.24 m 間隔と仮定)
+        include(loc, 'localization.launch.py', {
+            'start_x': PythonExpression(["'", LaunchConfiguration('start_x'), "' or ",
+                                         "{'1': '3.65', '2': '5.45', '3': '7.25'}.get('",
+                                         start_lane, "', '3.65')"]),
+            'start_y': LaunchConfiguration('start_y'),
+            'start_yaw': LaunchConfiguration('start_yaw')}),
         # 予選ではカメラはデバッグ録画だけで走行に使わない (設計記録 C5・ユーザー方針 2026-09-28)。
         # 検出器は動かすが出力は /camera_debug/ へ逃がす
         include(perc, 'perception.launch.py', {'vehicle': LaunchConfiguration('vehicle'),
                                               'debug_view': debug_view,
+                                               'use_camera': LaunchConfiguration('use_camera'),
                                                'use_parking': use_parking,
                                                'camera_for_driving': PythonExpression(
                                                    ["'false' if '", mode, "' == 'qualify' else 'true'"])}),
@@ -153,7 +192,14 @@ def generate_launch_description():
         # 測距 (LiDAR/ToF/超音波) + カメラ + IMU を融合して、姿勢・自己位置と
         # ローカル占有格子を作る。スキャンマッチングは LiDAR がある時だけ。
         include(fus, 'fusion.launch.py',
-                {'use_scan_matching': use_lidar,
+                {'use_scan_matching': PythonExpression(["'", use_lidar, "' if '", LaunchConfiguration('scan_match'), "' == 'true' else 'false'"]),
+                 'stall_flag': LaunchConfiguration('rpm_model'),
+                 'use_accel_speed': LaunchConfiguration('use_accel_speed'),
+                 'use_magnetometer': LaunchConfiguration('use_mag'),
+                 'reloc_enable': LaunchConfiguration('reloc_enable'),
+                 'zero_wheel_stop_s': PythonExpression(["'1.0' if '", LaunchConfiguration('rpm_model'), "' == 'true' else '0.0'"]),
+                 'stall_check': 'false',             # ★ 2026-10-10 無効化: 待機中に立った「止められている」が直線で解除されず、車輪速 0 のまま急加速した
+                 'wheel_speed_window_s': '0.3',      # 実機の RPM は 1 パルス 3 cm と粗い
                  'profile': LaunchConfiguration('profile')},
                 condition=IfCondition(use_fusion)),
 

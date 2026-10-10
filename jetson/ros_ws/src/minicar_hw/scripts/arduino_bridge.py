@@ -104,6 +104,11 @@ class ArduinoBridge(Node):
         self.declare_parameter('sonar_forward_offset_m', 0.15)
 
         self.declare_parameter('cmd_timeout_s', 0.25)
+        # RPM センサが信用できないとき (2026-10-10: 中立でも毎秒 9〜16 パルスの誤パルス) の縮退。
+        # true ならパルスを捨て、出しているスロットルから車輪速を見積もって同じトピックへ出す。
+        # 測って合わせる制御が効かなくなるので、スロットルに低い上限も掛ける。
+        self.declare_parameter('rpm_model', False)
+        self.declare_parameter('rpm_model_max_throttle', 0.16)
         self.declare_parameter('publish_rate_hz', 100.0)
         # 使わない距離センサ (frame 名の頭、例 ['tof', 'sonar_front'])。不安定なセンサを外したのと同じにする
         # (出さない)。sim の 3 台戦で前の超音波と ToF は外してよく、後ろの超音波は駐車に要る (✎ 2026-10-07、
@@ -127,6 +132,12 @@ class ArduinoBridge(Node):
         self.tire_circ_m = math.pi * float(p('tire_diameter_m').value)
         self.gear_ratio = float(p('gear_ratio_total').value)
         self.ppr = float(p('pulses_per_motor_rev').value)
+        self.rpm_model = bool(p('rpm_model').value)
+        self.rpm_model_max_thr = float(p('rpm_model_max_throttle').value)
+        self._model_v = 0.0
+        if self.rpm_model:
+            self.get_logger().warn('RPM を使わず、スロットルから車輪速を見積もります '
+                                   f'(スロットル上限 {self.rpm_model_max_thr:.2f})')
 
         self.tof_offset = float(p('tof_side_offset_m').value)
         self.sonar_offset = float(p('sonar_forward_offset_m').value)
@@ -389,6 +400,23 @@ class ArduinoBridge(Node):
         ds = wheel_rev * self.tire_circ_m
 
         now = time.monotonic()
+        if self.rpm_model:
+            # 実測 (2026-10-10 の床): スロットル 0.10〜0.12 で 0.34〜0.40 m/s、後退 0.26 で 0.27 m/s。
+            # 立ち上がりは一次遅れ 0.3 秒とみなす。パルスは使わない
+            dt = min(0.2, now - self.last_rpm_time) if self.last_rpm_time is not None else 0.0
+            self.last_rpm_time = now
+            span = float(self.thr_max - self.thr_neutral)
+            thr = (self.cur_thr_us - self.thr_neutral) / span if span else 0.0
+            if thr > 0.0:
+                v_t = max(0.0, min(1.2, 10.0 * (thr - 0.075)))
+            else:
+                v_t = -max(0.0, min(0.6, 1.5 * (-thr - 0.08)))
+            self._model_v += min(1.0, dt / 0.3) * (v_t - self._model_v)
+            self.wheel_speed_mps = self._model_v
+            msg = Float32()
+            msg.data = float(self._model_v * dt)
+            self.pub_wheel.publish(msg)
+            return
         if self.last_rpm_time is not None:
             dt = now - self.last_rpm_time
             if dt > 1e-3:
@@ -427,6 +455,8 @@ class ArduinoBridge(Node):
         thr = max(-1.0, min(1.0, float(msg.throttle_norm)))
         if msg.brake:
             thr = 0.0
+        if self.rpm_model:
+            thr = min(thr, self.rpm_model_max_thr)
 
         # 左右で PWM レンジが非対称なサーボに対応するため片側ずつ補間する
         if steer >= 0.0:
