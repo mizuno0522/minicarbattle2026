@@ -109,6 +109,11 @@ class ArduinoBridge(Node):
         # 測って合わせる制御が効かなくなるので、スロットルに低い上限も掛ける。
         self.declare_parameter('rpm_model', False)
         self.declare_parameter('rpm_model_max_throttle', 0.16)
+        # 前進の見積もり v = gain * (thr - offset)、上限 v_max。既定は 2026-10-10 の床の実測 (スロットル 0.10〜0.12 だけ)。
+        # tools/calib/throttle_speed_lidar.py で高いスロットルまで測ったら、ここと rpm_model_max_throttle を合わせて上げる
+        self.declare_parameter('rpm_model_fwd_gain', 10.0)
+        self.declare_parameter('rpm_model_fwd_offset', 0.075)
+        self.declare_parameter('rpm_model_v_max', 1.2)
         self.declare_parameter('publish_rate_hz', 100.0)
         # 使わない距離センサ (frame 名の頭、例 ['tof', 'sonar_front'])。不安定なセンサを外したのと同じにする
         # (出さない)。sim の 3 台戦で前の超音波と ToF は外してよく、後ろの超音波は駐車に要る (✎ 2026-10-07、
@@ -134,6 +139,9 @@ class ArduinoBridge(Node):
         self.ppr = float(p('pulses_per_motor_rev').value)
         self.rpm_model = bool(p('rpm_model').value)
         self.rpm_model_max_thr = float(p('rpm_model_max_throttle').value)
+        self.rpm_model_gain = float(p('rpm_model_fwd_gain').value)
+        self.rpm_model_offset = float(p('rpm_model_fwd_offset').value)
+        self.rpm_model_v_max = float(p('rpm_model_v_max').value)
         self._model_v = 0.0
         if self.rpm_model:
             self.get_logger().warn('RPM を使わず、スロットルから車輪速を見積もります '
@@ -408,7 +416,7 @@ class ArduinoBridge(Node):
             span = float(self.thr_max - self.thr_neutral)
             thr = (self.cur_thr_us - self.thr_neutral) / span if span else 0.0
             if thr > 0.0:
-                v_t = max(0.0, min(1.2, 10.0 * (thr - 0.075)))
+                v_t = max(0.0, min(self.rpm_model_v_max, self.rpm_model_gain * (thr - self.rpm_model_offset)))
             else:
                 v_t = -max(0.0, min(0.6, 1.5 * (-thr - 0.08)))
             self._model_v += min(1.0, dt / 0.3) * (v_t - self._model_v)

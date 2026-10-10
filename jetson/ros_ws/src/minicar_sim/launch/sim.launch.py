@@ -67,6 +67,16 @@ HOST_ARGS = {
     'lidar_mount_x_m': '0.0',
     'lidar_mount_y_m': '0.0',
     'lidar_mount_yaw_rad': '0.0',
+    'rpm_model': 'false',
+    'throttle_map': 'linear',
+    'lidar_fov_deg': '270.0',
+    'rpm_model_max_throttle': '0.16',
+    'real_fwd_gain': '10.0',
+    'real_fwd_offset': '0.075',
+    'real_v_max': '1.2',
+    'rpm_model_fwd_gain': '10.0',
+    'rpm_model_fwd_offset': '0.075',
+    'rpm_model_v_max': '1.2',
 }
 VEHICLE_ARGS = {
     'mode': 'qualify',
@@ -86,6 +96,16 @@ VEHICLE_ARGS = {
     'start_offset_m': '0.0',
     'start_lateral_m': '0.0',
     'rear_diag_angle_deg': '35.0',
+    # 実機の race.launch.py と同じ切替 (実機 10/10 夕の構成を sim で走らせる時に使う)
+    'v_max': '',
+    'use_mag': 'true',
+    'rpm_model': 'false',
+    'use_accel_speed': 'true',
+    'reloc_enable': 'true',
+    'lap_length_m': '28.3',
+    'route_file': '',
+    'ff_gain': '',
+    'ff_offset': '',
 }
 
 

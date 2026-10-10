@@ -136,6 +136,22 @@ def generate_launch_description():
         DeclareLaunchArgument('start_lateral_m', default_value='0.0',
                               description='スタート位置の横ずれ (左が正)'),
         OpaqueFunction(function=_localization),
+        DeclareLaunchArgument('v_max', default_value='',
+                              description='速度上限 [m/s] の一括上書き (race.launch と同じ。空なら yaml のまま)'),
+        DeclareLaunchArgument('use_mag', default_value='true',
+                              description='false で地磁気を向きの補正に使わない (実機の既定は false)'),
+        DeclareLaunchArgument('rpm_model', default_value='false',
+                              description='true で RPM センサなしの実機と同じ融合の設定 (stall_flag・zero_wheel_stop_s 1.0)。'
+                                          'sim_host の rpm_model と揃えること'),
+        DeclareLaunchArgument('use_accel_speed', default_value='true'),
+        DeclareLaunchArgument('reloc_enable', default_value='true'),
+        DeclareLaunchArgument('ff_gain', default_value='',
+                              description='速度制御の見込みのスロットル = ff_offset + 速度 * ff_gain (空なら control.yaml の値)'),
+        DeclareLaunchArgument('ff_offset', default_value=''),
+        DeclareLaunchArgument('route_file', default_value='',
+                              description='参照線のファイル (minicar_planning/config)。空なら planning.yaml / profile の値'),
+        DeclareLaunchArgument('lap_length_m', default_value='28.3',
+                              description='1 周の長さ (use_shortcut:=false なら 38.1)'),
         DeclareLaunchArgument('use_shortcut', default_value='true',
                               description='true=②坂道ショートカット経由 (③ライトかく乱を通らない, 28.3m) / '
                                           'false=外周経路 (③を通る, 38.1m)'),
@@ -187,36 +203,19 @@ def generate_launch_description():
         # センサフュージョン (RPM+IMU+地磁気 の姿勢EKF / 測距+カメラの占有格子)
         # と、その格子の上で経路を引くローカルプランナ。
         # fusion:=false で両方止め、反応制御だけの構成に戻せる (A/B 用)。
-        Node(package='minicar_fusion', executable='sensor_fusion.py',
-             name='sensor_fusion', output='screen',
-             parameters=[fusion_params, fusion_profile_params],
-             condition=IfCondition(use_fusion)),
+        # sensor_fusion / local_planner / mppi / cmd_arbiter / lane_follow は _tunable_nodes
+        # (実機の race.launch.py と同じ切替 v_max・use_mag・rpm_model を受けるため)
+        OpaqueFunction(function=_tunable_nodes),
         # 大域走路 (ルート) の参照。分岐でどちらへ行くか / 逆走していないかは
         # ローカルな見えだけでは決まらないので、コース図から起こしたルートと
         # 推測航法の自己位置から「この先どちらへ進むべきか」を配信する。
-        Node(package='minicar_planning', executable='route_guide.py',
-             name='route_guide', output='screen',
-             parameters=[plan_params, profile_params, plan_vehicle,
-                         {'route_name': ParameterValue(
-                             PythonExpression(
-                                 ["'shortcut' if '", use_shortcut,
-                                  "' == 'true' else 'outer'"]),
-                             value_type=str)}],
-             condition=IfCondition(use_fusion)),
-        Node(package='minicar_planning', executable='local_planner.py',
-             name='local_planner', output='screen',
-             parameters=[plan_params, profile_params, plan_vehicle],
-             condition=IfCondition(use_fusion)),
+        # route_guide も _tunable_nodes (route_file の切替を受ける)
         Node(package='minicar_control', executable='path_follow_controller.py',
              name='path_follow_controller', output='screen',
              parameters=[plan_params, profile_params, plan_vehicle],
              condition=IfCondition(use_fusion)),
         # 弧長刻み MPPI (台帳 v2 の唯一の追従器)。behavior.yaml の use_mppi が
         # true のとき BT がこれを選び、不健全時は path_follow に縮退する。
-        Node(package='minicar_control', executable='mppi_controller.py',
-             name='mppi_controller', output='screen',
-             parameters=[plan_params, profile_params, plan_vehicle],
-             condition=IfCondition(use_fusion)),
         # 判断層: 幅ゲート。決勝 (MODE_FINAL) のみ着手し、横オフセット 1 本を
         # /overtake/offset で MPPI へ渡す。
         Node(package='minicar_planning', executable='overtake_gate.py',
@@ -232,10 +231,6 @@ def generate_launch_description():
              remappings=[('/camera/brightness', cam_topic('/camera/brightness'))]),
 
         # 制御は本物
-        Node(package='minicar_control', executable='cmd_arbiter.py',
-             name='cmd_arbiter', output='screen', parameters=[ctrl_params, control_profile_params]),
-        Node(package='minicar_control', executable='lane_follow_controller.py',
-             name='lane_follow_controller', output='screen', parameters=[ctrl_params]),
         Node(package='minicar_control', executable='wall_follow_controller.py',
              name='wall_follow_controller', output='screen', parameters=[ctrl_params]),
         Node(package='minicar_control', executable='recovery_controller.py',
@@ -260,7 +255,8 @@ def generate_launch_description():
              parameters=[os.path.join(
                  get_package_share_directory('minicar_localization'),
                  'config', 'localization.yaml'),
-                 {'lap_length_m': 28.3}]),
+                 {'lap_length_m': ParameterValue(
+                     LaunchConfiguration('lap_length_m'), value_type=float)}]),
 
         # 意思決定は本物
         Node(package='minicar_behavior', executable='race_manager.py',
@@ -274,6 +270,64 @@ def generate_launch_description():
                                           LaunchConfiguration('final_duration_s'), value_type=float)}]),
         OpaqueFunction(function=_bt_node),
     ])
+
+
+def _tunable_nodes(context):
+    """実機の race.launch.py の切替 (v_max / use_mag / rpm_model / use_accel_speed / reloc_enable) を受けるノード。
+
+    引数が既定のままなら、これまでの sim と同じパラメータで起動する。
+    """
+    cfg = context.launch_configurations
+    share = get_package_share_directory
+    prof = cfg.get('profile', 'safe').strip() or 'safe'
+    veh = cfg.get('vehicle', 'm05').strip() or 'm05'
+    plan_dir = os.path.join(share('minicar_planning'), 'config')
+    ctrl_dir = os.path.join(share('minicar_control'), 'config')
+    fus_dir = os.path.join(share('minicar_fusion'), 'config')
+    plan = [os.path.join(plan_dir, 'planning.yaml'), os.path.join(plan_dir, f'planning_{prof}.yaml'),
+            os.path.join(plan_dir, f'vehicle_{veh}.yaml')]
+    ctrl_params = os.path.join(ctrl_dir, 'control.yaml')
+
+    def flag(name, default):
+        return cfg.get(name, default).strip().lower() in ('true', '1', 'yes')
+
+    v = cfg.get('v_max', '').strip()
+    v_over = {'v_max': float(v)} if v else {}
+    plan_over = {'v_max': float(v), 'v_max_straight': float(v)} if v else {}
+    arb_over = {'max_speed_mps': float(v)} if v else {}
+    for arg, name in (('ff_gain', 'throttle_ff_gain'), ('ff_offset', 'throttle_ff_offset')):
+        if cfg.get(arg, '').strip():
+            arb_over[name] = float(cfg[arg])
+    rf = cfg.get('route_file', '').strip()      # 空なら planning.yaml / profile の値
+    rpm_model = flag('rpm_model', 'false')
+    fus_over = {'use_magnetometer': flag('use_mag', 'true'),
+                'use_accel_speed': flag('use_accel_speed', 'true'),
+                'reloc_enable': flag('reloc_enable', 'true'),
+                'stall_flag': rpm_model,
+                'zero_wheel_stop_s': 1.0 if rpm_model else 0.0}
+    nodes = [
+        Node(package='minicar_control', executable='cmd_arbiter.py',
+             name='cmd_arbiter', output='screen',
+             parameters=[ctrl_params, os.path.join(ctrl_dir, f'control_{prof}.yaml'), arb_over]),
+        Node(package='minicar_control', executable='lane_follow_controller.py',
+             name='lane_follow_controller', output='screen', parameters=[ctrl_params, v_over]),
+    ]
+    if flag('fusion', 'true'):
+        nodes += [
+            Node(package='minicar_fusion', executable='sensor_fusion.py',
+                 name='sensor_fusion', output='screen',
+                 parameters=[os.path.join(fus_dir, 'fusion.yaml'),
+                             os.path.join(fus_dir, f'fusion_{prof}.yaml'), fus_over]),
+            Node(package='minicar_planning', executable='route_guide.py',
+                 name='route_guide', output='screen',
+                 parameters=plan + [{'route_name': 'shortcut' if flag('use_shortcut', 'true') else 'outer'},
+                                    {'route_file': rf} if rf else {}]),
+            Node(package='minicar_planning', executable='local_planner.py',
+                 name='local_planner', output='screen', parameters=plan + [plan_over]),
+            Node(package='minicar_control', executable='mppi_controller.py',
+                 name='mppi_controller', output='screen', parameters=plan + [v_over]),
+        ]
+    return nodes
 
 
 def _localization(context):

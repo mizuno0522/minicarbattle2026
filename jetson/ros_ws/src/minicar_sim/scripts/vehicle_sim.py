@@ -112,6 +112,21 @@ class VehicleSim(Node):
         self.declare_parameter('throttle_deadband_rev', 0.0)
         self.declare_parameter('throttle_deadband_fwd', 0.0)
         self.declare_parameter('wheel_pulse_coast', False)
+        # 実機 10/10 夕の構成 (RPM センサなし、✎ 2026-10-10): rpm_model が True なら arduino_bridge.py と同じく
+        #   前進のスロットルを rpm_model_max_throttle で頭打ちにし、車輪の距離は実際の回転ではなくスロットルからの見積もり
+        #   (前進 v=10*(thr-0.075)、後退 v=1.5*(|thr|-0.08)、一次遅れ 0.3 s) を出す。壁で止まっても見積もりは進む
+        #   throttle_map: linear (既定、スロットル x max_speed_mps) / real (実機 10/10 の床の実測と同じ式で目標速度を決める)
+        self.declare_parameter('rpm_model', False)
+        self.declare_parameter('rpm_model_max_throttle', 0.16)
+        self.declare_parameter('throttle_map', 'linear')
+        # throttle_map: real のときの車の実際の速度 v = gain * (thr - offset)、上限 real_v_max。
+        # 見積もり (rpm_model_fwd_*、arduino_bridge.py の同名のパラメータ) と違えると「見積もりが外れた車」になる
+        self.declare_parameter('real_fwd_gain', 10.0)
+        self.declare_parameter('real_fwd_offset', 0.075)
+        self.declare_parameter('real_v_max', 1.2)
+        self.declare_parameter('rpm_model_fwd_gain', 10.0)
+        self.declare_parameter('rpm_model_fwd_offset', 0.075)
+        self.declare_parameter('rpm_model_v_max', 1.2)
         self.declare_parameter('range_flaky', '')
         self.declare_parameter('range_drop_p', 0.0)
         self.declare_parameter('range_ghost_p', 0.0)
@@ -330,6 +345,13 @@ class VehicleSim(Node):
         self.db_rev = float(p('throttle_deadband_rev').value)
         self.db_fwd = float(p('throttle_deadband_fwd').value)
         self.pulse_coast = bool(p('wheel_pulse_coast').value)
+        self.rpm_model = bool(p('rpm_model').value)
+        self.rpm_model_max_thr = float(p('rpm_model_max_throttle').value)
+        self.throttle_map = str(p('throttle_map').value)
+        self.real_map = tuple(float(p(k).value) for k in ('real_fwd_gain', 'real_fwd_offset', 'real_v_max'))
+        self.model_map = tuple(float(p(k).value) for k in
+                               ('rpm_model_fwd_gain', 'rpm_model_fwd_offset', 'rpm_model_v_max'))
+        self._model_v = 0.0
         self._flaky = tuple(x for x in str(p('range_flaky').value).split(',') if x)
         self._drop_p = float(p('range_drop_p').value)
         self._ghost_p = float(p('range_ghost_p').value)
@@ -1169,10 +1191,22 @@ class VehicleSim(Node):
             self.cmd_throttle = 0.0
             self.get_logger().warn(f'指令が {self.cmd_timeout:.1f} s 来ない: スロットルを 0 に (失効)')
         thr_eff = self.cmd_throttle
+        if self.rpm_model:
+            thr_eff = min(thr_eff, self.rpm_model_max_thr)
+        # arduino_bridge.py の rpm_model と同じ式 (実機 10/10 の床の実測)
+        thr_real = thr_eff if self.armed else 0.0
+        if thr_real > 0.0:
+            v_real = max(0.0, min(self.real_map[2], self.real_map[0] * (thr_real - self.real_map[1])))
+            v_model = max(0.0, min(self.model_map[2], self.model_map[0] * (thr_real - self.model_map[1])))
+        else:
+            v_real = v_model = -max(0.0, min(0.6, 1.5 * (-thr_real - 0.08)))
+        self._model_v += min(1.0, dt / 0.3) * (v_model - self._model_v)
         db = self.db_rev if thr_eff < 0.0 else self.db_fwd
         if db > 0.0:
             thr_eff = 0.0 if abs(thr_eff) < db else math.copysign((abs(thr_eff) - db) / (1.0 - db), thr_eff)
         target_v = 0.0 if not self.armed else thr_eff * self.max_speed
+        if self.throttle_map == 'real':
+            target_v = v_real
         if stuck:
             target_v = 0.0
 
@@ -1193,6 +1227,8 @@ class VehicleSim(Node):
                 ds_wheel = ds_ground / max(1e-6, (1.0 - slip))
 
         self.distance += abs(ds_ground)
+        if self.rpm_model:
+            ds_wheel = self._model_v * dt          # パルスは無い。スロットルからの見積もりだけ
         self._ds_wheel_pending = ds_wheel
         self._gimmick = gim
         self._slip = slip

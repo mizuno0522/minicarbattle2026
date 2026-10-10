@@ -48,6 +48,10 @@ def _nodes(context):
 
     cap = _speed_cap(context)
     arb_over = {'max_speed_mps': cap['max_speed_mps']} if cap else {}
+    # 見込みのスロットルを実機の ESC の式に合わせる (空なら control.yaml の値)
+    for arg, name in (('ff_gain', 'throttle_ff_gain'), ('ff_offset', 'throttle_ff_offset')):
+        if context.launch_configurations.get(arg, '').strip():
+            arb_over[name] = float(context.launch_configurations[arg])
     v_over = {'v_max': cap['v_max']} if cap else {}
 
     return [
@@ -100,6 +104,9 @@ def generate_launch_description():
         DeclareLaunchArgument('vehicle', default_value='m05', description='車両 m05|tt02'),
         DeclareLaunchArgument('profile', default_value='safe',
                               description='予選構成 safe|attack (planning_<profile>.yaml を重ねる)'),
+        DeclareLaunchArgument('ff_gain', default_value='',
+                              description='見込みのスロットル = ff_offset + 速度 * ff_gain (空なら control.yaml の値)'),
+        DeclareLaunchArgument('ff_offset', default_value=''),
         DeclareLaunchArgument('v_max', default_value='',
                               description='速度上限 [m/s] の一括上書き。空なら yaml のまま '
                                           '(cmd_arbiter.max_speed_mps と各追従器の v_max)'),

@@ -54,6 +54,10 @@ class CmdArbiter(Node):
         self.declare_parameter('speed_ki', 0.55)
         self.declare_parameter('speed_i_limit', 0.35)
         self.declare_parameter('throttle_ff_gain', 0.45)   # throttle = speed * gain
+        # 前進の見込みのスロットル = offset + speed * gain (✎ 2026-10-11)。実機の ESC は v = g * (thr - off) なので
+        # gain = 1/g、offset = off にすると見込みだけで目標の速度になる (tools/calib/throttle_speed_lidar.py の結果)。
+        # 既定の 0.45・0 は実機の式 (10 * (thr - 0.075)) に対して 0.4 m/s の目標で 1.05 m/s ぶんのスロットルを出す
+        self.declare_parameter('throttle_ff_offset', 0.0)
         self.declare_parameter('min_throttle_to_move', 0.10)
         self.declare_parameter('max_throttle', 0.85)
         self.declare_parameter('max_reverse_throttle', 0.35)
@@ -99,6 +103,7 @@ class CmdArbiter(Node):
         self.ki = float(p('speed_ki').value)
         self.i_limit = float(p('speed_i_limit').value)
         self.ff_gain = float(p('throttle_ff_gain').value)
+        self.ff_offset = float(p('throttle_ff_offset').value)
         self.min_thr = float(p('min_throttle_to_move').value)
         self.max_thr = float(p('max_throttle').value)
         self.max_rev = float(p('max_reverse_throttle').value)
@@ -294,7 +299,7 @@ class CmdArbiter(Node):
     # =================================================================
     def _speed_to_throttle(self, target, dt):
         """フィードフォワード + PI。ESC は開ループなので実速度で補正する。"""
-        ff = target * self.ff_gain
+        ff = target * self.ff_gain + (self.ff_offset if target > 1e-3 else 0.0)
 
         err = target - self._measured_speed()
         self.speed_i += err * dt

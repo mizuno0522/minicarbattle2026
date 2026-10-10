@@ -150,6 +150,11 @@ def generate_launch_description():
         DeclareLaunchArgument('v_max', default_value='',
                               description='速度上限 [m/s] の一括上書き (例 0.6)。'
                                           '空なら各 yaml の値'),
+        # 速度制御の見込みのスロットル = ff_offset + 速度 * ff_gain。空なら control.yaml (0.45・0)。
+        # 実機の ESC は v = 10 * (thr - 0.075) (2026-10-10 の床、低速だけの実測) なので、合わせるなら ff_gain:=0.10 ff_offset:=0.075。
+        # 既定のままだと 0.4 m/s の目標に 1.05 m/s ぶん、0.6 m/s の目標に 1.95 m/s ぶんのスロットルを見込みで出す
+        DeclareLaunchArgument('ff_gain', default_value=''),
+        DeclareLaunchArgument('ff_offset', default_value=''),
         DeclareLaunchArgument('record', default_value='true',
                               description='rosbag でデバッグ録画する (台帳 C5)'),
         DeclareLaunchArgument('bag_dir', default_value='~/bags',
@@ -169,15 +174,17 @@ def generate_launch_description():
         include(hw, 'lidar.launch.py', {'lidar_ip': lidar_ip},
                 condition=IfCondition(use_lidar)),
 
-        # スタート位置 (地図座標)。L1 の中心 y = 1.21 m で東向き。
-        # 1 は実測 (2026-10-10): 床の写り込みを除いた P1 のスキャン照合が 2.41 m (適合度 0.88)。
-        # 1 駐車枠ぶんずれた 3.62 m も同点だが、走行の録画で駐車枠の東端が 2.4〜2.7 m 始まりの側に合う。
-        # 図面のラベル枠 (250) とも合う。
-        # ★ 2 / 3 は未実測 (ユーザー目視で P1→P3 が約 2.5 m なので 1 枠 1.24 m 間隔と仮定)
+        # スタート位置 (地図座標)。L1 の中心 y = 1.21 m で東向き。図面どおり 2.50 / 4.30 / 6.10 (1.80 m 間隔)。
+        # LiDAR だけの裏付け (2026-10-10、車輪の距離を使わない):
+        #   P1: 床の写り込みを除いたスキャン照合 2.41 m (適合度 0.88)
+        #   P2: 待機中の地図照合 4.06〜4.10 m (適合度 0.81)、正面の距離 5.57 m は地図で x = 4.30 (y 0.95)〜4.54 (y 1.21)
+        # ★ 10/10 の午後〜夕に使った 3.65 / 5.45 / 7.25 (+1.15 m) は誤り。「角が見えた時刻から車輪の距離ぶん戻る」
+        #    逆算で出した値で、その車輪の距離が短く出ていた (同じ走行で v_max 0.6 に対し実際は約 1.4 m/s)。
+        #    毎回 1.1〜1.3 m 東にずれた初期位置を与え、地図照合がそれを戻す、を繰り返していた。P3 は未確認
         include(loc, 'localization.launch.py', {
             'start_x': PythonExpression(["'", LaunchConfiguration('start_x'), "' or ",
-                                         "{'1': '3.65', '2': '5.45', '3': '7.25'}.get('",
-                                         start_lane, "', '3.65')"]),
+                                         "{'1': '2.50', '2': '4.30', '3': '6.10'}.get('",
+                                         start_lane, "', '2.50')"]),
             'start_y': LaunchConfiguration('start_y'),
             'start_yaw': LaunchConfiguration('start_yaw')}),
         # 予選ではカメラはデバッグ録画だけで走行に使わない (設計記録 C5・ユーザー方針 2026-09-28)。
@@ -213,6 +220,8 @@ def generate_launch_description():
         include(ctrl, 'control.launch.py', {'use_parking': use_parking,
                                             'use_planner': use_fusion,
                                             'v_max': v_max,
+                                            'ff_gain': LaunchConfiguration('ff_gain'),
+                                            'ff_offset': LaunchConfiguration('ff_offset'),
                                             'profile': LaunchConfiguration('profile'),
                                             'vehicle': LaunchConfiguration('vehicle')}),
         include(beh, 'behavior.launch.py', {'vehicle': LaunchConfiguration('vehicle'),
