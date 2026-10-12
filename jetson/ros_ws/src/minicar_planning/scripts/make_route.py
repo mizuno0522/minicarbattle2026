@@ -444,8 +444,43 @@ def add_arrow_branch(path):
     print(f"shortcut_arrow_left: {len(br)}点 全長 {seg.sum():.2f}m 壁までの最小距離 {min_wall_clearance(br):.3f}m")
 
 
+# --- ④滑り板の上を回る外周 (✎ 2026-10-11 実機) ---
+# 'outer' は滑り板を避けて板と東の壁の間 (幅 0.85 m) を鋭く 2 回曲がる。実機の 2.4 m/s の周でここが膨らみ
+# (北の壁まで約 0.1 m)、壁の前で止まって後退も出た。ユーザー目視では板に乗っても滑らずに抜けていたので、
+# L3/L4 仕切りの先端を半径 1.0 m の半円で回る 'outer_plate' を足す (実機の最小半径は約 1.0 m)。
+PLATE_ARC_C = (8.35, 4.75)          # 半円の中心。仕切りの先端 (8.10, 4.70) から 0.25 m 東
+PLATE_ARC_R = 1.0
+PLATE_BLEND_X = 6.80                # ここから東で 'outer' を離れ、ここで戻る
+
+
+def add_plate_route(path):
+    with open(path) as f:
+        head = ''.join(ln for ln in f if ln.startswith('#'))
+    with open(path) as f:
+        data = yaml.safe_load(f)
+    pts = [(float(x), float(y)) for x, y in data['outer']['waypoints']]
+    cx, cy = PLATE_ARC_C
+    i0 = next(i for i, (x, y) in enumerate(pts) if 3.6 < y < 4.4 and x > PLATE_BLEND_X and pts[i - 1][0] < x)
+    i1 = next(i for i, (x, y) in enumerate(pts) if i > i0 and y > 5.3 and x < PLATE_BLEND_X)
+    y_in, y_out = cy - PLATE_ARC_R, cy + PLATE_ARC_R
+    mid = (_blend(pts[i0], (cx, y_in)) + _arc((cx, cy), PLATE_ARC_R, -math.pi / 2, math.pi / 2)
+           + _blend((cx, y_out), pts[i1]))
+    out = resample(smooth(resample(pts[:i0] + mid + pts[i1 + 1:], 0.06), iters=10, w=0.2), 0.06)
+    seg = np.hypot(*(np.diff(np.asarray(out), axis=0)).T)
+    data['outer_plate'] = dict(waypoints=[[round(x, 3), round(y, 3)] for x, y in out],
+                               total_length_m=round(float(seg.sum()), 3),
+                               width_m=data['outer']['width_m'])
+    with open(path, 'w') as f:
+        f.write(head)
+        yaml.safe_dump(data, f, sort_keys=False, default_flow_style=None)
+    print(f"outer_plate: {len(out)}点 全長 {seg.sum():.2f}m (outer {data['outer']['total_length_m']:.2f}m) "
+          f"壁までの最小距離 {min_wall_clearance(out):.3f}m")
+
+
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument('--add-plate-route', default='',
+                    help="仕上がった route.yaml に ④滑り板の上を回る外周 (outer_plate) を書き足して終わる")
     ap.add_argument('--out', default=OUT)
     ap.add_argument('--plot', default='')
     ap.add_argument('--add-arrow-branch', default='',
@@ -453,6 +488,9 @@ def main():
     a = ap.parse_args()
     if a.add_arrow_branch:
         add_arrow_branch(a.add_arrow_branch)
+        return
+    if a.add_plate_route:
+        add_plate_route(a.add_plate_route)
         return
 
     data = {}

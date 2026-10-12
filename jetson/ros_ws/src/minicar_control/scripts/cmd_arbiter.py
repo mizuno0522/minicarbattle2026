@@ -20,6 +20,7 @@ import time
 
 import rclpy
 import minicar_common.rclpy_lean  # noqa: F401  QoS イベントを作らない (rclpy の CPU 対策)
+from minicar_common import live_params
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy
 
@@ -53,14 +54,40 @@ class CmdArbiter(Node):
         self.declare_parameter('speed_i_reset_on_brake', False)
         self.declare_parameter('speed_ki', 0.55)
         self.declare_parameter('speed_i_limit', 0.35)
+        # 停止指令 (目標 0) のとき、まだ前へ走っていればブレーキを掛ける [スロットル/(m/s)]。0 = 掛けない (従来どおり中立)。
+        # 実機 2026-10-11: 2.8 m/s で目標 0 になっても中立の惰行 (約 1 m/s^2) のままで、角を曲がりきれず壁に当たった
+        self.declare_parameter('stop_brake_gain', 0.0)
+        self.declare_parameter('stop_brake_min_speed_mps', 0.4)
+        # ニュートラルブレーキ (ESC に設定が無いのでここで作る)。前進中に駆動が要らなくなったら (スロットル <= 0)
+        # 中立で流さず、少なくともこの強さのブレーキをかける。0 で無効。stop_brake_min_speed_mps より遅いときはかけない
+        self.declare_parameter('coast_brake', 0.0)
+        # 負のスロットルを続けてよい時間。FW は回転センサなしで 1.2 秒続くと後退の駆動へ切り替えるので、
+        # その前に 0.15 秒だけ中立を挟んでやり直す (前進の指令のときだけ)
+        self.declare_parameter('brake_hold_max_s', 1.0)
+        # /run が false になった (周回の終わり・監視の停止) ときのブレーキの強さ。0 で無効 (中立へ戻すだけ)。
+        # 2026-10-12 実機: 中立の惰行で 2.3 m 以上流れて壁に当たった。走っていれば brake_hold_max_s までブレーキをかける
+        self.declare_parameter('halt_brake', 0.0)
+        # 止まった所からの動き出し。目標速度があるのに実速度がほぼ 0 のまま 0.2 秒を超えたら、スロットルをこの率 [1/s] で
+        # 足していく (上乗せは breakaway_max まで)。0 で無効。2026-10-12 実機: 角で全開ブレーキ → 完全停止の後、
+        # 目標 0.3〜0.4 m/s の見込みスロットル +0.10 では舵を切った状態 (芝・カーペットとも) から動き出せず、そのまま止まり続けた
+        # 目標速度の上がり方の上限 [m/s2]。0 で無効 (目標が跳べばスロットルも跳ぶ)。角の出口で目標が 1.3 → 3.4 m/s に跳び、
+        # 舵がまだ残っているうちに全開になって直線の入口でふらつく (2026-10-12 実機、ユーザー指摘「直線の加速が急すぎる？」)。
+        # 下げる向き (減速) は制限しない
+        self.declare_parameter('accel_limit_mps2', 0.0)
+        self.declare_parameter('breakaway_ramp_per_s', 0.0)
+        self.declare_parameter('breakaway_max', 0.15)
         self.declare_parameter('throttle_ff_gain', 0.45)   # throttle = speed * gain
         # 前進の見込みのスロットル = offset + speed * gain (✎ 2026-10-11)。実機の ESC は v = g * (thr - off) なので
         # gain = 1/g、offset = off にすると見込みだけで目標の速度になる (tools/calib/throttle_speed_lidar.py の結果)。
         # 既定の 0.45・0 は実機の式 (10 * (thr - 0.075)) に対して 0.4 m/s の目標で 1.05 m/s ぶんのスロットルを出す
         self.declare_parameter('throttle_ff_offset', 0.0)
+        # 後退側の切片。実機の ESC (TBLE-04SR) は後退が弱く、-0.26〜-0.30 では床で動き出さないことがある
+        self.declare_parameter('throttle_ff_offset_reverse', 0.0)
         self.declare_parameter('min_throttle_to_move', 0.10)
         self.declare_parameter('max_throttle', 0.85)
         self.declare_parameter('max_reverse_throttle', 0.35)
+        # 前進中のブレーキの上限 (0 なら max_reverse_throttle と同じ)。後退の上限とは別に持つ
+        self.declare_parameter('max_brake_throttle', 0.0)
 
         # --- スルーレート ---
         self.declare_parameter('steer_slew_per_s', 6.0)     # [1/s]
@@ -98,15 +125,41 @@ class CmdArbiter(Node):
         self.kp = float(p('speed_kp').value)
         _kpb = float(p('speed_kp_brake').value)
         self.kp_brake = self.kp if _kpb < 0.0 else _kpb
+        # 走行中に変えられる値 (tune.py)
+        live_params.attach(self, {
+            'max_speed_mps': lambda v: setattr(self, 'max_speed', v),
+            'speed_kp': lambda v: setattr(self, 'kp', v),
+            'speed_kp_brake': lambda v: setattr(self, 'kp_brake', v),
+            'speed_ki': lambda v: setattr(self, 'ki', v),
+            'stop_brake_gain': lambda v: setattr(self, 'stop_brake_gain', v),
+            'coast_brake': lambda v: setattr(self, 'coast_brake', max(0.0, min(1.0, v))),
+            'breakaway_ramp_per_s': lambda v: setattr(self, 'breakaway_ramp', max(0.0, v)),
+            'accel_limit_mps2': lambda v: setattr(self, 'accel_limit', max(0.0, v)),
+            'breakaway_max': lambda v: setattr(self, 'breakaway_max', max(0.0, min(0.4, v)))})
         self.brake_db = float(p('speed_brake_deadband').value)
         self.i_reset_brake = bool(p('speed_i_reset_on_brake').value)
         self.ki = float(p('speed_ki').value)
         self.i_limit = float(p('speed_i_limit').value)
+        self.stop_brake_gain = float(p('stop_brake_gain').value)
+        self.stop_brake_min_v = float(p('stop_brake_min_speed_mps').value)
+        self.coast_brake = max(0.0, min(1.0, float(p('coast_brake').value)))
+        self.brake_hold_max = float(p('brake_hold_max_s').value)
+        self.halt_brake = max(0.0, min(1.0, float(p('halt_brake').value)))
+        self._halt_t = None        # /run が false になった時刻
+        self.breakaway_ramp = float(p('breakaway_ramp_per_s').value)
+        self.accel_limit = float(p('accel_limit_mps2').value)
+        self._tgt_ramp = 0.0
+        self.breakaway_max = float(p('breakaway_max').value)
+        self._still_t = 0.0        # 目標があるのに止まっている時間
+        self._brake_t = 0.0        # 負のスロットルが続いている時間
+        self._brake_rest = 0.0     # 中立を挟む残り時間
         self.ff_gain = float(p('throttle_ff_gain').value)
         self.ff_offset = float(p('throttle_ff_offset').value)
+        self.ff_offset_rev = float(p('throttle_ff_offset_reverse').value)
         self.min_thr = float(p('min_throttle_to_move').value)
         self.max_thr = float(p('max_throttle').value)
         self.max_rev = float(p('max_reverse_throttle').value)
+        self.max_brake = float(p('max_brake_throttle').value)
         self.steer_slew = float(p('steer_slew_per_s').value)
         self.thr_slew = float(p('throttle_slew_per_s').value)
         self.brake_slew = float(p('brake_slew_per_s').value)
@@ -174,6 +227,8 @@ class CmdArbiter(Node):
     def cb_run(self, msg: Bool):
         if msg.data != self.run_enabled:
             self.get_logger().info(f"/run = {msg.data}")
+        if self.run_enabled and not msg.data:
+            self._halt_t = time.monotonic()
         self.run_enabled = bool(msg.data)
         if not self.run_enabled:
             self.speed_i = 0.0
@@ -237,10 +292,19 @@ class CmdArbiter(Node):
 
         # --- 停止条件 ---
         if not self.run_enabled or cmd is None:
-            self._decay_to_neutral(dt)
+            halting = (not self.run_enabled and self.halt_brake > 0.0 and self._halt_t is not None
+                       and time.monotonic() - self._halt_t < self.brake_hold_max
+                       and self._measured_speed() > self.stop_brake_min_v)
+            if halting:
+                self.out_throttle = self._slew(self.out_throttle, -self.halt_brake, self.brake_slew * dt)
+                self.out_steer = self._slew(self.out_steer, 0.0, self.steer_slew * dt)
+            else:
+                if not self.run_enabled and self._halt_t is not None and self._measured_speed() <= self.stop_brake_min_v:
+                    self._halt_t = None
+                self._decay_to_neutral(dt)
             out.steer_norm = self.out_steer
             out.throttle_norm = self.out_throttle
-            out.disarm = (not self.run_enabled) and abs(self.out_throttle) < 0.02
+            out.disarm = (not self.run_enabled) and not halting and abs(self.out_throttle) < 0.02
             self._publish_out(out)
             self._publish_debug('<none>' if cmd is None else cmd.source, 0.0)
             return
@@ -263,6 +327,14 @@ class CmdArbiter(Node):
         else:
             speed_target = max(-self.max_speed, min(self.max_speed, cmd.speed_mps))
             speed_target = self._apply_front_limit(speed_target, cmd.source)
+            if self.accel_limit > 0.0 and speed_target > 0.0:
+                if speed_target > self._tgt_ramp:
+                    self._tgt_ramp = min(speed_target, max(self._tgt_ramp, self._measured_speed()) + self.accel_limit * dt)
+                else:
+                    self._tgt_ramp = speed_target
+                speed_target = self._tgt_ramp
+            else:
+                self._tgt_ramp = max(0.0, speed_target)
             target_thr = self._speed_to_throttle(speed_target, dt)
 
         if cmd.brake:
@@ -279,7 +351,8 @@ class CmdArbiter(Node):
         if target_thr > 0.0:
             target_thr = min(target_thr, self.max_thr)
         else:
-            target_thr = max(target_thr, -self.max_rev)
+            braking = self.max_brake > 0.0 and speed_target >= 0.0 and self._measured_speed() > 0.3
+            target_thr = max(target_thr, -(self.max_brake if braking else self.max_rev))
 
         # --- スルーレート制限 ---
         # 減速側は速く反応させないと衝突を避けられない
@@ -299,7 +372,8 @@ class CmdArbiter(Node):
     # =================================================================
     def _speed_to_throttle(self, target, dt):
         """フィードフォワード + PI。ESC は開ループなので実速度で補正する。"""
-        ff = target * self.ff_gain + (self.ff_offset if target > 1e-3 else 0.0)
+        ff = target * self.ff_gain + (self.ff_offset if target > 1e-3 else
+                                      -self.ff_offset_rev if target < -1e-3 else 0.0)
 
         err = target - self._measured_speed()
         self.speed_i += err * dt
@@ -318,7 +392,33 @@ class CmdArbiter(Node):
         # 停止指令のときは積分項ごとゼロにする (クリープ防止)
         if abs(target) < 1e-3:
             self.speed_i = 0.0
+            v = self._measured_speed()
+            if self.stop_brake_gain > 0.0 and v > self.stop_brake_min_v:
+                return -max(self.min_thr, self.stop_brake_gain * v)
             return 0.0
+
+        if self.breakaway_ramp > 0.0:
+            if target > 0.15 and abs(self._measured_speed()) < 0.08:
+                self._still_t += dt
+                if self._still_t > 0.2:
+                    thr = max(thr, 0.0) + min(self.breakaway_max, self.breakaway_ramp * (self._still_t - 0.2))
+            else:
+                self._still_t = 0.0
+        if (self.coast_brake > 0.0 and target > 1e-3 and thr <= 0.0
+                and self._measured_speed() > self.stop_brake_min_v):
+            thr = min(thr, -self.coast_brake)
+        if target > 1e-3 and self.brake_hold_max > 0.0:
+            if self._brake_rest > 0.0:
+                self._brake_rest -= dt
+                thr = max(thr, 0.0)
+            elif thr < 0.0:
+                self._brake_t += dt
+                if self._brake_t >= self.brake_hold_max:
+                    self._brake_t = 0.0
+                    self._brake_rest = 0.15
+                    thr = 0.0
+            else:
+                self._brake_t = 0.0
 
         # デッドバンド以下では動かないので最低スロットルを保証する
         if 0.0 < thr < self.min_thr:

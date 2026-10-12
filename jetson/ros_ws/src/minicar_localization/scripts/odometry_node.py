@@ -20,6 +20,7 @@ import math
 
 import rclpy
 import minicar_common.rclpy_lean  # noqa: F401  QoS イベントを作らない (rclpy の CPU 対策)
+from minicar_common import live_params
 from rclpy.node import Node
 from rclpy.qos import (QoSProfile, QoSDurabilityPolicy,
                        QoSHistoryPolicy, QoSReliabilityPolicy)
@@ -54,6 +55,7 @@ class OdometryNode(Node):
         self.declare_parameter('start_x', 0.0)
         self.declare_parameter('start_y', 0.0)
         self.declare_parameter('start_yaw', 0.0)
+        self.declare_parameter('start_live', True)    # 目印: この版は start_x を走行中に変えられる (start.sh が見る)
         self.declare_parameter('publish_rate_hz', 50.0)
         self.declare_parameter('vel_time_constant', 0.12)
         self.declare_parameter('publish_tf', True)
@@ -65,6 +67,11 @@ class OdometryNode(Node):
         self.x0 = float(p('start_x').value)
         self.y0 = float(p('start_y').value)
         self.yaw0 = float(p('start_yaw').value)
+        # スタート位置は走行中 (待機中) に変えられる。次の /odom/reset から効く (start.sh <形> <1|2|3>)
+        live_params.attach(self, {
+            'start_x': lambda v: setattr(self, 'x0', v),
+            'start_y': lambda v: setattr(self, 'y0', v),
+            'start_yaw': lambda v: setattr(self, 'yaw0', v)})
         self.tau_v = float(p('vel_time_constant').value)
         self.publish_tf = bool(p('publish_tf').value)
         self.comp_slip = bool(p('compensate_slip').value)

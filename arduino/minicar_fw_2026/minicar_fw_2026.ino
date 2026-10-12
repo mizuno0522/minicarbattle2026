@@ -30,6 +30,7 @@
  *  マウントの陰で見えないため FW 側で合わせる。プロトコル上の意味
  *  (1500us より長い = 前進) は変えていないので Jetson 側は変更不要。
  *
+ *  v3.6: 回転センサなしの構成で、走行中のブレーキが 0.1 秒で後退の駆動に変わっていたのを直した (2026-10-11)。
  *  v3.5 で後退シーケンスを「ブレーキ → 中立 → 後退」に直した (2026-10-01)。
  *  TBLE-04SR は前進のあとの最初の後退指令をブレーキとして扱い、中立へ戻して
  *  からもう一度出さないと後退しない。v3.4 までの「中立を 120ms 挟むだけ」
@@ -73,7 +74,7 @@
 
 // ============================ 設定 ==================================
 
-#define FW_VERSION            0x0350   // v3.5 (後退は ブレーキ→中立→後退 の 2 度押し)
+#define FW_VERSION            0x0360   // v3.6 (回転センサが無いときは走行中のブレーキを後退に変えない)
 
 // --- ピン定義 ---
 // ToF の XSHUT。配列の並びは TOF_* の index と一致させること。
@@ -121,6 +122,10 @@ static const uint16_t STATUS_PERIOD_MS = 200;  // 5Hz
 // 続ける。走行中の負のスロットルは減速の指令でもあるので、止まる前に
 // 後退へ切り替えない。RPM が取れない・止まらない場合は MAX で先へ進む。
 static const uint16_t REVERSE_BRAKE_MIN_MS = 100;
+// 回転センサのパルスを一度も見ていない (センサなし) ときは「止まった」が分からない。v3.5 までは常に止まった扱いで、
+// 走行中のブレーキが 0.1 秒で打ち切られ 中立 → 後退の駆動 (出力 50%) に変わっていた (2026-10-11、-0.60 で 1.4〜1.8 m/s²)。
+// センサなしではこの時間はブレーキのまま保つ (今日の走行のブレーキ区間は最長 0.82 秒)。
+static const uint16_t REVERSE_BRAKE_NO_RPM_MS = 1200;
 static const uint16_t REVERSE_BRAKE_MAX_MS = 2000;
 static const uint16_t REVERSE_STOPPED_MS   = 150;
 static const uint16_t REVERSE_NEUTRAL_MS   = 100;
@@ -222,6 +227,7 @@ static bool       sonar_r_ok      = false;  // 後方
 volatile uint32_t rpm_pulses = 0;
 static uint32_t   rpm_last_total = 0;
 static uint32_t   rpm_last_pulse_ms = 0;   // 最後にパルスを数えた時刻 (停止判定用)
+static bool       rpm_seen = false;        // 起動してからパルスを見たか (センサの有無)
 static bool       rpm_ok = false;
 
 // PCINT の前回状態 (PB0/PB3 を 1 つの ISR で判別するため)
@@ -420,7 +426,8 @@ static uint16_t sequenceThrottle(uint16_t desired_us, uint32_t now) {
         return desired_us;
       }
       uint32_t elapsed = now - esc_phase_start_ms;
-      bool stopped = (now - rpm_last_pulse_ms >= REVERSE_STOPPED_MS);
+      bool stopped = rpm_seen ? (now - rpm_last_pulse_ms >= REVERSE_STOPPED_MS)
+                              : (elapsed >= REVERSE_BRAKE_NO_RPM_MS);
       if ((elapsed >= REVERSE_BRAKE_MIN_MS && stopped) ||
           elapsed >= REVERSE_BRAKE_MAX_MS) {
         esc_phase = ESC_REV_NEUTRAL;
@@ -620,7 +627,7 @@ static void updateRpm(uint32_t now) {
 
   uint32_t delta = total - rpm_last_total;
   rpm_last_total = total;
-  if (delta > 0) rpm_last_pulse_ms = now;
+  if (delta > 0) { rpm_last_pulse_ms = now; rpm_seen = true; }
 
   rpm_ok = true;  // 停車中は 0 が正常値なので存在確認のみ
   sendFrame(CH_RPM, (uint16_t)(delta & 0xFFFF));

@@ -40,6 +40,13 @@ def generate_launch_description():
         DeclareLaunchArgument('use_accel_speed', default_value='true'),
         DeclareLaunchArgument('use_magnetometer', default_value='true',
                               description='false で地磁気を向きの補正に使わない (ジャイロ + 地図照合だけ)'),
+        DeclareLaunchArgument('use_keepout_areas', default_value='true',
+                              description='false で ④滑り板などの進入禁止の仮想の壁を置かない (板の上を通る経路 outer_plate 用)'),
+        DeclareLaunchArgument('scan_latency_s', default_value='0.0',
+                              description='スキャンが姿勢より古いぶん [s] (地図の壁の印だけ補正。実機 0.11)'),
+        DeclareLaunchArgument('map_wall_tol_m', default_value='0.12',
+                              description='地図の壁からこの距離までの点は壁とみなす (障害物の候補にしない)。'
+                                          '速いと壁が進行方向へずれて見える (1.8 m/s で約 0.2 m) ので実機は広げる'),
         DeclareLaunchArgument('stall_flag', default_value='false',
                               description='LiDAR で「止められている」を /fusion/stalled に出す (スタック判定用)'),
         DeclareLaunchArgument('stall_check', default_value='false',
@@ -55,6 +62,12 @@ def generate_launch_description():
                               LaunchConfiguration('use_accel_speed'), value_type=bool),
                           'use_magnetometer': ParameterValue(
                               LaunchConfiguration('use_magnetometer'), value_type=bool),
+                          'use_keepout_areas': ParameterValue(
+                              LaunchConfiguration('use_keepout_areas'), value_type=bool),
+                          'scan_latency_s': ParameterValue(
+                              LaunchConfiguration('scan_latency_s'), value_type=float),
+                          'map_wall_tol_m': ParameterValue(
+                              LaunchConfiguration('map_wall_tol_m'), value_type=float),
                           'reloc_enable': ParameterValue(
                               LaunchConfiguration('reloc_enable'), value_type=bool),
                           'zero_wheel_stop_s': ParameterValue(

@@ -38,6 +38,7 @@ import cv2
 
 import rclpy
 import minicar_common.rclpy_lean  # noqa: F401  QoS イベントを作らない (rclpy の CPU 対策)
+from minicar_common import live_params
 from std_msgs.msg import Bool, Float32, Float32MultiArray, Int8
 from nav_msgs.msg import OccupancyGrid, Path
 from geometry_msgs.msg import PoseStamped
@@ -82,6 +83,7 @@ class MppiController(ControllerBase):
         d('steer_scale', 2.4)
         d('steer_tau_s', 0.06)
         d('steer_realization', 1.0)
+        d('steer_realization_right', -1.0)   # 右だけ別の実現率 (負なら左右同じ)
         # --- 速度計画 (摩擦円と路面だけ。幾何の項は存在しない: M1) ---
         d('ay_limit', 8.20)           # planning.yaml の実測掃引値と揃える
         d('v_max', 3.0)
@@ -254,6 +256,7 @@ class MppiController(ControllerBase):
             max_steer_rad=float(g('max_steer_rad')),
             steer_tau_s=float(g('steer_tau_s')),
             steer_realization=float(g('steer_realization')),
+            steer_realization_right=float(g('steer_realization_right')),
             v_max_mps=float(g('v_max')),
         )
         for k in self.TUNABLE_CORE:
@@ -364,6 +367,21 @@ class MppiController(ControllerBase):
                 self.wide_pass_boxes.append((min(v[0], v[2]), min(v[1], v[3]), max(v[0], v[2]), max(v[1], v[3])))
         self.no_pass_ahead = float(g('avoid_no_pass_ahead_m'))
         self.no_pass_abort = float(g('avoid_no_pass_abort_m'))
+        # 走行中に変えられる値 (tune.py)。core_params は compute のたびに写しを取るので次の周期から効く
+        def _set_v_max(v):
+            self.v_max = v
+            self.core_params['v_max_mps'] = v
+        live_params.attach(self, {
+            'v_max': _set_v_max,
+            'ay_limit': lambda v: setattr(self, 'ay', v),
+            'decel': lambda v: setattr(self, 'decel', v),
+            'rollout_a_decel': lambda v: self.core_params.__setitem__('rollout_a_decel', v),
+            'rollout_a_accel': lambda v: self.core_params.__setitem__('rollout_a_accel', v),
+            'steer_tau_s': lambda v: self.core_params.__setitem__('steer_tau_s', v),
+            'steer_realization': lambda v: self.core_params.__setitem__('steer_realization', v),
+            'steer_realization_right': lambda v: self.core_params.__setitem__('steer_realization_right', v),
+            'w_head': lambda v: self.core_params.__setitem__('w_head', v),
+            'w_dsteer': lambda v: self.core_params.__setitem__('w_dsteer', v)})
         self._v_ref_now = self.v_max  # 障害物が無いときの目標速度 (compute で入れる)
         self.avoid_switch = int(g('avoid_switch_cycles'))
         self._want_n = 0               # 今の判断と違う判断が続いた周期数
@@ -651,7 +669,8 @@ class MppiController(ControllerBase):
         self.u_nom = res.u_nom
         # 実舵角の推定を 1 周期進める (次周期の初期状態)
         dt = 1.0 / 30.0
-        tgt = self.core_params['steer_realization'] * res.steer_rad
+        _rr = self.core_params['steer_realization_right']
+        tgt = (_rr if (res.steer_rad < 0.0 and _rr >= 0.0) else self.core_params['steer_realization']) * res.steer_rad
         self.steer_est += (tgt - self.steer_est) * min(
             1.0, dt / max(1e-3, self.core_params['steer_tau_s']))
 

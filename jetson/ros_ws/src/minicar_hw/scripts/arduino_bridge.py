@@ -19,6 +19,7 @@ import time
 
 import rclpy
 import minicar_common.rclpy_lean  # noqa: F401  QoS イベントを作らない (rclpy の CPU 対策)
+from minicar_common import live_params
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy
 
@@ -33,7 +34,7 @@ from minicar_msgs.msg import DriveCommand, VehicleStatus
 # 対応する FW: minicar_fw_2026.ino の FW_VERSION。
 # 古い FW (v3.0) は廃止した 0x19/0x1A も流してくるが、こちらは無視するので
 # 「後方45度 ToF が届かない」ではなく**バージョン不一致として警告**する。
-FW_VERSION_EXPECTED = 0x0350
+FW_VERSION_EXPECTED = 0x0360
 
 STX = 0x02
 ETX = 0x03
@@ -89,6 +90,9 @@ class ArduinoBridge(Node):
         self.declare_parameter('steer_center_us', 1500)
         self.declare_parameter('steer_left_us', 1900)    # steer_norm = +1.0
         self.declare_parameter('steer_right_us', 1100)   # steer_norm = -1.0
+        # 舵指令の上限 (リミッター)。換算 (us/steer_norm) は変えず、出す範囲だけを切る。
+        # サーボの端まで切るとリンクが噛み込む車体では、噛み込む手前の値にする
+        self.declare_parameter('steer_limit_norm', 1.0)
         self.declare_parameter('throttle_neutral_us', 1500)
         self.declare_parameter('throttle_max_us', 1900)  # throttle_norm = +1.0
         self.declare_parameter('throttle_min_us', 1100)  # throttle_norm = -1.0
@@ -114,6 +118,16 @@ class ArduinoBridge(Node):
         self.declare_parameter('rpm_model_fwd_gain', 10.0)
         self.declare_parameter('rpm_model_fwd_offset', 0.075)
         self.declare_parameter('rpm_model_v_max', 1.2)
+        # 見積もりの減速の上限 [m/s^2]。スロットルを抜いても実車はすぐには止まらない。一次遅れ 0.3 秒のまま落とすと
+        # 見積もりだけ先に遅くなり、速度制御がブレーキをやめて実車が速いまま角に入る (2026-10-11 の録画: 1.3 m/s から
+        # ほぼ中立で止まるまで約 2 秒 = 0.65〜0.9、惰行の実測 0.38)。ブレーキ (負のスロットル) の値は未実測の控えめな仮置き
+        self.declare_parameter('rpm_model_coast_decel', 0.6)
+        self.declare_parameter('rpm_model_brake_decel', 2.0)
+        # ブレーキ中の減速度をブレーキの強さに比例させる: coast + gain × |スロットル| (上限 brake_max)。0 なら従来どおり一定値。
+        # 2026-10-12 実機: ニュートラルブレーキ MAX (-1.0) で実際は 2.6〜4.0 m/s2 で減速するのに見積もりは 2.0 一定で、
+        # 角の進入のたびに見積もりの速度が実際より高く残り、位置の推定が先へ流れて壁際で頭打ち → 再位置決めの飛び
+        self.declare_parameter('rpm_model_brake_gain', 0.0)
+        self.declare_parameter('rpm_model_brake_max', 4.5)
         self.declare_parameter('publish_rate_hz', 100.0)
         # 使わない距離センサ (frame 名の頭、例 ['tof', 'sonar_front'])。不安定なセンサを外したのと同じにする
         # (出さない)。sim の 3 台戦で前の超音波と ToF は外してよく、後ろの超音波は駐車に要る (✎ 2026-10-07、
@@ -130,6 +144,9 @@ class ArduinoBridge(Node):
         self.steer_center = int(p('steer_center_us').value)
         self.steer_left = int(p('steer_left_us').value)
         self.steer_right = int(p('steer_right_us').value)
+        self.steer_limit = max(0.0, min(1.0, float(p('steer_limit_norm').value)))
+        if self.steer_limit < 1.0:
+            self.get_logger().warn(f'舵指令を ±{self.steer_limit:.2f} で切ります')
         self.thr_neutral = int(p('throttle_neutral_us').value)
         self.thr_max = int(p('throttle_max_us').value)
         self.thr_min = int(p('throttle_min_us').value)
@@ -142,6 +159,17 @@ class ArduinoBridge(Node):
         self.rpm_model_gain = float(p('rpm_model_fwd_gain').value)
         self.rpm_model_offset = float(p('rpm_model_fwd_offset').value)
         self.rpm_model_v_max = float(p('rpm_model_v_max').value)
+        self.rpm_model_coast_decel = float(p('rpm_model_coast_decel').value)
+        self.rpm_model_brake_decel = float(p('rpm_model_brake_decel').value)
+        self.rpm_model_brake_gain = float(p('rpm_model_brake_gain').value)
+        self.rpm_model_brake_max = float(p('rpm_model_brake_max').value)
+        # 走行中に変えられる値 (tune.py)。スロットル上限と見積もりの上限は組で上げる
+        live_params.attach(self, {
+            'rpm_model_max_throttle': lambda v: setattr(self, 'rpm_model_max_thr', v),
+            'rpm_model_v_max': lambda v: setattr(self, 'rpm_model_v_max', v),
+            'steer_limit_norm': lambda v: setattr(self, 'steer_limit', max(0.0, min(1.0, v))),
+            'rpm_model_brake_gain': lambda v: setattr(self, 'rpm_model_brake_gain', max(0.0, v)),
+            'rpm_model_brake_max': lambda v: setattr(self, 'rpm_model_brake_max', max(0.5, v))})
         self._model_v = 0.0
         if self.rpm_model:
             self.get_logger().warn('RPM を使わず、スロットルから車輪速を見積もります '
@@ -419,7 +447,17 @@ class ArduinoBridge(Node):
                 v_t = max(0.0, min(self.rpm_model_v_max, self.rpm_model_gain * (thr - self.rpm_model_offset)))
             else:
                 v_t = -max(0.0, min(0.6, 1.5 * (-thr - 0.08)))
-            self._model_v += min(1.0, dt / 0.3) * (v_t - self._model_v)
+            v_new = self._model_v + min(1.0, dt / 0.3) * (v_t - self._model_v)
+            if self._model_v > 0.0 and v_new < self._model_v:
+                # 前進中の減速は、惰行かブレーキかで決まる率より速くは落とさない
+                if thr >= 0.0:
+                    a_dec = self.rpm_model_coast_decel
+                elif self.rpm_model_brake_gain > 0.0:
+                    a_dec = min(self.rpm_model_brake_max, self.rpm_model_coast_decel + self.rpm_model_brake_gain * (-thr))
+                else:
+                    a_dec = self.rpm_model_brake_decel
+                v_new = max(v_new, self._model_v - a_dec * dt)
+            self._model_v = v_new
             self.wheel_speed_mps = self._model_v
             msg = Float32()
             msg.data = float(self._model_v * dt)
@@ -459,7 +497,7 @@ class ArduinoBridge(Node):
             self.armed = True
             self.send_frame(CMD_ARM, 1)
 
-        steer = max(-1.0, min(1.0, float(msg.steer_norm)))
+        steer = max(-self.steer_limit, min(self.steer_limit, float(msg.steer_norm)))
         thr = max(-1.0, min(1.0, float(msg.throttle_norm)))
         if msg.brake:
             thr = 0.0

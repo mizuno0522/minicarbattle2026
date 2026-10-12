@@ -93,6 +93,30 @@ def _stride(step_rad, increment):
     return max(1, int(round(step_rad / increment)))
 
 
+def front_still(r_prev, r_now, angle_min, angle_inc, half_fov=0.175, max_range=3.0):
+    """正面 ±25 度の測距が 2 枚のスキャンでどれだけ変わったか (中央値 [m]) と点数。
+
+    stall_evidence は「車輪の言うとおり進んだ」仮説を景色に当てはめて比べるので、車輪の言う距離が
+    見えている景色の奥行きより大きいと点が足りず「判断できない」に倒れる (2026-10-12 実機: 芝の上で
+    止まったまま見積もりの車輪速 1〜2 m/s が 6 秒続き、判定は 5 秒遅れ、立った 1 秒後に「解消」へ戻った)。
+    前へ進めば正面の測距は進んだぶん縮むので、正面だけを見れば仮説の当てはめは要らない。
+    見るのは正面 ±10 度・3 m 以内だけ。広く遠くまで取ると、通路をまっすぐ走るとき横の壁 (同じ方位の測距は
+    進んでも変わらない) が大半を占めて「動いていない」に見える (2026-10-12 実機: ±25 度・20 m で L2 の直線を
+    走行中に誤って立ち、位置を 0.5 秒止めて 0.93 m の飛びと 3 秒の遅れになった)。正面 3 m 以内に物が無ければ判断しない。
+    """
+    r_prev = np.asarray(r_prev, dtype=float)
+    r_now = np.asarray(r_now, dtype=float)
+    if r_prev.shape != r_now.shape:
+        return float('nan'), 0
+    a = angle_min + np.arange(r_prev.size) * angle_inc
+    m = ((np.abs(a) < half_fov) & np.isfinite(r_prev) & np.isfinite(r_now)
+         & (r_prev > 0.05) & (r_now > 0.05) & (r_prev < max_range) & (r_now < max_range))
+    n = int(m.sum())
+    if n < 10:
+        return float('nan'), n
+    return float(np.median(np.abs(r_now[m] - r_prev[m]))), n
+
+
 def yaw_to_quat(yaw):
     return Quaternion(w=math.cos(yaw * 0.5), x=0.0, y=0.0, z=math.sin(yaw * 0.5))
 
@@ -206,6 +230,14 @@ class SensorFusion(Node):
         d('use_accel_speed', True)
         d('stall_flag', False)             # true: /fusion/stalled に出すだけ (車輪速は触らない)。スタック判定用
         d('stall_baseline_s', 1.0)
+        # 正面の景色だけで見る速い判定 (front_still)。窓 0.4 秒 × 2 回連続 = 約 1 秒で立つ
+        d('stall_front_window_s', 0.4)
+        # 止められているあいだ、融合の速度を 0 にして位置を進めない (stall_flag が true のとき)。
+        # 速度制御は実速度 0 を見てスロットルを足す。位置が壁の外へ流れていくのも防ぐ
+        d('stall_freeze', True)
+        # 位置の推定を地図の外周の内側に留める (コースは壁で囲まれていて外へは出られない)
+        d('pose_clamp', True)
+        d('pose_clamp_inset_m', 0.10)
         d('obs_wheel_gain', 0.25)           # 車輪速を信じるときの補正率 (1 周期あたり)
         d('obs_wheel_gain_slip', 0.02)      # 空転・滑走とみなしたときの補正率
         d('obs_slip_gate', 0.35)            # 予測との差がこれ [m/s] ＋ 15 % を超えたら空転・滑走とみなす
@@ -275,6 +307,9 @@ class SensorFusion(Node):
         # 測距の点のうち地図の壁から この距離以内 を「地図の壁」(98) に分ける (0 で使わない)。
         # 自己位置が確かなとき (keepout と同じ条件) だけ。MPPI は残りの点 (100) だけで他車を切り出す
         d('map_wall_tol_m', 0.12)
+        # スキャンが姿勢より古いぶん [s]。速いと壁が進行方向の先にずれて見える (実機 1.8 m/s で約 0.2 m = 約 0.11 s)。
+        # 地図の壁の印を付けるときだけ、この時間ぶん手前の姿勢で照らす (0 = 補正しない)
+        d('scan_latency_s', 0.0)
 
         p = self.get_parameter
         self.rate = float(p('rate_hz').value)
@@ -313,6 +348,17 @@ class SensorFusion(Node):
         self._wheel_nonzero_t = 0.0
         self._t_imu_raw = 0.0
         self.stall_base = float(p('stall_baseline_s').value)
+        self.stall_front_win = float(p('stall_front_window_s').value)
+        self.stall_freeze = bool(p('stall_freeze').value)
+        self.pose_clamp = bool(p('pose_clamp').value)
+        self.pose_clamp_inset = float(p('pose_clamp_inset_m').value)
+        self._fs_prev = None          # front_still の基準のスキャン
+        self._fs_t = 0.0
+        self._fs_ds = 0.0
+        self._fs_dyaw = 0.0
+        self._fs_n = 0
+        self.stalled_front = False
+        self._clamp_warn_t = 0.0
         self.stalled = False
         self._stall_prev = None
         self._stall_t = 0.0
@@ -337,6 +383,7 @@ class SensorFusion(Node):
         self.keepout_names = list(p('keepout_names').value or [])
         self.keepout_min_fit = float(p('keepout_min_fit').value)
         self.map_wall_tol = float(p('map_wall_tol_m').value)
+        self.scan_latency = float(p('scan_latency_s').value)
         self.keepout_areas = []
         if self.use_keepout:
             try:
@@ -540,6 +587,7 @@ class SensorFusion(Node):
         self.ekf.predict(self.gyro, dt)
         if 0.0 < dt < 0.5:
             self._stall_dyaw += self.gyro * dt
+            self._fs_dyaw += self.gyro * dt
 
     def cb_mag(self, msg: MagneticField):
         t = self._accept(msg.header)
@@ -574,6 +622,7 @@ class SensorFusion(Node):
         # なっていた (9/27: 実速度 3.0 m/s で 0.15)。受信間隔で割って速度にする
         now = self._now()
         self._stall_ds += abs(float(msg.data))
+        self._fs_ds += abs(float(msg.data))
         dt = now - self.t_wheel if self.t_wheel > 0.0 else 0.0
         self.t_wheel = now
         if dt < 0.01 or dt > 0.3:
@@ -594,8 +643,11 @@ class SensorFusion(Node):
         """車輪が進んだと言うのに LiDAR の景色が動いていなければ self.stalled を立てる。"""
         if not ok_lidar or self.scan is None:
             self._stall_prev = None
+            self._fs_prev = None
             self.stalled = False
+            self.stalled_front = False
             return
+        self._update_stall_front(now)
         if self._stall_prev is None:
             self._stall_prev = np.asarray(self.scan.ranges, dtype=float)
             self._stall_t, self._stall_ds, self._stall_dyaw = now, 0.0, 0.0
@@ -626,6 +678,26 @@ class SensorFusion(Node):
                 f"車輪速と LiDAR の食い違い: {'止められている (車輪速を 0 とみなす)' if self.stalled else '解消'}"
                 f" (車輪 {moved:.2f} m / 景色の食い違い 静止 {res_still*1000:.0f} mm・前進 {res_moved*1000:.0f} mm)")
 
+    def _update_stall_front(self, now):
+        """正面の測距が変わらないのに車輪は進んだと言う → self.stalled_front。"""
+        r_now = np.asarray(self.scan.ranges, dtype=float)
+        if self._fs_prev is None:
+            self._fs_prev, self._fs_t, self._fs_ds, self._fs_dyaw = r_now, now, 0.0, 0.0
+            return
+        if now - self._fs_t < self.stall_front_win:
+            return
+        moved, dyaw = self._fs_ds, self._fs_dyaw
+        d, n = front_still(self._fs_prev, r_now, self.scan.angle_min, self.scan.angle_increment)
+        self._fs_prev, self._fs_t, self._fs_ds, self._fs_dyaw = r_now, now, 0.0, 0.0
+        hit = moved >= 0.12 and abs(dyaw) <= 0.05 and n >= 10 and d < max(0.012, 0.12 * moved)
+        self._fs_n = self._fs_n + 1 if hit else 0
+        was = self.stalled_front
+        self.stalled_front = self._fs_n >= 2
+        if self.stalled_front != was:
+            self.get_logger().warn(
+                f"正面の景色が動かない: {'止まっている (速度 0・位置を進めない)' if self.stalled_front else '解消'}"
+                f" (車輪 {moved:.2f} m / 正面の変化 {d*1000:.0f} mm・{n} 点)")
+
     def cb_reset(self, msg: Bool):
         if msg.data:
             self.distance = 0.0
@@ -634,9 +706,14 @@ class SensorFusion(Node):
             # 置いてすぐ発進できるよう、スタックは置く前から起動しておく)
             self._pose_init = False
             self._reinit_after = self._now() + 0.15
+            self._reloc_epoch = getattr(self, '_reloc_epoch', 0) + 1
+            self._reloc_result = None
             self._stall_n = 0
             self.stalled = False
             self._stall_prev = None
+            self._fs_n = 0
+            self.stalled_front = False
+            self._fs_prev = None
             self.match_ng_run = 0
             self._reloc_fail = 0
 
@@ -745,7 +822,7 @@ class SensorFusion(Node):
         if self.stall_check or self.stall_flag:
             self._update_stall(now, ok_lidar)
             if self.stall_flag:
-                self.pub_stalled.publish(Bool(data=bool(self.stalled)))
+                self.pub_stalled.publish(Bool(data=bool(self.stalled or self.stalled_front)))
             if self.stall_check and self.stalled:
                 self.wheel_speed = 0.0          # 次の車輪メッセージまで。止められているあいだは毎周期ここで 0 にする
 
@@ -775,6 +852,8 @@ class SensorFusion(Node):
                 self._wheel_nonzero_t = now
             elif now - self._wheel_nonzero_t > self.zero_wheel_stop:
                 speed = 0.0
+        if self.stall_flag and self.stall_freeze and self.stalled_front:
+            speed = 0.0
         self.speed = speed
 
         # --- 位置 (融合ヨーによるデッドレコニング) ---
@@ -782,6 +861,17 @@ class SensorFusion(Node):
         self.x += speed * math.cos(yaw) * dt
         self.y += speed * math.sin(yaw) * dt
         self.distance += abs(speed) * dt
+        if self.pose_clamp and self.matcher is not None:
+            f = self.matcher.f       # 距離場は外周の壁の外に 0.5 m の余白を持つ
+            lo_x, lo_y = f.x_min + 0.5 + self.pose_clamp_inset, f.y_min + 0.5 + self.pose_clamp_inset
+            hi_x = f.x_min + f.nx * f.res - 0.5 - self.pose_clamp_inset
+            hi_y = f.y_min + f.ny * f.res - 0.5 - self.pose_clamp_inset
+            cx, cy = min(hi_x, max(lo_x, self.x)), min(hi_y, max(lo_y, self.y))
+            if (cx, cy) != (self.x, self.y):
+                if now - self._clamp_warn_t > 2.0:
+                    self._clamp_warn_t = now
+                    self.get_logger().warn(f'位置の推定が外周の壁の外 ({self.x:.2f}, {self.y:.2f}) → 内側 ({cx:.2f}, {cy:.2f}) に留める')
+                self.x, self.y = cx, cy
 
         # --- ローカル格子 ---
         self.grid.clear()
@@ -822,12 +912,20 @@ class SensorFusion(Node):
                                    length=min(2.0, self.grid.x_max))
             n_sources += 1
         # 進入したくない路面の境界を仮想の壁として置く (自己位置が確かなときだけ)
-        if (self.keepout_areas and self.match_fit >= self.keepout_min_fit
-                and self.match_ok_run >= self.keepout_confirm
-                and not self._pose_doubtful(now)):
-            self._add_keepouts()
+        # 地図の壁の印 (障害物の候補から外す) は、進入回避領域が無くても付ける
+        # (2026-10-11: use_keepout_areas false にすると壁の印まで止まる作りだった)
+        pose_ok = (self.match_fit >= self.keepout_min_fit
+                   and self.match_ok_run >= self.keepout_confirm
+                   and not self._pose_doubtful(now))
+        if pose_ok:
+            if self.keepout_areas:
+                self._add_keepouts()
             if self.map_wall_tol > 0 and self.matcher is not None:
-                self.grid.mark_map_walls(self.matcher.f.lookup, self.x, self.y, self.ekf.yaw,
+                lat = self.scan_latency
+                yaw_s = self.ekf.yaw - (self.gyro - self.ekf.bias) * lat
+                self.grid.mark_map_walls(self.matcher.f.lookup,
+                                         self.x - self.speed * math.cos(yaw_s) * lat,
+                                         self.y - self.speed * math.sin(yaw_s) * lat, yaw_s,
                                          self.map_wall_tol)
         if (self.opponent is not None and self.opponent.stable_detected
                 and self._fresh(self.t_opp)):
@@ -1058,6 +1156,7 @@ class SensorFusion(Node):
         pts_fine = scan_to_points(angles, rng, s.range_max,
                                   stride=_stride(math.radians(2.0), inc), **kw)
         pose0 = (self.x, self.y, self.ekf.yaw)
+        epoch = getattr(self, '_reloc_epoch', 0)
 
         def work():
             try:
@@ -1079,7 +1178,10 @@ class SensorFusion(Node):
                 self.get_logger().error(f"再位置決めで例外: {e}")
                 cands = []
             with self._reloc_lock:
-                self._reloc_result = (pose0, cands, wide)
+                # 探索のあいだに /odom/reset で姿勢を置き直していたら、古い起点からの差分は捨てる
+                # (2026-10-12 実機: 発進 0.02 秒後に待機中の探索の結果が当たり、スタート位置から 1.72 m 飛んだ)
+                if getattr(self, '_reloc_epoch', 0) == epoch:
+                    self._reloc_result = (pose0, cands, wide)
                 self._reloc_busy = False
         threading.Thread(target=work, daemon=True).start()
 

@@ -148,6 +148,8 @@ def generate_launch_description():
         DeclareLaunchArgument('ff_gain', default_value='',
                               description='速度制御の見込みのスロットル = ff_offset + 速度 * ff_gain (空なら control.yaml の値)'),
         DeclareLaunchArgument('ff_offset', default_value=''),
+        DeclareLaunchArgument('traction_control', default_value='',
+                              description='cmd_arbiter のトラクション制御 (空なら control.yaml の値)。RPM なしでは滑り率が見積もりになる'),
         DeclareLaunchArgument('route_file', default_value='',
                               description='参照線のファイル (minicar_planning/config)。空なら planning.yaml / profile の値'),
         DeclareLaunchArgument('lap_length_m', default_value='28.3',
@@ -298,6 +300,8 @@ def _tunable_nodes(context):
     for arg, name in (('ff_gain', 'throttle_ff_gain'), ('ff_offset', 'throttle_ff_offset')):
         if cfg.get(arg, '').strip():
             arb_over[name] = float(cfg[arg])
+    if cfg.get('traction_control', '').strip():
+        arb_over['traction_control'] = flag('traction_control', 'true')
     rf = cfg.get('route_file', '').strip()      # 空なら planning.yaml / profile の値
     rpm_model = flag('rpm_model', 'false')
     fus_over = {'use_magnetometer': flag('use_mag', 'true'),

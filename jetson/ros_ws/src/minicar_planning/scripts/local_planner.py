@@ -33,6 +33,7 @@ import cv2
 
 import rclpy
 import minicar_common.rclpy_lean  # noqa: F401  QoS イベントを作らない (rclpy の CPU 対策)
+from minicar_common import live_params
 from rclpy.node import Node
 
 from std_msgs.msg import Int8
@@ -123,6 +124,12 @@ class LocalPlanner(Node):
                              ('v_max', 'v_min', 'ay_limit', 'decel',
                               'stop_margin_m', 'tight_clearance_m',
                               'tight_speed_floor')}
+        # 走行中に変えられる値 (tune.py)
+        live_params.attach(self, {
+            'v_max': lambda v: self.speed_params.__setitem__('v_max', v),
+            'v_max_straight': lambda v: setattr(self, 'v_max_straight', v),
+            'ay_limit': lambda v: self.speed_params.__setitem__('ay_limit', v),
+            'decel': lambda v: self.speed_params.__setitem__('decel', v)})
         self.extra_ahead = float(p('extra_ahead_m').value)
         self.v_max_straight = float(p('v_max_straight').value)
         self.straight_curv_th = float(p('straight_curvature_th').value)

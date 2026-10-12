@@ -106,6 +106,7 @@ VEHICLE_ARGS = {
     'route_file': '',
     'ff_gain': '',
     'ff_offset': '',
+    'traction_control': '',
 }
 
 

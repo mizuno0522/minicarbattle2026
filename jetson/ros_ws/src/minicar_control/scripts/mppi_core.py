@@ -72,6 +72,7 @@ DEFAULT_PARAMS = dict(
     wheelbase_m=0.210,
     max_steer_rad=0.42,
     steer_realization=1.0,   # 指令舵角 → 実現舵角のゲイン
+    steer_realization_right=-1.0,  # 右 (負の舵) だけ別の実現率。負なら steer_realization と同じ (左右対称)
     steer_tau_s=0.06,        # サーボ一次遅れ
     steer_rate_rps=6.0,      # 舵レート上限 [rad/s] (cmd_arbiter の slew と同値)
     # 予測内の加減速 [m/s²]。プラント (モーター律速 2.4 / 制動 2.5〜4) に
@@ -393,13 +394,14 @@ def solve(state, ref_xy, sdf, params=None, u_nom=None, rivals=None,
     t_acc = np.zeros(K)
 
     tau = max(1e-3, p['steer_tau_s'])
+    _real_r = p['steer_realization'] if p.get('steer_realization_right', -1.0) < 0.0 else p['steer_realization_right']
     n1 = int(p['n_steps1']) if (p['arc_step2_m'] > 0.0 and int(p['n_steps1']) > 0) else N
     for n in range(N):
         arc_n = p['arc_step_m'] if n < n1 else p['arc_step2_m']
         dt = np.minimum(p['dt_max_s'],
                         arc_n / np.maximum(v, p['arc_v_floor']))
         # アクチュエータ: 実現率 → 一次遅れ → レート上限
-        tgt = p['steer_realization'] * u[:, n, 0]
+        tgt = np.where(u[:, n, 0] < 0.0, _real_r, p['steer_realization']) * u[:, n, 0]
         d_st = (tgt - steer) * np.minimum(1.0, dt / tau)
         lim = p['steer_rate_rps'] * dt
         steer = steer + np.minimum(lim, np.maximum(-lim, d_st))
@@ -542,10 +544,11 @@ def solve(state, ref_xy, sdf, params=None, u_nom=None, rivals=None,
     # 予測軌跡 (K=1・雑音なしで u_new を転がす)
     tx = ty = tpsi = 0.0
     tv, tst = v0, steer0
+    _real_r = p['steer_realization'] if p.get('steer_realization_right', -1.0) < 0.0 else p['steer_realization_right']
     traj = [(0.0, 0.0)]
     for n in range(N):
         dt = min(p['dt_max_s'], p['arc_step_m'] / max(tv, p['arc_v_floor']))
-        tgt = p['steer_realization'] * u_new[n, 0]
+        tgt = (_real_r if u_new[n, 0] < 0.0 else p['steer_realization']) * u_new[n, 0]
         d_st = (tgt - tst) * min(1.0, dt / tau)
         lim = p['steer_rate_rps'] * dt
         tst += max(-lim, min(lim, d_st))

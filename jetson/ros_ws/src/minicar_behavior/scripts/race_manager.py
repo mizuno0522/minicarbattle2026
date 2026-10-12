@@ -133,6 +133,12 @@ class RaceManager(Node):
         self.run_flag = bool(msg.data)
 
     def cb_lap(self, msg: Int32):
+        # 発進の直後は lap_counter がまだ前の走行の周回数を出している。0 に戻ったのを見るまで採らない
+        # (2026-10-12 実機: 予選 3 周の次の発進で「予選終了 3周 0.08s」になり、車が動かなかった)
+        if not getattr(self, '_lap_synced', True):
+            if msg.data != 0:
+                return
+            self._lap_synced = True
         self.lap_count = msg.data
 
     def cb_progress(self, msg: Float32):
@@ -173,6 +179,7 @@ class RaceManager(Node):
         self.start_time = self.get_clock().now()
         self.parking_start_time = None
         self.lap_count = 0
+        self._lap_synced = False
         self.parking_completed = False
         self.recovery_count = 0
         self.arrow_bonus = 0
