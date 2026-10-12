@@ -14,6 +14,11 @@
 > ✎ 10/11: スタート位置の表は図面どおり 2.50 / 4.30 / 6.10 m (10/10 午後の 3.65 / 5.45 / 7.25 は車輪の距離からの逆算で誤り)。
 > 速度制御の見込みは実機の ESC に合わせて `ff_gain:=0.10 ff_offset:=0.075` を付ける (実機未確認)。RPM なしの速度の較正は
 > `tools/calib/throttle_speed_lidar.py` (docs/calibration.md 2.)。sim での検証は docs/final3_logic_tree.md 32.
+>
+> ✎ 10/12: ESC (TBLE-04SR) のハイポイント設定を実施 (手順は docs/calibration.md 2.)。ニュートラルブレーキの設定は ESC に無く、
+> `cmd_arbiter.coast_brake` で作っている。舵の上限は応急で ±0.75 (`steer_limit_norm`。ステアリングのロッドが外れかけて左いっぱいで
+> ロックした。部品を作り直したら測り直す)。壁に当たった後はサーボのケーブルが抜けていないか `tools/realcar_run/steer_chk.py` で確かめる。
+> LiDAR の LAN が 10 Mbps でリンクして ping が通らないときはケーブルの半挿し。実機の結果は docs/final3_logic_tree.md 33.
 
 ---
 
@@ -24,7 +29,7 @@
 | メインCPU | Jetson Orin Nano Developer Kit | JetPack 6 (Ubuntu 22.04) / ROS 2 Humble |
 | 低レベル制御 | Arduino Nano V3.0 (FTDI, ATmega328P) | 5Vロジック |
 | シャーシ | タミヤ 1/10 **M-05** (前輪駆動) | ホイールベース **210mm** / 車体幅 190mm。艤装後の重さでサスが沈む → **ハードスプリングに交換予定** (2026-10 第2週) |
-| ESC | タミヤ TBLE-04SR | 前進/ブレーキ/後退。パルス幅の短い側が前進 (FW で反転)。ハイポイント未設定 |
+| ESC | タミヤ TBLE-04SR | 前進/ブレーキ/後退。パルス幅の短い側が前進 (FW で反転)。ハイポイント設定済み (10/12) |
 | ステアリングサーボ | 標準サーボ | 1100-1900µs |
 | メインカメラ | **IMX219-222 Degree** (222度 広角魚眼CSI) | **Jetson CSI-0 に直結** |
 | **広域測距** | **北陽 UST-20LX-H01** | **Jetson に Ethernet 直結。無制限部門のみ。2026-09-30 着 (0.125度 / 2161点)** |

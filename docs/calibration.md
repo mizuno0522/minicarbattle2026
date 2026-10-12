@@ -284,6 +284,34 @@ python3 tools/calib/throttle_speed_lidar.py --fit                   # 記録か�
   (目標 0.4 m/s に 1.05 m/s ぶんのスロットル)。較正の前でも `ff_gain:=0.10 ff_offset:=0.075` を付ける (実機未確認)
 - sim で通した結果: 実際 13.0×(thr−0.070) に対し 12.5×(thr−0.068)。実機では未実施
 
+#### ESC (TBLE-04SR) のハイポイント設定 (✎ 10/12 実施)
+
+説明書は使用前の設定を必須としている。送信機の代わりに Nano から中立・全開・全閉の信号を出す。**車輪は浮かせる。**
+
+```bash
+# 走行スタックは止める。ブリッジだけをスロットルの上限なしで起動し、esc_val ファイルの値を出し続ける
+python3 install/minicar_hw/lib/minicar_hw/arduino_bridge.py --ros-args --params-file <hw_params.yaml> -p rpm_model_max_throttle:=1.0 &
+cd tools/realcar_run && echo 0 > esc_val && python3 esc_hold.py &     # まず中立
+```
+
+1. ESC の電源を入れる (SET は押さない。「ピ」1 回で起動)
+2. SET を長押しし、LED が赤になったら離す → 赤の点滅
+3. `echo 1.0 > esc_val` (前進全開) → SET を 1 回 → 赤 2 回点滅と長めの消灯のくり返し
+4. `echo -1.0 > esc_val` (全閉) → 2 秒ほど待って SET を 1 回 → 消灯で完了。`echo 0 > esc_val`、`rm esc_val` で終了
+
+- 設定モード中はモータは回らない。「SET を押しながら電源を入れる」は別メーカーの手順で、緑の点滅にはならない
+- 全閉の信号は出し始めて約 1.2 秒後に FW が 0.1 秒だけ中立を挟む (後退への切り替え)。SET はその後に押す
+- 10/12 は設定の前後で前進・後退の向きも低速の速度の式も変わらなかった
+
+#### ブレーキの効き (✎ 10/12)
+
+- ESC にニュートラルブレーキの設定は無い。`cmd_arbiter.coast_brake` (前進中にスロットルが 0 以下ならこの強さのブレーキ、
+  実機 1.0) で作る。実測: 0.5 で 1.5〜2.3 m/s²、1.0 で 2.6〜4.0 m/s² (3.1 m/s から)
+- 録画から出す: `tools/realcar_run/brake_stat.py <閉じた bag>` (負のスロットルの区間ごとの減速度)。
+  **録画中の bag を開かない** (mode=ro でも recorder が database is locked で落ちる)。recorder を SIGINT で閉じてから読む
+- RPM なしの車輪速の見積もりはブレーキの強さに比例させる: `hw_params.yaml` の `rpm_model_brake_gain` 3.5 / `rpm_model_brake_max` 4.5
+  (減速 = `rpm_model_coast_decel` 0.6 + 3.5 × |スロットル|)。2.0 一定のままだと角の進入のたびに位置の推定が先へ流れる
+
 ---
 
 ## 3. IMU バイアス確認

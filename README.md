@@ -279,6 +279,8 @@ ros2 run rqt_image_view rqt_image_view
 | [docs/architecture.md](docs/architecture.md) | ノード構成・トピック一覧・データフロー |
 | [docs/behavior_tree.md](docs/behavior_tree.md) | BehaviorTree の構造と拡張方法 |
 | [docs/hardware.md](docs/hardware.md) | 配線図・部品表・シリアルプロトコル |
+| [docs/realcar_2026-10-12_trajmap.html](docs/realcar_2026-10-12_trajmap.html) | 実機 10/12 の走行軌跡を速度の色でコース図に重ねた図 (予選 3 周 55.81 秒ほか 5 本) |
+| `jetson/ros_ws/tools/realcar_run/` | 実機の走行の道具: `arm.sh <1\|2\|3>` (待機起動) → `start.sh q` (別の端末から発進、Ctrl-C でブレーキ停止)、`tune.py` (走行中に段を変える)、録画の分析 (`sector_stat.py` ほか) |
 | [docs/calibration.md](docs/calibration.md) | **試走会でやること (必読)** |
 | `jetson/ros_ws/tools/bag_eval.py` | 実車の rosbag から sim ベンチと同じ指標 (cte p95・壁余裕・救済・周回) を出す。試走会の走行の評価用 |
 | `jetson/ros_ws/tools/pin_cores.py` | 起動済みのノードにコア割り当てを当てる (制御 2 ノードを 1 コアに専有)。sim で solve p95 14.8 → 11.1 ms。実車は 10/10 に採否 |
