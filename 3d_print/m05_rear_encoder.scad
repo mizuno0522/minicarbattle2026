@@ -48,6 +48,8 @@ SCREW_D    = 3.2;     // M3 用。長穴で ±SLOT_L/2 動かせる
 SLOT_L     = 3.0;
 STANDOFF_H = 4.0;     // ★ ネジ座面からセンサ面の高さ（軸方向のずれ）。ワッシャで微調整
 ARM_W      = 7.0;
+LEAD_SLOT  = [6.0, 3.6];  // リードの溝（長さ・幅）。チップの抵抗とコンデンサをリードに直付けして溝の中に収める
+TIE_SLOT   = [3.2, 1.6];  // ケーブルを留める結束バンドの穴（腕の途中）
 
 $fn = 96;
 
@@ -109,8 +111,12 @@ module bracket() {
     for (a = sensor_angles())
       translate((PCD / 2) * [cos(a), sin(a), 0]) rotate([0, 0, a]) {
         translate([-IC_H / 2, -IC_W / 2, -GAP - IC_T]) cube([IC_H, IC_W, IC_T + 0.01]);
-        translate([-IC_H / 2 - 6, -1.6, -GAP - HEAD_T - 0.01]) cube([6, 3.2, HEAD_T + 0.02]);
+        translate([-IC_H / 2 - LEAD_SLOT[0], -LEAD_SLOT[1] / 2, -GAP - HEAD_T - 0.01]) cube([LEAD_SLOT[0], LEAD_SLOT[1], HEAD_T + 0.02]);
       }
+    // ケーブルの結束バンドの穴: 腕の中ほど
+    translate([(hc[0] + SCREW_XY[0]) / 2, (hc[1] + SCREW_XY[1]) / 2, -GAP - HEAD_T - 1])
+      rotate([0, 0, atan2(SCREW_XY[1] - hc[1], SCREW_XY[0] - hc[0])])
+        translate([-TIE_SLOT[1] / 2, -TIE_SLOT[0] / 2, 0]) cube([TIE_SLOT[1], TIE_SLOT[0], HEAD_T + 2]);
     // ネジの長穴（弧の中央へ向かう向き → 半径方向の位置合わせ）
     d = hc - SCREW_XY;  ang = atan2(d[1], d[0]);
     translate([SCREW_XY[0], SCREW_XY[1], -GAP - HEAD_T - STANDOFF_H - 1])
