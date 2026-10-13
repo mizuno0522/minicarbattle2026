@@ -93,7 +93,7 @@ def _stride(step_rad, increment):
     return max(1, int(round(step_rad / increment)))
 
 
-def front_still(r_prev, r_now, angle_min, angle_inc, half_fov=0.175, max_range=3.0):
+def front_still(r_prev, r_now, angle_min, angle_inc, half_fov=0.175, max_range=3.0, half_width=0.15):
     """正面 ±25 度の測距が 2 枚のスキャンでどれだけ変わったか (中央値 [m]) と点数。
 
     stall_evidence は「車輪の言うとおり進んだ」仮説を景色に当てはめて比べるので、車輪の言う距離が
@@ -103,6 +103,9 @@ def front_still(r_prev, r_now, angle_min, angle_inc, half_fov=0.175, max_range=3
     見るのは正面 ±10 度・3 m 以内だけ。広く遠くまで取ると、通路をまっすぐ走るとき横の壁 (同じ方位の測距は
     進んでも変わらない) が大半を占めて「動いていない」に見える (2026-10-12 実機: ±25 度・20 m で L2 の直線を
     走行中に誤って立ち、位置を 0.5 秒止めて 0.93 m の飛びと 3 秒の遅れになった)。正面 3 m 以内に物が無ければ判断しない。
+    さらに車の正面の帯 (左右 half_width) に入る点だけにする。±10 度の扇のままだと、壁から 0.26 m の所を壁と平行に
+    走るとき 1.5 m 先から横の壁が扇に入り、向きが振れなければ測距が変わらず「止まっている」と出る (2026-10-13 sim:
+    北の直線を 2.7 m/s で走行中に立ち、位置を止めて 1.26 m の飛び → 西の壁に衝突)。
     """
     r_prev = np.asarray(r_prev, dtype=float)
     r_now = np.asarray(r_now, dtype=float)
@@ -110,7 +113,8 @@ def front_still(r_prev, r_now, angle_min, angle_inc, half_fov=0.175, max_range=3
         return float('nan'), 0
     a = angle_min + np.arange(r_prev.size) * angle_inc
     m = ((np.abs(a) < half_fov) & np.isfinite(r_prev) & np.isfinite(r_now)
-         & (r_prev > 0.05) & (r_now > 0.05) & (r_prev < max_range) & (r_now < max_range))
+         & (r_prev > 0.05) & (r_now > 0.05) & (r_prev < max_range) & (r_now < max_range)
+         & (np.abs(r_prev * np.sin(a)) < half_width))
     n = int(m.sum())
     if n < 10:
         return float('nan'), n

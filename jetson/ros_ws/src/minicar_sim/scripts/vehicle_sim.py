@@ -24,6 +24,7 @@
 本ノードがそれらのトピックを肩代わりする。
 """
 
+import collections
 import math
 import time
 import os
@@ -127,6 +128,35 @@ class VehicleSim(Node):
         self.declare_parameter('rpm_model_fwd_gain', 10.0)
         self.declare_parameter('rpm_model_fwd_offset', 0.075)
         self.declare_parameter('rpm_model_v_max', 1.2)
+        # 見積もりの立ち上がりと減速の率 (arduino_bridge.py と同じ式)。coast_decel が負なら従来どおり一次遅れだけ
+        self.declare_parameter('rpm_model_tau_s', 0.3)
+        self.declare_parameter('rpm_model_coast_decel', -1.0)
+        self.declare_parameter('rpm_model_brake_gain', 0.0)
+        self.declare_parameter('rpm_model_brake_max', 4.5)
+        self.declare_parameter('rpm_model_reverse_wait_s', 0.0)
+        # --- 実機の録画から取り出した車の特性 (2026-10-13、tools/realcar_run/ident_truth.py) ---
+        # throttle_map: esc のときの前後の運動。速度は LiDAR を地図に当て直して出した値 (車輪速センサなし)。
+        #   前進: 加速度 = min(esc_accel_max, (real_fwd_gain * (thr - real_fwd_offset) - v) / esc_tau_s)。
+        #         駆動が足りないときは惰行の減速まで (ESC は前進スロットルではブレーキを掛けない)
+        #   惰行・ブレーキ: 減速度 = esc_coast_c0 + esc_coast_c1 * v + esc_brake_gain * |thr|
+        #   止まった所から esc_breakaway_throttle 未満では動き出さない。前進のあとの後退は負のスロットルが esc_reverse_delay_s 続いてから (FW v3.6)
+        self.declare_parameter('esc_tau_s', 0.83)
+        self.declare_parameter('esc_accel_max', 2.8)
+        self.declare_parameter('esc_coast_c0', 0.6)
+        self.declare_parameter('esc_coast_c1', 0.2)
+        self.declare_parameter('esc_brake_gain', 1.5)
+        self.declare_parameter('esc_breakaway_throttle', 0.0)
+        self.declare_parameter('esc_reverse_delay_s', 1.2)
+        #   大きく切ったときの抵抗 (ドライブシャフトの折れ角・タイヤの引きずり): 減速度 = esc_steer_drag_gain * max(0, |曲率| - esc_steer_drag_kappa0)
+        self.declare_parameter('esc_steer_drag_gain', 0.0)
+        self.declare_parameter('esc_steer_drag_kappa0', 0.7)
+        # 舵: 指令 (steer_norm) → 実際の曲率 [1/m] の表。空なら従来どおり 指令 x max_steer_rad の舵角。
+        #   steer_limit_norm はブリッジの上限 (hw_params)、steer_delay_s はむだ時間、steer_tau_s は一次遅れ
+        self.declare_parameter('steer_curve_cmd', [0.0])
+        self.declare_parameter('steer_curve_kappa', [0.0])
+        self.declare_parameter('steer_limit_norm', 1.0)
+        self.declare_parameter('steer_delay_s', 0.0)
+        self.declare_parameter('steer_tau_s', 0.0)
         self.declare_parameter('range_flaky', '')
         self.declare_parameter('range_drop_p', 0.0)
         self.declare_parameter('range_ghost_p', 0.0)
@@ -231,6 +261,8 @@ class VehicleSim(Node):
         # 取付位置 (base_link 基準)。実機は車体前方に載せるので、
         # sim もそこから射出しないと融合側の格子と食い違う。
         # ★ minicar_fusion/config/fusion.yaml の lidar_mount_* と必ず同じ値にすること。
+        # 測ってから届くまでの遅れ [s] (実機 2026-10-11: 壁の端の見え方から約 0.11 s)。スキャンをこの時間だけ持ってから出す
+        self.declare_parameter('lidar_latency_s', 0.0)
         self.declare_parameter('lidar_mount_x_m', 0.0)
         self.declare_parameter('lidar_mount_y_m', 0.0)
         self.declare_parameter('lidar_mount_yaw_rad', 0.0)
@@ -352,6 +384,27 @@ class VehicleSim(Node):
         self.model_map = tuple(float(p(k).value) for k in
                                ('rpm_model_fwd_gain', 'rpm_model_fwd_offset', 'rpm_model_v_max'))
         self._model_v = 0.0
+        self.model_tau = max(1e-3, float(p('rpm_model_tau_s').value))
+        self.model_coast = float(p('rpm_model_coast_decel').value)
+        self.model_brake_gain = float(p('rpm_model_brake_gain').value)
+        self.model_brake_max = float(p('rpm_model_brake_max').value)
+        self.esc = {k: float(p('esc_' + k).value) for k in
+                    ('tau_s', 'accel_max', 'coast_c0', 'coast_c1', 'brake_gain', 'breakaway_throttle', 'reverse_delay_s',
+                     'steer_drag_gain', 'steer_drag_kappa0')}
+        self._neg_thr_t = 0.0
+        self._esc_last_fwd = False
+        self.model_rev_wait = float(p('rpm_model_reverse_wait_s').value)
+        self._model_neg_t = 0.0
+        self._model_last_fwd = False
+        sc = [float(v) for v in p('steer_curve_cmd').value]
+        sk = [float(v) for v in p('steer_curve_kappa').value]
+        self.steer_curve = (np.array(sc), np.array(sk)) if len(sc) >= 3 and len(sc) == len(sk) else None
+        self.steer_limit = float(p('steer_limit_norm').value)
+        self.steer_delay = float(p('steer_delay_s').value)
+        self.steer_tau = float(p('steer_tau_s').value)
+        self._steer_q = collections.deque()
+        self.lidar_latency = float(p('lidar_latency_s').value)
+        self._scan_q = collections.deque()
         self._flaky = tuple(x for x in str(p('range_flaky').value).split(',') if x)
         self._drop_p = float(p('range_drop_p').value)
         self._ghost_p = float(p('range_ghost_p').value)
@@ -1200,17 +1253,37 @@ class VehicleSim(Node):
             v_model = max(0.0, min(self.model_map[2], self.model_map[0] * (thr_real - self.model_map[1])))
         else:
             v_real = v_model = -max(0.0, min(0.6, 1.5 * (-thr_real - 0.08)))
-        self._model_v += min(1.0, dt / 0.3) * (v_model - self._model_v)
+        if self.model_rev_wait > 0.0:
+            # arduino_bridge.py と同じ: 前進のあとの後退は FW がブレーキ → 中立を挟むので、その間は見積もりを後ろへ進めない
+            if thr_real > 0.0625:
+                self._model_last_fwd, self._model_neg_t = True, 0.0
+            elif thr_real < -0.0625:
+                self._model_neg_t += dt
+                if self._model_neg_t >= self.model_rev_wait:
+                    self._model_last_fwd = False
+            else:
+                self._model_neg_t = 0.0
+            if self._model_last_fwd and v_model < 0.0:
+                v_model = 0.0
+        v_new = self._model_v + min(1.0, dt / self.model_tau) * (v_model - self._model_v)
+        if self.model_coast >= 0.0 and self._model_v > 0.0 and v_new < self._model_v:
+            # arduino_bridge.py と同じ: 前進中の減速は、惰行かブレーキかで決まる率より速くは落とさない
+            a_dec = self.model_coast if thr_real >= 0.0 else min(
+                self.model_brake_max, self.model_coast + self.model_brake_gain * (-thr_real))
+            v_new = max(v_new, self._model_v - a_dec * dt)
+        self._model_v = v_new
         db = self.db_rev if thr_eff < 0.0 else self.db_fwd
         if db > 0.0:
             thr_eff = 0.0 if abs(thr_eff) < db else math.copysign((abs(thr_eff) - db) / (1.0 - db), thr_eff)
         target_v = 0.0 if not self.armed else thr_eff * self.max_speed
         if self.throttle_map == 'real':
             target_v = v_real
+        elif self.throttle_map == 'esc':
+            target_v = self.v + self._esc_accel(thr_real, v_real, dt) * self.tau
         if stuck:
             target_v = 0.0
 
-        self.steer = self.cmd_steer * self.max_steer
+        self.steer = self._steer_actual(dt)
         ds_ground = self._integrate_motion(dt, target_v, stuck)
 
         # 車輪はグリップの使用率だけ空転し、オドメトリが多めに出る
@@ -1246,7 +1319,59 @@ class VehicleSim(Node):
 
         self._update_opponent(dt)
 
+        while self._scan_q and self._scan_q[0][0] <= time.monotonic():
+            m = self._scan_q.popleft()[1]
+            m.header.stamp = self.get_clock().now().to_msg()     # 届いた時刻で刻む (ドライバと同じ)
+            self.pub_scan.publish(m)
+
         self.publish_odom()
+
+    # -----------------------------------------------------------------
+    def _esc_accel(self, thr, v_ss, dt):
+        """throttle_map: esc。スロットルと今の速度から、車が出そうとする前後加速度 (摩擦の上限は _integrate_motion)。"""
+        e = self.esc
+        v = self.v
+        # FW v3.6 の後退シーケンス (回転センサなし): 前進のあとの後退指令は esc_reverse_delay_s のあいだブレーキとして出し、
+        # 中立を挟んでから後退になる。途中で取り下げるとやり直し。一度後退に入れば、次に前進を出すまでは待ちなし
+        if thr > 0.0625:
+            self._esc_last_fwd, self._neg_thr_t = True, 0.0
+        elif thr < -0.0625:
+            self._neg_thr_t += dt
+            if self._neg_thr_t >= e['reverse_delay_s']:
+                self._esc_last_fwd = False
+        else:
+            self._neg_thr_t = 0.0
+        coast = e['coast_c0'] + e['coast_c1'] * abs(v)
+        drag = e['steer_drag_gain'] * max(0.0, abs(math.tan(self.steer)) / self.L - e['steer_drag_kappa0'])
+        if thr > 0.0:
+            a = min(e['accel_max'], (v_ss - v) / e['tau_s'])
+            if abs(v) < 0.03 and (thr < e['breakaway_throttle'] or a <= drag):
+                return -v / self.tau                     # 動き出せない (弱いスロットル・舵を大きく切ったまま)
+            return (max(a, -coast) if v > 0.0 else a) - (drag if v > 0.0 or a > drag else 0.0)
+        if v > 0.05:
+            return -(coast + drag + e['brake_gain'] * (-thr))   # 惰行・ブレーキ
+        if thr < -0.08 and not self._esc_last_fwd:
+            return (v_ss - v) / self.tau                 # 後退 (v_ss は負)
+        return -v / self.tau                             # 止まったまま
+
+    def _steer_actual(self, dt):
+        """舵の指令 → 実際の前輪の舵角相当。上限・むだ時間・曲率の表・一次遅れ (どれも既定では無効)。"""
+        cmd = max(-self.steer_limit, min(self.steer_limit, self.cmd_steer))
+        if self.steer_delay > 0.0:
+            q = self._steer_q
+            if q and q[-1][0] > self.sim_time:   # /odom/reset で時刻が巻き戻った
+                q.clear()
+            q.append((self.sim_time, cmd))
+            while len(q) > 1 and q[1][0] <= self.sim_time - self.steer_delay:
+                q.popleft()
+            cmd = q[0][1]
+        if self.steer_curve is not None:
+            ang = math.atan(float(np.interp(cmd, *self.steer_curve)) * self.L)
+        else:
+            ang = cmd * self.max_steer
+        if self.steer_tau > 0.0:
+            return self.steer + min(1.0, dt / self.steer_tau) * (ang - self.steer)
+        return ang
 
     # -----------------------------------------------------------------
     def _update_opponent(self, dt=None):
@@ -2132,7 +2257,10 @@ class VehicleSim(Node):
         msg.range_min = float(self.lidar_min)
         msg.range_max = float(self.lidar_max)
         msg.ranges = [float(v) for v in out]
-        self.pub_scan.publish(msg)
+        if self.lidar_latency > 0.0:
+            self._scan_q.append((time.monotonic() + self.lidar_latency, msg))
+        else:
+            self.pub_scan.publish(msg)
 
         # --- 角度セクタ最小で仮想 ToF を切り出す ---
         half = self.lidar_sector / 2.0

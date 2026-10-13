@@ -5,6 +5,7 @@ from rclpy.serialization import deserialize_message
 from sensor_msgs.msg import LaserScan
 from std_msgs.msg import Float32
 from nav_msgs.msg import Odometry
+import os; HW = float(os.environ.get('FS_HALF_WIDTH', '0.15'))      # 正面の帯の半幅 (0 で従来の扇だけ)
 WIN = float(sys.argv[2]) if len(sys.argv) > 2 else 0.4; NREQ = int(sys.argv[3]) if len(sys.argv) > 3 else 2
 db = sqlite3.connect('file:' + sorted(glob.glob(sys.argv[1] + '/*.db3'))[-1] + '?mode=ro', uri=True)
 tp = {n: i for i, n in db.execute('select id,name from topics')}
@@ -12,6 +13,7 @@ ids = {tp['/scan']: 's', tp['/sensors/wheel_distance']: 'w', tp['/imu/yaw_rate']
 def front_still(rp, rn, amin, inc, half=0.175, rmax=3.0):
     a = amin + np.arange(rp.size) * inc
     m = (np.abs(a) < half) & np.isfinite(rp) & np.isfinite(rn) & (rp > 0.05) & (rn > 0.05) & (rp < rmax) & (rn < rmax)
+    if HW > 0: m &= np.abs(rp * np.sin(a)) < HW
     return (float(np.median(np.abs(rn[m] - rp[m]))), int(m.sum())) if m.sum() >= 10 else (float('nan'), int(m.sum()))
 prev = None; t_prev = 0; ds = 0.0; dyaw = 0.0; tg = None; nst = 0; stalled = False; t0 = None; ev = []; pos = (0, 0, 0); run0 = None
 for ts, tid, data in db.execute(f'select timestamp,topic_id,data from messages where topic_id in ({",".join(map(str, ids))}) order by timestamp'):

@@ -480,7 +480,9 @@ class RecoveryController(ControllerBase):
         if self.state == ST_BACK:
             now = self.get_clock().now().nanoseconds * 1e-9
             if self._last_back_t is not None:
-                self.back_dist += abs(self.speed) * (now - self._last_back_t)
+                # 後ろ向きに動いたぶんだけ数える。abs() だと、壁に押し付けた直後で速度の推定がまだ前向きに
+                # 残っている間も「下がった」と数え、実際は動かないまま後退を終えていた (2026-10-13 sim)
+                self.back_dist += max(0.0, -self.speed) * (now - self._last_back_t)
             self._last_back_t = now
             rear = self._rear_path() if self.use_rear_sensors else float('inf')
             rear_blocked = rear < self.rear_clear
@@ -567,7 +569,9 @@ class RecoveryController(ControllerBase):
         if self.state == ST_BACK:
             now = self.get_clock().now().nanoseconds * 1e-9
             if self._last_back_t is not None:
-                self.back_dist += abs(self.speed) * (now - self._last_back_t)
+                # 後ろ向きに動いたぶんだけ数える。abs() だと、壁に押し付けた直後で速度の推定がまだ前向きに
+                # 残っている間も「下がった」と数え、実際は動かないまま後退を終えていた (2026-10-13 sim)
+                self.back_dist += max(0.0, -self.speed) * (now - self._last_back_t)
             self._last_back_t = now
 
             dyaw = abs(wrap_pi(self.yaw - self.back_yaw0))

@@ -128,6 +128,9 @@ class ArduinoBridge(Node):
         # 角の進入のたびに見積もりの速度が実際より高く残り、位置の推定が先へ流れて壁際で頭打ち → 再位置決めの飛び
         self.declare_parameter('rpm_model_brake_gain', 0.0)
         self.declare_parameter('rpm_model_brake_max', 4.5)
+        # 前進のあとの後退は FW (v3.6、回転センサなし) がブレーキ 1.2 秒 + 中立 0.1 秒を挟む。その間は見積もりを後ろへ進めない
+        # (0 = 従来どおりすぐ後退とみなす)。無いと、復帰の後退が実際に動き出す前から「下がった」と数えられる (2026-10-13 sim)
+        self.declare_parameter('rpm_model_reverse_wait_s', 0.0)
         self.declare_parameter('publish_rate_hz', 100.0)
         # 使わない距離センサ (frame 名の頭、例 ['tof', 'sonar_front'])。不安定なセンサを外したのと同じにする
         # (出さない)。sim の 3 台戦で前の超音波と ToF は外してよく、後ろの超音波は駐車に要る (✎ 2026-10-07、
@@ -163,6 +166,9 @@ class ArduinoBridge(Node):
         self.rpm_model_brake_decel = float(p('rpm_model_brake_decel').value)
         self.rpm_model_brake_gain = float(p('rpm_model_brake_gain').value)
         self.rpm_model_brake_max = float(p('rpm_model_brake_max').value)
+        self.rpm_model_rev_wait = float(p('rpm_model_reverse_wait_s').value)
+        self._model_neg_t = 0.0
+        self._model_last_fwd = False
         # 走行中に変えられる値 (tune.py)。スロットル上限と見積もりの上限は組で上げる
         live_params.attach(self, {
             'rpm_model_max_throttle': lambda v: setattr(self, 'rpm_model_max_thr', v),
@@ -447,6 +453,17 @@ class ArduinoBridge(Node):
                 v_t = max(0.0, min(self.rpm_model_v_max, self.rpm_model_gain * (thr - self.rpm_model_offset)))
             else:
                 v_t = -max(0.0, min(0.6, 1.5 * (-thr - 0.08)))
+            if self.rpm_model_rev_wait > 0.0:
+                if thr > 0.0625:
+                    self._model_last_fwd, self._model_neg_t = True, 0.0
+                elif thr < -0.0625:
+                    self._model_neg_t += dt
+                    if self._model_neg_t >= self.rpm_model_rev_wait:
+                        self._model_last_fwd = False
+                else:
+                    self._model_neg_t = 0.0
+                if self._model_last_fwd and v_t < 0.0:
+                    v_t = 0.0
             v_new = self._model_v + min(1.0, dt / 0.3) * (v_t - self._model_v)
             if self._model_v > 0.0 and v_new < self._model_v:
                 # 前進中の減速は、惰行かブレーキかで決まる率より速くは落とさない

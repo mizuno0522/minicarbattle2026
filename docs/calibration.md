@@ -306,7 +306,8 @@ cd tools/realcar_run && echo 0 > esc_val && python3 esc_hold.py &     # まず�
 #### ブレーキの効き (✎ 10/12)
 
 - ESC にニュートラルブレーキの設定は無い。`cmd_arbiter.coast_brake` (前進中にスロットルが 0 以下ならこの強さのブレーキ、
-  実機 1.0) で作る。実測: 0.5 で 1.5〜2.3 m/s²、1.0 で 2.6〜4.0 m/s² (3.1 m/s から)
+  実機 1.0) で作る。実測 (✎ 10/13 訂正): 減速度 = 0.6 + 0.2v + 1.5 × |スロットル|、全開付近で 1.4〜2.0 m/s²
+  (LiDAR を地図に当て直した速度から。10/12 に書いた「0.5 で 1.5〜2.3、1.0 で 2.6〜4.0」は推定速度の変化から出した値で過大)
 - 録画から出す: `tools/realcar_run/brake_stat.py <閉じた bag>` (負のスロットルの区間ごとの減速度)。
   **録画中の bag を開かない** (mode=ro でも recorder が database is locked で落ちる)。recorder を SIGINT で閉じてから読む
 - RPM なしの車輪速の見積もりはブレーキの強さに比例させる: `hw_params.yaml` の `rpm_model_brake_gain` 3.5 / `rpm_model_brake_max` 4.5

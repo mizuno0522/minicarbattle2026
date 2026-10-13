@@ -150,7 +150,14 @@ def generate_launch_description():
         DeclareLaunchArgument('ff_offset', default_value=''),
         DeclareLaunchArgument('traction_control', default_value='',
                               description='cmd_arbiter のトラクション制御 (空なら control.yaml の値)。RPM なしでは滑り率が見積もりになる'),
-        DeclareLaunchArgument('route_file', default_value='',
+DeclareLaunchArgument('route_name', default_value='',
+                              description='参照線の名前 (route.yaml のキー、例 outer_u)。空なら use_shortcut から shortcut / outer'),
+        # 実機の race.launch.py が sensor_fusion へ渡している値 (空なら fusion.yaml のまま)
+        DeclareLaunchArgument('map_wall_tol_m', default_value=''),
+        DeclareLaunchArgument('scan_latency_s', default_value=''),
+        DeclareLaunchArgument('stall_check', default_value=''),
+        DeclareLaunchArgument('wheel_speed_window_s', default_value=''),
+        DeclareLaunchArgument('route_file',
                               description='参照線のファイル (minicar_planning/config)。空なら planning.yaml / profile の値'),
         DeclareLaunchArgument('lap_length_m', default_value='28.3',
                               description='1 周の長さ (use_shortcut:=false なら 38.1)'),
@@ -237,7 +244,7 @@ def generate_launch_description():
              name='wall_follow_controller', output='screen', parameters=[ctrl_params]),
         Node(package='minicar_control', executable='recovery_controller.py',
              name='recovery_controller', output='screen',
-             parameters=[ctrl_params, {'rear_diag_angle_deg': ParameterValue(
+             parameters=[ctrl_params, ctrl_vehicle, {'rear_diag_angle_deg': ParameterValue(
                  LaunchConfiguration('rear_diag_angle_deg'), value_type=float)}]),
         Node(package='minicar_control', executable='turnaround_controller.py',
              name='turnaround_controller', output='screen', parameters=[ctrl_params]),
@@ -309,10 +316,20 @@ def _tunable_nodes(context):
                 'reloc_enable': flag('reloc_enable', 'true'),
                 'stall_flag': rpm_model,
                 'zero_wheel_stop_s': 1.0 if rpm_model else 0.0}
+    for arg in ('map_wall_tol_m', 'scan_latency_s', 'wheel_speed_window_s'):
+        if cfg.get(arg, '').strip():
+            fus_over[arg] = float(cfg[arg])
+    if cfg.get('stall_check', '').strip():
+        fus_over['stall_check'] = flag('stall_check', 'false')
+    # 実機の control.launch.py と同じ: 車両の上書き (vehicle_<vehicle>.yaml) を cmd_arbiter にも重ね、
+    # 予選 (単独走行) では「向かってくる車」の判定を切る
+    ctrl_vehicle = os.path.join(ctrl_dir, f'vehicle_{veh}.yaml')
+    onc_over = {'onc_enable': False} if cfg.get('mode', '').strip() == 'qualify' else {}
+    route_name = cfg.get('route_name', '').strip() or ('shortcut' if flag('use_shortcut', 'true') else 'outer')
     nodes = [
         Node(package='minicar_control', executable='cmd_arbiter.py',
              name='cmd_arbiter', output='screen',
-             parameters=[ctrl_params, os.path.join(ctrl_dir, f'control_{prof}.yaml'), arb_over]),
+             parameters=[ctrl_params, os.path.join(ctrl_dir, f'control_{prof}.yaml'), ctrl_vehicle, arb_over]),
         Node(package='minicar_control', executable='lane_follow_controller.py',
              name='lane_follow_controller', output='screen', parameters=[ctrl_params, v_over]),
     ]
@@ -324,12 +341,12 @@ def _tunable_nodes(context):
                              os.path.join(fus_dir, f'fusion_{prof}.yaml'), fus_over]),
             Node(package='minicar_planning', executable='route_guide.py',
                  name='route_guide', output='screen',
-                 parameters=plan + [{'route_name': 'shortcut' if flag('use_shortcut', 'true') else 'outer'},
+                 parameters=plan + [{'route_name': route_name},
                                     {'route_file': rf} if rf else {}]),
             Node(package='minicar_planning', executable='local_planner.py',
                  name='local_planner', output='screen', parameters=plan + [plan_over]),
             Node(package='minicar_control', executable='mppi_controller.py',
-                 name='mppi_controller', output='screen', parameters=plan + [v_over]),
+                 name='mppi_controller', output='screen', parameters=plan + [v_over, onc_over]),
         ]
     return nodes
 
