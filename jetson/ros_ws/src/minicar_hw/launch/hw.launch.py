@@ -27,6 +27,7 @@ def generate_launch_description():
         DeclareLaunchArgument('serial_port', default_value='/dev/ttyUSB0'),
         DeclareLaunchArgument('rpm_model', default_value='false',
                               description='RPM を使わずスロットルから車輪速を見積もる (センサ不良時の縮退)'),
+        DeclareLaunchArgument('rpm_model_kind', default_value='lag', description='見積もりの式: lag (2026-10-10〜の一次遅れ) / esc (2026-10-12 の録画から取り出した車の式)'),
 
         Node(
             package='minicar_hw',
@@ -35,7 +36,8 @@ def generate_launch_description():
             output='screen',
             condition=IfCondition(use_arduino),
             parameters=[params, {'port': serial_port,
-                                 'rpm_model': ParameterValue(LaunchConfiguration('rpm_model'), value_type=bool)}],
+                                 'rpm_model': ParameterValue(LaunchConfiguration('rpm_model'), value_type=bool),
+                                 'rpm_model_kind': LaunchConfiguration('rpm_model_kind')}],
         ),
         Node(
             package='minicar_hw',

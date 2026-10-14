@@ -47,10 +47,24 @@ class DistanceField:
             cv2.line(occ, p0, p1, 0, 1)
         # 壁からの距離 [m]
         self.field = cv2.distanceTransform(occ, cv2.DIST_L2, 5) * self.res
+        # 外周の壁の外側 (格子の隅から壁を越えずに行ける所)。壁の線の小さなすき間 (0.1 m 以下) は塞いでから塗る
+        closed = cv2.erode(occ, np.ones((7, 7), np.uint8))
+        cv2.floodFill(closed, None, (0, 0), 128)
+        self.outside = closed == 128
 
     def _to_px(self, x, y):
         return (int(round((x - self.x_min) / self.res)),
                 int(round((y - self.y_min) / self.res)))
+
+    def beyond(self, xs, ys, margin=0.25):
+        """点群 (地図座標) が外周の壁の外にあり、かつ壁から margin 以上離れているか。格子の外も True。
+        壁が低い所では LiDAR が壁の上を越えてコースの外の物を拾う。そういう点は地図に載せようがない。"""
+        ix = np.rint((xs - self.x_min) / self.res).astype(np.int32)
+        iy = np.rint((ys - self.y_min) / self.res).astype(np.int32)
+        ok = (ix >= 0) & (ix < self.nx) & (iy >= 0) & (iy < self.ny)
+        out = np.ones(xs.shape, bool)
+        out[ok] = self.outside[iy[ok], ix[ok]] & (self.field[iy[ok], ix[ok]] >= margin)
+        return out
 
     def lookup(self, xs, ys, outside=1.0):
         """点群 (地図座標) の壁までの距離。格子外は outside を返す。"""
@@ -89,6 +103,25 @@ class ScanMatcher:
         # 外れ値 (他車や未モデルの物体) に引っ張られないよう頭打ちにする
         d = np.minimum(d, self.max_corr)
         return float(np.mean(d * d))
+
+    def drop_beyond(self, pose, pts, margin=0.25):
+        """pose に置いたとき外周の壁の外 (壁から margin 以上) に落ちる点を除いた点群を返す。"""
+        x, y, th = pose
+        c, s = math.cos(th), math.sin(th)
+        return pts[~self.f.beyond(x + pts[:, 0] * c - pts[:, 1] * s, y + pts[:, 0] * s + pts[:, 1] * c, margin)]
+
+    def inlier_ratio(self, pose, pts, tol=0.10):
+        """pose に置いたとき、壁から tol 以内に乗る点の割合 (地図に無い物が多くても、壁の点が合っていれば高い)。"""
+        x, y, th = pose
+        c, s = math.cos(th), math.sin(th)
+        d = self.f.lookup(x + pts[:, 0] * c - pts[:, 1] * s, y + pts[:, 0] * s + pts[:, 1] * c)
+        return float(np.mean(d < tol))
+
+    def along_gain(self, pose, pts, cost0, step=0.12):
+        """pose を進行方向へ ±step ずらしたときのコストの増え (小さい側)。小さい = 前後が決まらない (通路で正面の壁が少ない)。"""
+        x, y, th = pose
+        c, s = math.cos(th), math.sin(th)
+        return min(self.cost((x + k * c, y + k * s, th), pts) for k in (-step, step)) - cost0
 
     def _grid(self, pose0, pts, dxy, dyaw, steps):
         """

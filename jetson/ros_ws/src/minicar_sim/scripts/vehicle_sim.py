@@ -40,6 +40,7 @@ import numpy as np
 
 import rclpy
 import minicar_common.rclpy_lean  # noqa: F401  QoS イベントを作らない (rclpy の CPU 対策)
+from minicar_common.wheel_speed_model import ThrottleSpeedModel
 from rclpy.node import Node
 from rclpy.qos import (QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy,
                        QoSDurabilityPolicy)
@@ -134,6 +135,8 @@ class VehicleSim(Node):
         self.declare_parameter('rpm_model_brake_gain', 0.0)
         self.declare_parameter('rpm_model_brake_max', 4.5)
         self.declare_parameter('rpm_model_reverse_wait_s', 0.0)
+        # 見積もりの式 (arduino_bridge.py の同名のパラメータ、実装は minicar_common/wheel_speed_model.py を共有): lag / esc
+        self.declare_parameter('rpm_model_kind', 'lag')
         # --- 実機の録画から取り出した車の特性 (2026-10-13、tools/realcar_run/ident_truth.py) ---
         # throttle_map: esc のときの前後の運動。速度は LiDAR を地図に当て直して出した値 (車輪速センサなし)。
         #   前進: 加速度 = min(esc_accel_max, (real_fwd_gain * (thr - real_fwd_offset) - v) / esc_tau_s)。
@@ -394,8 +397,10 @@ class VehicleSim(Node):
         self._neg_thr_t = 0.0
         self._esc_last_fwd = False
         self.model_rev_wait = float(p('rpm_model_reverse_wait_s').value)
-        self._model_neg_t = 0.0
-        self._model_last_fwd = False
+        self._model = ThrottleSpeedModel(
+            kind=str(p('rpm_model_kind').value), gain=self.model_map[0], offset=self.model_map[1], v_max=self.model_map[2],
+            tau_s=self.model_tau, coast_decel=self.model_coast, brake_gain=self.model_brake_gain,
+            brake_max=self.model_brake_max, reverse_wait_s=self.model_rev_wait)
         sc = [float(v) for v in p('steer_curve_cmd').value]
         sk = [float(v) for v in p('steer_curve_kappa').value]
         self.steer_curve = (np.array(sc), np.array(sk)) if len(sc) >= 3 and len(sc) == len(sk) else None
@@ -1250,28 +1255,11 @@ class VehicleSim(Node):
         thr_real = thr_eff if self.armed else 0.0
         if thr_real > 0.0:
             v_real = max(0.0, min(self.real_map[2], self.real_map[0] * (thr_real - self.real_map[1])))
-            v_model = max(0.0, min(self.model_map[2], self.model_map[0] * (thr_real - self.model_map[1])))
         else:
-            v_real = v_model = -max(0.0, min(0.6, 1.5 * (-thr_real - 0.08)))
-        if self.model_rev_wait > 0.0:
-            # arduino_bridge.py と同じ: 前進のあとの後退は FW がブレーキ → 中立を挟むので、その間は見積もりを後ろへ進めない
-            if thr_real > 0.0625:
-                self._model_last_fwd, self._model_neg_t = True, 0.0
-            elif thr_real < -0.0625:
-                self._model_neg_t += dt
-                if self._model_neg_t >= self.model_rev_wait:
-                    self._model_last_fwd = False
-            else:
-                self._model_neg_t = 0.0
-            if self._model_last_fwd and v_model < 0.0:
-                v_model = 0.0
-        v_new = self._model_v + min(1.0, dt / self.model_tau) * (v_model - self._model_v)
-        if self.model_coast >= 0.0 and self._model_v > 0.0 and v_new < self._model_v:
-            # arduino_bridge.py と同じ: 前進中の減速は、惰行かブレーキかで決まる率より速くは落とさない
-            a_dec = self.model_coast if thr_real >= 0.0 else min(
-                self.model_brake_max, self.model_coast + self.model_brake_gain * (-thr_real))
-            v_new = max(v_new, self._model_v - a_dec * dt)
-        self._model_v = v_new
+            v_real = -max(0.0, min(0.6, 1.5 * (-thr_real - 0.08)))
+        # ブリッジと同じ見積もり (舵は上限で切った指令)
+        self._model_v = self._model.step(
+            thr_real, max(-self.steer_limit, min(self.steer_limit, self.cmd_steer)) if self.armed else 0.0, dt)
         db = self.db_rev if thr_eff < 0.0 else self.db_fwd
         if db > 0.0:
             thr_eff = 0.0 if abs(thr_eff) < db else math.copysign((abs(thr_eff) - db) / (1.0 - db), thr_eff)

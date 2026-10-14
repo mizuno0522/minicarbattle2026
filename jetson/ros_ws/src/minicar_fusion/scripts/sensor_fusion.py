@@ -257,6 +257,20 @@ class SensorFusion(Node):
         d('match_min_fit', 0.55)           # これ未満の適合度は採用しない
         d('match_alpha', 0.5)              # 補正の適用率 (1.0 で即時、飛びを防ぐ)
         d('match_max_correction_m', 0.6)   # 1 回で動かす上限
+        # 適合度が match_min_fit 未満でも、探索結果で壁から match_inlier_tol_m 以内に乗る点の割合がこれ以上なら採る (0 = 使わない)。
+        # 適合度は頭打ちした距離の二乗平均なので、地図に無い物が点の 2 割を占めるだけで 0.55 を割る。2026-10-12 実機: 東の折り返しの
+        # 出口で照合の 8 割が不採用 (探索は誤差 0.39 → 0.06 m に戻せていた) → 出口で毎周 北へ 0.2〜0.7 m ずれた
+        d('match_min_inlier', 0.0)
+        d('match_inlier_tol_m', 0.10)
+        # 探索結果を進行方向へ ±0.12 m ずらしてもコストがこれだけ増えないなら、前後は決まらないとみて横方向と向きだけ直す (0 = 使わない)
+        d('match_along_min_gain', 0.0)
+        # 照合に使う点から、外周の壁の外 (壁からこの距離以上) に落ちる点を除く (0 = 除かない)。外周の壁は低く、LiDAR は
+        # その上を越えて会場の壁や物を拾う (2026-10-12 実機: トンネルの中から見た点の 1 割)。地図に載せようがない点が適合度を
+        # 下げ、東の折り返しの出口で照合の 8 割が不採用になっていた (本当の姿勢での適合度 0.50 → 除くと 0.70)
+        d('match_drop_beyond_m', 0.0)
+        # 照合の地図に足す壁 [x0, y0, x1, y1, ...] (m)。図面の壁 (course.WALLS_M) に無いが LiDAR には見える物
+        # (トンネルの内壁など、tools/realcar_run/offmap.py で録画から拾う)。走路の壁 (計画・sim の当たり) には足さない
+        d('match_extra_walls', [0.0])
         # --- 見失ったときの再位置決め (広域探索) ---
         # 通常のスキャンマッチは ±0.45 m しか探さず、1 回の補正も 0.6 m まで。
         # 他車に押されて一気に 1 m 以上ずれると戻れず、ずれた位置でルートと
@@ -314,6 +328,11 @@ class SensorFusion(Node):
         # スキャンが姿勢より古いぶん [s]。速いと壁が進行方向の先にずれて見える (実機 1.8 m/s で約 0.2 m = 約 0.11 s)。
         # 地図の壁の印を付けるときだけ、この時間ぶん手前の姿勢で照らす (0 = 補正しない)
         d('scan_latency_s', 0.0)
+        # 地図照合は「スキャンを撮った時刻の姿勢」から探す (撮ってから今までに進んだぶんを速度とジャイロで戻す)。
+        # 無いと、今の姿勢に古いスキャンを合わせるので、照合のたびに位置が 速度 × 古さ だけ後ろへ引かれる
+        # (2026-10-14 sim: 2.8 m/s で 0.05〜0.11 m の遅れ。実機 10/12 は速度の見積もりが 15% 速く、打ち消されて見えていなかった)。
+        # 古さ = 今 − スキャンのスタンプ + scan_latency_s
+        d('match_motion_comp', True)
 
         p = self.get_parameter
         self.rate = float(p('rate_hz').value)
@@ -388,6 +407,13 @@ class SensorFusion(Node):
         self.keepout_min_fit = float(p('keepout_min_fit').value)
         self.map_wall_tol = float(p('map_wall_tol_m').value)
         self.scan_latency = float(p('scan_latency_s').value)
+        self.match_motion_comp = bool(p('match_motion_comp').value)
+        self.match_min_inlier = float(p('match_min_inlier').value)
+        self.match_drop_beyond = float(p('match_drop_beyond_m').value)
+        # 調べもの用: 環境変数 MINICAR_MATCH_LOG にファイル名を入れると、照合 1 回ごとの数字を書き出す
+        self._match_log = open(os.environ['MINICAR_MATCH_LOG'], 'w', buffering=1) if os.environ.get('MINICAR_MATCH_LOG') else None
+        self.match_inlier_tol = float(p('match_inlier_tol_m').value)
+        self.match_along_min_gain = float(p('match_along_min_gain').value)
         self.keepout_areas = []
         if self.use_keepout:
             try:
@@ -447,9 +473,11 @@ class SensorFusion(Node):
                     raise RuntimeError('minicar_sim の course.py が見つからない')
                 sys.path.insert(0, _d)
                 from course import WALLS_M
-                self.matcher = ScanMatcher(DistanceField(WALLS_M, res=0.02))
+                ex = [float(v) for v in p('match_extra_walls').value]
+                extra = [tuple(ex[i:i + 4]) for i in range(0, len(ex) - 3, 4)]
+                self.matcher = ScanMatcher(DistanceField(list(WALLS_M) + extra, res=0.02))
                 self.get_logger().info(
-                    f"スキャンマッチ有効 (壁 {len(WALLS_M)} 枚の地図)")
+                    f"スキャンマッチ有効 (壁 {len(WALLS_M)} 枚の地図" + (f" + 足した壁 {len(extra)} 枚)" if extra else ")"))
             except Exception as e:      # noqa: BLE001
                 self.get_logger().error(f"地図を読めないのでスキャンマッチ無効: {e}")
                 self.use_match = False
@@ -1110,10 +1138,35 @@ class SensorFusion(Node):
                              stride=_stride(self.match_step, s.angle_increment),
                              origin_x=self.lidar_mx, origin_y=self.lidar_my,
                              mount_yaw=self.lidar_myaw)
-        pose0 = (self.x, self.y, self.ekf.yaw)
+        age = 0.0
+        if self.match_motion_comp:
+            age = max(0.0, min(0.2, self._now() - self.t_lidar)) + self.scan_latency
+        wz = self.gyro - self.ekf.bias
+        yaw_m = self.ekf.yaw - 0.5 * wz * age
+        pose0 = (self.x - self.speed * math.cos(yaw_m) * age, self.y - self.speed * math.sin(yaw_m) * age,
+                 wrap_pi(self.ekf.yaw - wz * age))
+        if self.match_drop_beyond > 0.0:
+            pts = self.matcher.drop_beyond(pose0, pts, self.match_drop_beyond)
         pose, cost, fit = self.matcher.search(pose0, pts)
+        fit0 = fit
+        if fit < self.match_min_fit and self.match_min_inlier > 0.0:
+            inl = self.matcher.inlier_ratio(pose, pts, self.match_inlier_tol)
+            if inl >= self.match_min_inlier:
+                fit = max(fit, min(inl, self.match_min_fit + 0.01))   # 採るが、適合度としては下限ぎりぎり (疑いの判定は緩めない)
         self.match_fit = float(fit)
         dx, dy = pose[0] - pose0[0], pose[1] - pose0[1]
+        lat_only = False
+        if (self.match_along_min_gain > 0.0 and fit >= self.match_min_fit
+                and self.matcher.along_gain(pose, pts, cost) < self.match_along_min_gain):
+            # 前後は決まらない: 横方向の成分だけ残す
+            lat_only = True
+            nx, ny = -math.sin(pose[2]), math.cos(pose[2])
+            dl = dx * nx + dy * ny
+            dx, dy = dl * nx, dl * ny
+        if self._match_log is not None:
+            self._match_log.write(f'{self._now():.3f} {pose0[0]:.3f} {pose0[1]:.3f} {pose0[2]:.4f} {fit0:.3f} {fit:.3f} '
+                                  f'{pose[0] - pose0[0]:.3f} {pose[1] - pose0[1]:.3f} {wrap_pi(pose[2] - pose0[2]):.4f} '
+                                  f'{int(lat_only)} {self.speed:.2f} {age:.3f}\n')
         if fit < self.match_min_fit or math.hypot(dx, dy) > self.match_max_corr:
             self.n_match_ng += 1
             self.match_ng_run += 1
@@ -1124,7 +1177,7 @@ class SensorFusion(Node):
         a = self.match_alpha
         self.x += a * dx
         self.y += a * dy
-        if True:
+        if not lat_only:
             # 進行方向に前 (後) へ直した = 推測航法の速度が遅 (速) かった
             along = dx * math.cos(pose0[2]) + dy * math.sin(pose0[2])
             corr = self.obs_k_match * along / max(1e-3, self.match_period)

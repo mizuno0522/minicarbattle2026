@@ -78,6 +78,7 @@ HOST_ARGS = {
     'rpm_model_fwd_gain': '10.0',
     'rpm_model_fwd_offset': '0.075',
     'rpm_model_v_max': '1.2',
+    'rpm_model_kind': 'lag',
 }
 VEHICLE_ARGS = {
     'mode': 'qualify',

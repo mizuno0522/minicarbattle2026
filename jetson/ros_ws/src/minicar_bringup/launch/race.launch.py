@@ -118,6 +118,7 @@ def generate_launch_description():
         DeclareLaunchArgument('rpm_model', default_value='true',
                               description='RPM センサなし (既定): スロットルから車輪速を見積もる + LiDAR でスタック判定。'
                                           'RPM センサを積んだら false'),
+        DeclareLaunchArgument('rpm_model_kind', default_value='lag', description='見積もりの式: lag (2026-10-10〜の一次遅れ) / esc (2026-10-12 の録画から取り出した車の式)'),
         DeclareLaunchArgument('use_camera', default_value='false',
                               description='カメラを積んでいる (既定は積んでいない)。false で camera_node と画像の検出器を起動しない'),
         DeclareLaunchArgument('scan_match', default_value='true',
@@ -174,7 +175,8 @@ def generate_launch_description():
 
         include(hw, 'hw.launch.py', {'serial_port': serial_port,
                                      'use_camera': LaunchConfiguration('use_camera'),
-                                     'rpm_model': LaunchConfiguration('rpm_model')}),
+                                     'rpm_model': LaunchConfiguration('rpm_model'),
+                                     'rpm_model_kind': LaunchConfiguration('rpm_model_kind')}),
 
         # LiDAR (無制限部門)。/scan の供給元。
         include(hw, 'lidar.launch.py', {'lidar_ip': lidar_ip},

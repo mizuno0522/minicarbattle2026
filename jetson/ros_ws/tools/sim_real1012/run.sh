@@ -1,6 +1,6 @@
 #!/bin/bash
 # 実機 10/12 の構成 (outer_u・v 3.0・vehicle m05real) で sim の予選を 1 本走らせて採点し、bag も残す。
-#   run.sh <tag> <laps> <timeout_s> [launch 引数... (common.txt の後ろに足す・上書き)]
+#   [TUNE=...] run.sh <tag> <laps> <timeout_s> [launch 引数... (common.txt の後ろに足す・上書き)]
 WS=/home/jetson/ros_ws
 D=$WS/scratchpad/sim_real1012
 tag=$1; laps=$2; tmo=$3; shift 3
@@ -16,6 +16,8 @@ rm -rf $D/bag_$tag
 ros2 bag record -o $D/bag_$tag /sim/odom_truth /fusion/odom /actuator_cmd /last_lap_time /rosout /imu/yaw_rate /arbiter/speed_target /fusion/loc_doubt /sim/time > $D/rec_$tag.log 2>&1 &
 REC=$!
 sleep 2
+# TUNE="mppi_controller.ay_limit=4.1 local_planner.ay_limit=4.1 ..." で、発進の前に走行中に変えられる値 (live_params) を入れる
+for kv in $TUNE; do nd=${kv%%.*}; r=${kv#*.}; timeout 10 ros2 param set /$nd ${r%%=*} ${r#*=} >> $D/launch_$tag.tune 2>&1; done
 for i in 1 2; do timeout 30 ros2 topic pub --times 6 --rate 2 /run std_msgs/Bool 'data: true' >/dev/null 2>&1; sleep 1; done
 python3 $WS/src/minicar_sim/scripts/bench_eval.py --laps $laps --timeout $tmo --no-shortcut --route-name $rn --out $D/res_$tag.json > $D/eval_$tag.log 2>&1
 kill -INT $REC; sleep 3
