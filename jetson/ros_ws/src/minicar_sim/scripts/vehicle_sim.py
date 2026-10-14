@@ -160,6 +160,8 @@ class VehicleSim(Node):
         self.declare_parameter('steer_limit_norm', 1.0)
         self.declare_parameter('steer_delay_s', 0.0)
         self.declare_parameter('steer_tau_s', 0.0)
+        # steer_backlash_norm: 舵の遊び (指令の単位、幅)。向きを変えるときは遊びの幅を詰めるまで舵が動かない (既定 0 = 無効)
+        self.declare_parameter('steer_backlash_norm', 0.0)
         self.declare_parameter('range_flaky', '')
         self.declare_parameter('range_drop_p', 0.0)
         self.declare_parameter('range_ghost_p', 0.0)
@@ -405,8 +407,10 @@ class VehicleSim(Node):
         sk = [float(v) for v in p('steer_curve_kappa').value]
         self.steer_curve = (np.array(sc), np.array(sk)) if len(sc) >= 3 and len(sc) == len(sk) else None
         self.steer_limit = float(p('steer_limit_norm').value)
-        self.steer_delay = float(p('steer_delay_s').value)
-        self.steer_tau = float(p('steer_tau_s').value)
+        self.steer_delay = float(os.environ.get('MINICAR_SIM_STEER_DELAY', p('steer_delay_s').value))  # 検証用の上書き
+        self.steer_tau = float(os.environ.get('MINICAR_SIM_STEER_TAU', p('steer_tau_s').value))
+        self.steer_backlash = float(os.environ.get('MINICAR_SIM_STEER_BACKLASH', p('steer_backlash_norm').value))  # 検証用の上書き
+        self._steer_play = 0.0
         self._steer_q = collections.deque()
         self.lidar_latency = float(p('lidar_latency_s').value)
         self._scan_q = collections.deque()
@@ -1353,6 +1357,10 @@ class VehicleSim(Node):
             while len(q) > 1 and q[1][0] <= self.sim_time - self.steer_delay:
                 q.popleft()
             cmd = q[0][1]
+        if self.steer_backlash > 0.0:
+            h = 0.5 * self.steer_backlash
+            self._steer_play = min(cmd + h, max(cmd - h, self._steer_play))
+            cmd = self._steer_play
         if self.steer_curve is not None:
             ang = math.atan(float(np.interp(cmd, *self.steer_curve)) * self.L)
         else:

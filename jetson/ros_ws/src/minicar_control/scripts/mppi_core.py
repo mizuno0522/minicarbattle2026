@@ -300,7 +300,8 @@ def solve(state, ref_xy, sdf, params=None, u_nom=None, rivals=None,
     1 周期ぶんの MPPI を解く。純関数: 同一入力 + 同一 seed で bit-exact。
 
     state          : (steer_real, v) いまの実舵角 [rad] と速度 [m/s]。
-                     位置と方位は車体座標の原点 (0,0,0) に固定。
+                     位置と方位は車体座標の原点 (0,0,0)。(steer, v, x0, y0, psi0) と渡すと
+                     ロールアウトをその姿勢から始める (舵のむだ時間の補償。参照線と SDF は車体座標のまま)。
     ref_xy         : [(x,y),...] 参照線 (車体座標・前方)。
     sdf            : dict(dist, x0, y0, res) 壁 SDF。None なら壁項を落とす
                      (呼び出し側はフォールバックへ切り替える判断をする)。
@@ -319,6 +320,7 @@ def solve(state, ref_xy, sdf, params=None, u_nom=None, rivals=None,
 
     steer0 = float(state[0])
     v0 = float(state[1])
+    x0, y0, psi0 = (float(state[2]), float(state[3]), float(state[4])) if len(state) >= 5 else (0.0, 0.0, 0.0)
     if v_target is None:
         v_target = v0
     # v_target はスカラでも (N,) の地平プロファイルでもよい。
@@ -379,9 +381,9 @@ def solve(state, ref_xy, sdf, params=None, u_nom=None, rivals=None,
     np.maximum(u[:, :, 1], 0.0, out=u[:, :, 1])
 
     # --- ② 転がす: 弧長刻み + アクチュエータ入りの前進積分 ---
-    x = np.zeros(K)
-    y = np.zeros(K)
-    psi = np.zeros(K)
+    x = np.full(K, x0)
+    y = np.full(K, y0)
+    psi = np.full(K, psi0)
     v = np.full(K, v0)
     steer = np.full(K, steer0)
 
@@ -542,10 +544,10 @@ def solve(state, ref_xy, sdf, params=None, u_nom=None, rivals=None,
         res.u_nom = nxt
 
     # 予測軌跡 (K=1・雑音なしで u_new を転がす)
-    tx = ty = tpsi = 0.0
+    tx, ty, tpsi = x0, y0, psi0
     tv, tst = v0, steer0
     _real_r = p['steer_realization'] if p.get('steer_realization_right', -1.0) < 0.0 else p['steer_realization_right']
-    traj = [(0.0, 0.0)]
+    traj = [(x0, y0)]
     for n in range(N):
         dt = min(p['dt_max_s'], p['arc_step_m'] / max(tv, p['arc_v_floor']))
         tgt = (_real_r if u_new[n, 0] < 0.0 else p['steer_realization']) * u_new[n, 0]

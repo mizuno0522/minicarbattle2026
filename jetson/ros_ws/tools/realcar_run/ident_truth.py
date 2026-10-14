@@ -43,6 +43,13 @@ for lo in np.arange(-0.8, 0.8, 0.1):
     if k.sum() < 40: continue
     c = round(lo + 0.05, 2); med = float(np.median(kap[k])); mod = math.tan(c * 0.42) / 0.21
     R['steer_curve'].append([c, round(med, 3), int(k.sum())]); print(f'  {c:+.2f}: {med:+.2f} ({np.percentile(kap[k], 25):+.2f}〜{np.percentile(kap[k], 75):+.2f})  モデル {mod:+.2f} 比 {med / mod:.2f}  {k.sum()} 点')
+# 舵の中立と小さい舵の効き: |指令| < 0.4 で 曲率 = g × (指令 − c0) を当てる。c0 が中立のずれ (+ は左へ指令しないと直進しない)
+k = k0 & (np.abs(st) < 0.4)
+if k.sum() > 100:
+    g, b = np.polyfit(st[k], kap[k], 1); c0 = -b / g
+    R['steer_neutral_cmd'] = round(float(c0), 3); R['steer_small_gain'] = round(float(g), 3)
+    print(f'舵の中立: 指令 {c0:+.3f} で直進 (曲率 = {g:.2f} × (指令 − 中立))。モデルの傾き {1 / 0.21 * 0.42:.2f}、比 {g / (0.42 / 0.21):.2f}。'
+          f'hw_params の steer_center_us を {c0 * 400:+.0f} us 動かすと打ち消せる (steer_left/right_us 1900/1100 のとき)')
 # 速度で効きが変わるか (アンダーステア)
 print('舵の効き (曲率 / モデル) と速度: 指令 0.3〜0.75 の左右')
 for lo, hi in ((0.8, 1.5), (1.5, 2.2), (2.2, 3.0), (3.0, 3.8)):

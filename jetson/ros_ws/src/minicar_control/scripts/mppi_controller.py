@@ -82,6 +82,10 @@ class MppiController(ControllerBase):
         d('max_steer_rad', 0.42)
         d('steer_scale', 2.4)
         d('steer_tau_s', 0.06)
+        # 舵のむだ時間の補償 [s] (0 = 無効)。直近この時間に出した舵の指令はまだ車に効いていないとみなし、
+        # その指令で姿勢を先へ進めた所からロールアウトを始める。2026-10-14: 実機の直線の振れ (L2 28〜35 度・L3 24〜28 度) は
+        # sim の舵のむだ時間を 0.05 → 0.10 s にすると近づいた (9 → 17〜26 度)
+        d('delay_comp_s', 0.0)
         d('steer_realization', 1.0)
         d('steer_realization_right', -1.0)   # 右だけ別の実現率 (負なら左右同じ)
         # --- 速度計画 (摩擦円と路面だけ。幾何の項は存在しない: M1) ---
@@ -378,6 +382,7 @@ class MppiController(ControllerBase):
             'rollout_a_decel': lambda v: self.core_params.__setitem__('rollout_a_decel', v),
             'rollout_a_accel': lambda v: self.core_params.__setitem__('rollout_a_accel', v),
             'steer_tau_s': lambda v: self.core_params.__setitem__('steer_tau_s', v),
+            'delay_comp_s': lambda v: setattr(self, 'delay_comp', max(0.0, min(0.5, v))),
             'steer_realization': lambda v: self.core_params.__setitem__('steer_realization', v),
             'steer_realization_right': lambda v: self.core_params.__setitem__('steer_realization_right', v),
             'w_head': lambda v: self.core_params.__setitem__('w_head', v),
@@ -461,6 +466,8 @@ class MppiController(ControllerBase):
         self.u_nom = None
         self.speed_est = 0.0
         self.steer_est = 0.0           # 実舵角の推定 (指令の一次遅れ模型)
+        self.delay_comp = max(0.0, float(g('delay_comp_s')))
+        self.cmd_hist = deque(maxlen=60)   # (時刻, 実現率を掛けた舵の指令) むだ時間の補償用
         self.cycle = 0
         self.solve_ms = deque(maxlen=90)
         self.neff_bad = 0
@@ -598,6 +605,7 @@ class MppiController(ControllerBase):
         self.activate_time = self.get_clock().now()
         self.u_nom = None
         self.steer_prev = None
+        self.cmd_hist.clear()
 
     # =================================================================
     def compute(self):
@@ -655,7 +663,8 @@ class MppiController(ControllerBase):
                 # 2.97 m/s で奥の壁に当たった。9/27 夜 ゴースト A v7)。寄せ先だけを戻す
 
         t0 = time.perf_counter()
-        res = mppi_core.solve((self.steer_est, self.speed_est), ref,
+        state = self._delay_state(now) if self.delay_comp > 0.0 else (self.steer_est, self.speed_est)
+        res = mppi_core.solve(state, ref,
                               self.sdf, params=params, u_nom=self.u_nom,
                               rivals=rivals, lateral_offset=offset,
                               v_target=v_tgt,
@@ -671,6 +680,11 @@ class MppiController(ControllerBase):
         dt = 1.0 / 30.0
         _rr = self.core_params['steer_realization_right']
         tgt = (_rr if (res.steer_rad < 0.0 and _rr >= 0.0) else self.core_params['steer_realization']) * res.steer_rad
+        if self.delay_comp > 0.0:
+            # むだ時間の補償: いま車に効いているのは delay_comp 前の指令
+            old = [g for (t, g) in self.cmd_hist if t <= now - self.delay_comp]
+            self.cmd_hist.append((now, tgt))
+            tgt = old[-1] if old else self.steer_est
         self.steer_est += (tgt - self.steer_est) * min(
             1.0, dt / max(1e-3, self.core_params['steer_tau_s']))
 
@@ -722,6 +736,24 @@ class MppiController(ControllerBase):
             self.steer_prev = steer
         steer_norm = max(-1.0, min(1.0, steer * self.steer_scale))
         return make_cmd(speed_mps=v, steer_norm=steer_norm)
+
+    def _delay_state(self, now):
+        """むだ時間の補償: まだ効いていない直近の指令で、舵 (一次遅れ) と姿勢を delay_comp 先へ進める。
+        戻り値は mppi_core.solve の state (steer, v, x0, y0, psi0)。参照線・SDF は車体座標のまま。"""
+        dt = 1.0 / 30.0
+        n = max(1, int(round(self.delay_comp / dt)))
+        pend = [g for (t, g) in self.cmd_hist if t > now - self.delay_comp][-n:]
+        pend = [pend[0] if pend else self.steer_est] * (n - len(pend)) + pend
+        tau = max(1e-3, self.core_params['steer_tau_s'])
+        L = self.core_params['wheelbase_m']
+        v = max(0.0, self.speed_est)
+        s, x, y, psi = self.steer_est, 0.0, 0.0, 0.0
+        for g in pend:
+            s += (g - s) * min(1.0, dt / tau)
+            psi += v * math.tan(s) / L * dt
+            x += v * math.cos(psi) * dt
+            y += v * math.sin(psi) * dt
+        return (s, self.speed_est, x, y, psi)
 
     # -----------------------------------------------------------------
     def _inputs_ok(self, now):

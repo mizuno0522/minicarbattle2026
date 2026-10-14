@@ -7,7 +7,10 @@ tag=$1; laps=$2; tmo=$3; shift 3
 source /opt/ros/humble/setup.bash
 source $WS/install/setup.bash
 export PYTHONNOUSERSITE=1
-p=$($WS/tools/own_stack_pids.sh); [ -n "$p" ] && kill -9 $p; sleep 2
+# DDS_LO=1 (既定): ループバックだけで通信 (cyclonedds_lo.xml)。無線 LAN のアドレスが変わると sim の採点が空になるため
+[ "${DDS_LO:-1}" = 1 ] && export CYCLONEDDS_URI=file://$D/cyclonedds_lo.xml
+p=$($WS/tools/own_stack_pids.sh); [ -n "$p" ] && kill -9 $p
+pkill -INT -f "ros2 bag record -o $D/bag_" ; sleep 2   # 前の回の録画が残っていたら閉じる
 ARGS="$(cat $D/common.txt) $*"
 rn=outer_u; for x in $ARGS; do case "$x" in route_name:=*) rn=${x#route_name:=};; esac; done
 ros2 launch minicar_sim sim.launch.py rviz:=false fusion:=true qualify_laps:=99 $ARGS > $D/launch_$tag.log 2>&1 &
@@ -19,7 +22,7 @@ sleep 2
 # TUNE="mppi_controller.ay_limit=4.1 local_planner.ay_limit=4.1 ..." で、発進の前に走行中に変えられる値 (live_params) を入れる
 for kv in $TUNE; do nd=${kv%%.*}; r=${kv#*.}; timeout 10 ros2 param set /$nd ${r%%=*} ${r#*=} >> $D/launch_$tag.tune 2>&1; done
 for i in 1 2; do timeout 30 ros2 topic pub --times 6 --rate 2 /run std_msgs/Bool 'data: true' >/dev/null 2>&1; sleep 1; done
-python3 $WS/src/minicar_sim/scripts/bench_eval.py --laps $laps --timeout $tmo --no-shortcut --route-name $rn --out $D/res_$tag.json > $D/eval_$tag.log 2>&1
+timeout -k 10 $((tmo + 90)) python3 $WS/src/minicar_sim/scripts/bench_eval.py --laps $laps --timeout $tmo --no-shortcut --route-name $rn --out $D/res_$tag.json > $D/eval_$tag.log 2>&1
 kill -INT $REC; sleep 3
 p=$($WS/tools/own_stack_pids.sh); [ -n "$p" ] && kill -9 $p
 echo "done $tag"; head -c 2500 $D/res_$tag.json 2>/dev/null
