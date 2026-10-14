@@ -200,6 +200,25 @@ ros2 topic pub -r 10 /actuator_cmd minicar_msgs/DriveCommand \
 >   後退は FW がブレーキ → 中立 → 後退の順に出すので、スクリプトは負の指令を出すだけ。
 > - どちらも `--max-throttle` / `--max-time` に上限があり、終了と Ctrl-C でニュートラル・中央を送る。
 
+### 1a. 走った録画から舵の中立・効き・むだ時間を出す (✎ 10/14)
+
+車を浮かせた較正では中立のずれ (走らせると流れる) とむだ時間は出ない。走行の録画 (閉じた bag) から出す:
+
+```bash
+cd jetson/ros_ws/tools/realcar_run
+python3 scan_truth.py ~/bags/<録画> --out truth_<録画>.npz      # LiDAR を地図に当て直した本当の位置・速度
+python3 ident_truth.py truth_*.npz --out ident.json              # 舵の中立・小さい舵の効き・遅れ・加速・ブレーキ
+python3 ../sim_real1012/weave.py truth_*.npz                     # 直線ごとの向きの振れ幅と舵指令の標準偏差
+```
+
+- **中立**: `ident_truth.py` が「指令 +0.055 で直進」のように出し、`steer_center_us` をいくつ動かせば打ち消せるかも出す
+  (10/12 の M-05 で +22 us、未反映)。ステアのロッドを作り直したら測り直す
+- **効き**: 中立のずれを除いた小さい舵の効き。10/12 は左右とも設定の 0.95 倍 → `steer_realization` は 1.0 のまま。
+  速度に `/fusion/odom` (スロットルからの見積もり) を使うと過大評価で効きが小さく見える (「左 0.72 / 右 0.45」は見かけだった)
+- **むだ時間**: 指令と曲率の相関の山 (10/12 は 0.14 s、一次遅れがあると長めに出る)。sim (`vehicle:=m05real`) の
+  `steer_delay_s` 0.13 で直線の振れ幅 (実機 L2 28〜35 度・L3 24〜28 度) が再現する。補償は
+  `tune.py mppi_controller.delay_comp_s=0.10` (走行中に入れられる。既定 0、実機は未走行)
+
 ---
 
 ## 2. 車輪速較正 ★最重要★
