@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-import sys, glob, math, sqlite3
 """北東の角の膨らみ: sim の bag (/sim/odom_truth) から周ごとの最大 x とその場所の y・速度。usage: ne_maxx.py <bag ディレクトリ>..."""
+import sys, glob, math, sqlite3
 import numpy as np
 from rclpy.serialization import deserialize_message
 from nav_msgs.msg import Odometry
