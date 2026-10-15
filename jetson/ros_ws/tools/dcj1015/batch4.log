@@ -1,0 +1,11 @@
+d4_z25_sc_1 "total_time_s": 32.94 "lap_times": [11.14, 21.94, 32.94] "rescues": 0 "body_contacts": 0 "body_min_xy": [5.68, 0.67] "body_clear_min_m": 0.001 
+d4_z20_sc_1 "total_time_s": 33.59 "lap_times": [11.19, 22.3, 33.59] "rescues": 0 "body_contacts": 0 "body_min_xy": [5.79, 5.93] "body_clear_min_m": 0.05 
+d4_z30_sc_1 "total_time_s": 32.06 "lap_times": [10.86, 21.26, 32.06] "rescues": 0 "body_contacts": 0 "body_min_xy": [2.92, 5.95] "body_clear_min_m": 0.004 
+d4_z25_sc_2 "total_time_s": 31.84 "lap_times": [10.54, 21.04, 31.84] "rescues": 0 "body_contacts": 0 "body_min_xy": [6.1, 5.9] "body_clear_min_m": 0.082 
+d4_z20_sc_2 "total_time_s": 33.94 "lap_times": [11.14, 22.54, 33.94] "rescues": 0 "body_contacts": 0 "body_min_xy": [6.18, 5.9] "body_clear_min_m": 0.088 
+d4_z30_sc_2 "total_time_s": 32.7 "lap_times": [10.84, 21.9, 32.7] "rescues": 0 "body_contacts": 1 "body_min_xy": [3.21, 5.93] "body_clear_min_m": -0.0 
+d4_z25_sc_3 "total_time_s": 32.16 "lap_times": [10.8, 21.5, 32.16] "rescues": 0 "body_contacts": 0 "body_min_xy": [3.54, 5.92] "body_clear_min_m": 0.052 
+d4_z20_sc_3 "total_time_s": 33.5 "lap_times": [11.24, 22.3, 33.5] "rescues": 0 "body_contacts": 0 "body_min_xy": [6.12, 5.94] "body_clear_min_m": 0.023 
+d4_z30_sc_3 "total_time_s": 36.1 "lap_times": [10.74, 21.6, 36.1] "rescues": 1 "body_contacts": 2 "body_min_xy": [6.34, 1.51] "body_clear_min_m": -0.0 
+d4_z25_ho_1 "total_time_s": 43.93 "lap_times": [16.78, 30.24, 43.93] "rescues": 1 "body_contacts": 3 "body_min_xy": [4.03, 5.9] "body_clear_min_m": -0.0 
+ALLDONE4
