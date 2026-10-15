@@ -1,0 +1,212 @@
+<title>近道 8 秒台の検証</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=BIZ+UDPGothic:wght@400;700&family=IBM+Plex+Mono:wght@400;600&display=swap">
+<style>
+/* 1 カラムの技術報告: 結論 → 図 → 表。数字は等幅で揃える */
+:root{
+  --bg:#f6f7f5; --panel:#ffffff; --fg:#1b2420; --muted:#5d6a64; --line:#d8ddd9;
+  --accent:#0f6e64; --team:#c77a12; --ok:#2f7d3a; --warn:#b4581b; --bad:#b3261e;
+  --s1:#8a9a94; --s2:#0f6e64; --s3:#4a63b0; --s4:#9b3d8c;
+  --body:"BIZ UDPGothic","Hiragino Sans","Noto Sans JP",sans-serif;
+  --mono:"IBM Plex Mono",ui-monospace,Menlo,monospace;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#121715; --panel:#1a211e; --fg:#e4ebe7; --muted:#9aa8a1; --line:#2e3833;
+  --accent:#4cc0b0; --team:#e0a24a; --ok:#6cc27a; --warn:#e39155; --bad:#ef7a70;
+  --s1:#7d8c86; --s2:#4cc0b0; --s3:#8ea3ec; --s4:#d68bc8; color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#121715; --panel:#1a211e; --fg:#e4ebe7; --muted:#9aa8a1; --line:#2e3833;
+  --accent:#4cc0b0; --team:#e0a24a; --ok:#6cc27a; --warn:#e39155; --bad:#ef7a70;
+  --s1:#7d8c86; --s2:#4cc0b0; --s3:#8ea3ec; --s4:#d68bc8; color-scheme:dark}
+body{background:var(--bg);color:var(--fg);font-family:var(--body);line-height:1.7;font-size:15px}
+.wrap{max-width:880px;margin:0 auto;padding-block:28px 56px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:flex;flex-direction:column;gap:28px}
+h1{font-size:1.65rem;margin:0;text-wrap:balance;letter-spacing:.01em}
+h2{font-size:1.15rem;margin:0 0 10px;text-wrap:balance;padding-bottom:6px;border-bottom:1px solid var(--line)}
+p{margin:0;max-width:68ch}
+.meta{color:var(--muted);font-size:.85rem;font-family:var(--mono)}
+.lede{font-size:1.02rem}
+.verdict{background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:6px;padding:16px 18px;display:flex;flex-direction:column;gap:10px}
+.verdict ul{margin:0;padding-left:1.2em;display:flex;flex-direction:column;gap:6px}
+.num{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.tbl{overflow-x:auto;border:1px solid var(--line);border-radius:6px;background:var(--panel)}
+table{border-collapse:collapse;width:100%;font-size:.88rem;min-width:620px}
+th,td{padding:7px 10px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:700;color:var(--muted);font-size:.78rem;letter-spacing:.04em;background:color-mix(in srgb,var(--panel) 85%,var(--line))}
+td.n{font-family:var(--mono);font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
+tr:last-child td{border-bottom:none}
+.pill{display:inline-block;font-size:.75rem;padding:1px 8px;border-radius:99px;border:1px solid currentColor;white-space:nowrap}
+.ok{color:var(--ok)} .warn{color:var(--warn)} .bad{color:var(--bad)} .mut{color:var(--muted)}
+figure{margin:0;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:14px}
+figcaption{color:var(--muted);font-size:.82rem;margin-top:8px}
+svg text{font-family:var(--mono);font-size:11px;fill:var(--muted)}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:.8rem;color:var(--muted);margin-top:6px}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.sw{width:18px;height:3px;border-radius:2px;display:inline-block}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:12px 14px;min-width:0}
+.card h3{margin:0 0 4px;font-size:.92rem}
+.card p{font-size:.86rem;color:var(--muted)}
+ol.steps{margin:0;padding-left:1.3em;display:flex;flex-direction:column;gap:6px}
+code{font-family:var(--mono);font-size:.85em;background:color-mix(in srgb,var(--line) 45%,transparent);padding:0 4px;border-radius:3px}
+</style>
+
+<div class="wrap">
+  <header style="display:flex;flex-direction:column;gap:6px">
+    <h1>近道 8 秒台の検証</h1>
+    <p class="meta" id="stamp">2026-10-16 08:30 · 掃引 47 本 + 一晩の N 増し · sim のみ (実機は未走行) · 近道 scg_r085 (1 周 27.96 m)</p>
+    <p class="lede">他チーム Team2 の 1 周 8.3〜8.8 秒を目安に、この車 (M-05・ダブルカルダン後の仮定の舵) がどこまで速くなれるかを、理論の下限と sim の実走で確かめた。</p>
+  </header>
+
+  <section class="verdict">
+    <strong>結論</strong>
+    <p><b>sim で救済なしに出せる最速は 1 周 約 10.0 s (最速 9.96 s、3 周 30.1〜30.9 s)。</b>構成 TZ6 = 舵のトリム + ⑤の上限 3.5 + 横加速度 6.0 (+ 推奨 A の補償)。Team2 の 8 秒台は、この車 (舵いっぱいで半径 0.61 m) では届かない。差は約 1.3〜1.7 s/周。</p>
+    <ul>
+      <li>推奨構成 A の sim は 1 周 <span class="num">10.2〜10.5 s</span>。同じ性能値での理論の下限 <span class="num">9.86 s</span> の約 3.5% 以内で、<b>制御は限界の近くまで来ている</b>。</li>
+      <li>残りの差を決めるのは<b>横加速度 (タイヤの横の踏ん張り)</b>。直線の速さは 4.5 m/s より上ではほとんど効かず、加減速も効きは小さい。</li>
+      <li>8 秒台の理論下限には <b>横加速度 7.0 以上・直線 4.5 m/s・減速 4 m/s²</b> が要る (下限 <span class="num">8.7〜8.8 s</span>)。実機の横加速度は 10/12 の録画の 99% 点で 7.1 なので、物理的には届く範囲。</li>
+      <li>A が失っている時間の大半 (約 0.9 s/周) は北の直線、⑤の仕切りの中 (幅 0.70 m) の速さの上限 3.0。ここを速く抜けられるかが二つ目の鍵。</li>
+      <li id="sweep-verdict">sim の掃引 (1 段目): ay 6.0 は 3/3 成功で 1 周 10.3〜10.4 s。ay 6.5 で最速 9.94 s が出るが 3 本中 2 本で⑤に接触、ay 7.0 は全本接触、直線 4.5 は崩れる。<b>いまの車と制御で安定して出せるのは 1 周 10.3 s 前後</b>。</li>
+      <li>崩れの原因は⑤の中で車が参照線より 0.1〜0.2 m 北に寄ること。自己位置は正しく (誤差 4 cm 以下)、<b>舵の中立のずれ (指令 +0.063 で直進、10/12 の実測)</b> を MPPI が知らないための定常偏差と見ている。トリムで打ち消した車で確かめた (下)。</li>
+      <li>2 段目: ⑤の上限を 3.5 にしても A は 3/3 成功で 3 周 <b>約 0.9 s 速い</b> (30.9〜31.8 s)。ay 6.5 と重ねると全本崩れる。車の最高速を実測の式の 3.6 m/s に落としても +0.3 s だけで、外挿の仮定にはあまり依らない。</li>
+      <li>舵のトリム (実機なら steer_center_us +25 us) で北の偏りが消え、壁とのすき間が 0.03〜0.05 → 0.08〜0.14 m に広がる。タイムは同じ。トリムに⑤上限 3.5 と ay 6.0 を重ねた TZ6 が 3/3 成功で最速。ay 6.5 はトリムがあっても東の折り返し (8.6, 3.0) で崩れ、舵いっぱいで回る角がこの車の横加速度の天井 (約 6.0)。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>理論の下限: 横加速度でどこまで縮むか</h2>
+    <figure>
+      <svg id="chart" viewBox="0 0 640 300" width="100%" role="img" aria-label="横加速度ごとの 1 周の理論下限"></svg>
+      <div class="legend" id="legend"></div>
+      <figcaption>準定常の見積もり (摩擦円 + 加減速の上限 + 最高速、tools/sweep/qss_lap.py)。帯は Team2 の 8.3〜8.8 s。点は sim の実走 (2・3 周目の速いほうの 1 周)。</figcaption>
+    </figure>
+  </section>
+
+  <section>
+    <h2>A はどこで時間を失っているか</h2>
+    <p style="margin-bottom:10px">n_A_17a の 2 周目 (10.70 s) を 12 区間に分け、準定常の速度 (9.86 s) と比べた。</p>
+    <div class="tbl"><table>
+      <thead><tr><th>区間</th><th>場所</th><th style="text-align:right">実走 [s]</th><th style="text-align:right">下限 [s]</th><th style="text-align:right">差 [s]</th><th>見立て</th></tr></thead>
+      <tbody>
+        <tr><td>0〜2</td><td>手前の直線 → 東の折り返し</td><td class="n">2.80</td><td class="n">2.45</td><td class="n">+0.36</td><td>加速が遅い (時定数 0.83 s)</td></tr>
+        <tr><td>3〜5</td><td>②坂の開口〜④</td><td class="n">2.92</td><td class="n">3.42</td><td class="n">−0.50</td><td>実際の線が参照線より内側で短い</td></tr>
+        <tr><td>6〜9</td><td>北の直線 (⑤の仕切り)</td><td class="n">3.54</td><td class="n">2.65</td><td class="n warn">+0.89</td><td>⑤の速さの上限 3.0 で抑えている</td></tr>
+        <tr><td>10〜11</td><td>西の角 → L1</td><td class="n">1.44</td><td class="n">1.33</td><td class="n">+0.11</td><td>ほぼ下限どおり</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <section>
+    <h2>sim の限界の掃引</h2>
+    <p style="margin-bottom:10px">共通: m05dcj (舵 ±0.95 の仮定)・坂の開口の実測位置と図面に無い壁あり・補償 0.15・w_head 20・実現率 0.75・3 周。成功 = 救済 0 かつ接触 0。</p>
+    <div class="tbl"><table>
+      <thead><tr><th>組</th><th>条件</th><th style="text-align:right">本数</th><th>結果</th><th style="text-align:right">3 周 [s]</th><th style="text-align:right">最速 1 周 [s]</th><th style="text-align:right">最小すき間 [m]</th></tr></thead>
+      <tbody id="sweep"></tbody>
+    </table></div>
+  </section>
+
+  <section>
+    <h2>一晩の N 増し (10/15 夜〜10/16 朝、17 巡で打ち切り)</h2>
+    <div class="tbl"><table>
+      <thead><tr><th>組</th><th>条件</th><th style="text-align:right">N</th><th style="text-align:right">成功</th><th style="text-align:right">3 周 中央 [s]</th><th style="text-align:right">最速 1 周 [s]</th></tr></thead>
+      <tbody>
+        <tr><td>A</td><td>推奨: 直線 4.0・ay 5.5・減速 3.0・⑤上限 3.0</td><td class="n">33</td><td class="n ok">33</td><td class="n">31.90</td><td class="n">10.20</td></tr>
+        <tr><td>B</td><td>A を保守的な舵の表で</td><td class="n">17</td><td class="n">16</td><td class="n">32.30</td><td class="n">10.34</td></tr>
+        <tr><td>C / D</td><td>⑤上限 2.5 (D は保守的な表)</td><td class="n">17 / 17</td><td class="n ok">17 / 17</td><td class="n">32.84 / 33.23</td><td class="n">10.70 / 10.86</td></tr>
+        <tr><td>E</td><td>舵の上限 0.90</td><td class="n">16</td><td class="n">15</td><td class="n">32.07</td><td class="n">10.40</td></tr>
+        <tr><td>F</td><td>舵角が増えていない (悲観)</td><td class="n">16</td><td class="n bad">0</td><td class="n">39.12</td><td class="n">10.86</td></tr>
+        <tr><td>G / H / I</td><td>ay 5.0 / 補償 0.13 / 実現率 0.80</td><td class="n">16 ずつ</td><td class="n">14 / 16 / 16</td><td class="n">32.50 / 31.73 / 31.92</td><td class="n">10.24〜10.54</td></tr>
+        <tr><td>J / K</td><td>控えめ (直線 3.0・ay 4.5) 近道 / 外周</td><td class="n">16 ずつ</td><td class="n ok">16 / 16</td><td class="n">37.88 / 47.72</td><td class="n">12.04 / 15.66</td></tr>
+        <tr><td>L</td><td>近道・速さの上限 1.5 (実機の 1 本目)</td><td class="n">16</td><td class="n ok">16</td><td class="n">62.05</td><td class="n">20.30</td></tr>
+      </tbody>
+    </table></div>
+    <p class="mut" style="margin-top:8px;font-size:.85rem">212 本の時点の集計。F は北の壁 (7.0, 4.0) で毎回救済。E の救済 2 本のうち n_E_17 は、私が流した集計と CPU を取り合った無効な 1 本。</p>
+  </section>
+
+  <section>
+    <h2>実現できる見込み</h2>
+    <div class="cols">
+      <div class="card"><h3>届きそう: 10.0〜10.3 s</h3><p>TZ6 (3/3)・TZ (5/5)・A (33/33)。前提は実機の舵の表 (指令 0.95 の曲率 1.45 以上) と舵の中立のトリム。どちらも今夜の外周 1 本の録画で確かめられる。</p></div>
+      <div class="card"><h3>崩れる: 9.5〜9.9 s</h3><p>ay 6.5〜7.0・減速 3.5〜4 で 1 周 9.5〜9.9 s が出るが、全組で救済か接触が出る。舵いっぱいで回る東の折り返しと⑤で外へふくらむ。</p></div>
+      <div class="card"><h3>この車では無理: 8 秒台</h3><p>理論下限でも ay 7 以上が要るが、この車は舵の切れ角 (半径 0.61 m) が天井で ay 6.0 まで。舵の切れ角を増やすか、軽い車体が要る。</p></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>試して採らなかったもの</h2>
+    <p>曲率最小の線 (tools/race_line.py、曲率の上限 1.45) を近道に当てた。1 周が 27.96 → 30.16 m に伸び、下限も 9.86 → 11.31 s に悪化したので不採用。今の手描きの scg_r085 が十分よい線。</p>
+  </section>
+
+  <section>
+    <h2>前提と未検証の点</h2>
+    <ul style="margin:0;padding-left:1.2em;display:flex;flex-direction:column;gap:4px">
+      <li>舵 ±0.95 の曲率は 10/12 の実測 (±0.75 まで) からの外挿。実機では未実測。</li>
+      <li>舵の中立のずれ +0.063 は 10/12 (ダブルカルダン前) の実測。トリムは sim の表だけで試した (実機の steer_center_us は未変更)。</li>
+      <li>直線 4.0〜4.5 m/s・スロットル上限 0.48 以上は外挿。実機の最高速は未実測。</li>
+      <li>sim のカーペットの μ は 0.85 (μg 8.3)。実機の横加速度の 99% 点 7.1 は旧駆動系・舵 ±0.75 の 10/12 の録画。</li>
+      <li>減速 3.0〜4.0 は、10/12 の実測 2.6〜4.0 m/s² の幅の中。直線での測り直しが要る。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>今夜の実機 (20 時以降)</h2>
+    <ol class="steps">
+      <li>前輪を浮かせて <code>steer_calib.py pwm</code> で舵の端を確かめる (指令 0.95 = 1880/1120 us)。</li>
+      <li>OK なら舵の上限を 0.95 にし、MPPI の max_steer_rad を 0.396 にする (設定はまだ変えていない)。</li>
+      <li>外周 outer_w_hoio を実績のある低速で 1 本、次に直線 3.0・ay 4.5 で 3 周を録画する。</li>
+      <li><code>scan_truth.py</code> → <code>ident_truth.py</code> で舵の表と中立を取り直す。中立のずれ × 400 us だけ steer_center_us を動かし、外周 1 本で確かめる。</li>
+      <li>±0.85 以上で曲率 1.45 以上なら、近道を速さの上限 1.5 で 1 本走る。段を上げるのは別の日に、A → TZ → TZ6 の順で。</li>
+    </ol>
+  </section>
+</div>
+
+<script>
+// 準定常の下限 (ay 4.5〜8.0) と sim の実走点。掃引の結果は SWEEP に足していく
+const AY=[4.5,5.0,5.5,6.0,6.5,7.0,7.5,8.0];
+const QSS={"v3.6 加2.8 減3.0":[10.78,10.39,10.07,9.79,9.61,9.46,9.33,9.2],"v4.0 加2.8 減3.0":[10.6,10.2,9.86,9.56,9.3,9.08,8.89,8.76],"v4.5 加2.8 減4.0":[10.37,9.96,9.61,9.31,9.04,8.8,8.59,8.41],"v5.0 加4.0 減5.0":[10.04,9.64,9.3,9.0,8.74,8.5,8.29,8.1]};
+const COL=["--s1","--s2","--s3","--s4"];
+const SWEEP=[
+  {g:"S1",c:"ay 6.0・減速 3.0・直線 4.0",ay:6.0,runs:[[31.29,[10.39,20.89,31.29],0,0,0.048],[31.4,[10.34,20.84,31.4],0,0,0.037],[31.7,[10.44,21.25,31.7],0,0,0.024]]},
+  {g:"S2",c:"ay 6.5・減速 3.5・直線 4.0",ay:6.5,runs:[[30.1,[9.9,20.16,30.1],0,0,0.001],[30.45,[9.85,20.24,30.45],0,1,0],[34.21,[13.87,24.06,34.21],1,1,0]]},
+  {g:"S3",c:"ay 7.0・減速 4.0・直線 4.0",ay:7.0,runs:[[37.81,[10.31,23.81,37.81],2,4,0],[30.44,[10.2,20.4,30.44],0,1,0],[30.9,[10.2,20.8,30.9],0,1,0]]},
+  {g:"S4",c:"ay 7.0・減速 4.0・直線 4.5",ay:7.0,runs:[[34.6,[14.94,24.74,34.6],1,5,0],[50.74,[13.54,27.34,50.74],5,9,0],[54.66,[25.56,44.5,54.66],4,9,0]]},
+  {g:"Z1",c:"A + ⑤上限 3.5",ay:5.5,runs:[[30.86,[10.26,20.5,30.86],0,0,0.054],[30.96,[10.46,20.76,30.96],0,0,0.068],[31.8,[10.7,21.2,31.8],0,0,0.025]]},
+  {g:"Z2",c:"ay 6.5・減速 3.5 + ⑤上限 3.5",ay:6.5,runs:[[33.36,[9.3,23.06,33.36],1,3,0],[33.18,[13.34,23.24,33.18],1,3,0],[41.64,[13.04,26.8,41.64],3,5,0]]},
+  {g:"M",c:"A で車の最高速 3.6 (実測の式・悲観)",ay:5.5,runs:[[32.66,[10.8,21.6,32.66],0,0,0.04],[32.0,[10.66,21.36,32.0],0,0,0.092],[31.8,[10.56,21.14,31.8],0,0,0.042]]},
+  {g:"TA′",c:"A + 舵のトリム (誤った写像: 右いっぱいが 1.55→1.44 に減る)",ay:5.5,x:1,runs:[[31.9,[10.8,21.44,31.9],0,0,0.132],[31.5,[10.54,20.94,31.5],0,0,0.107],[32.3,[10.76,21.56,32.3],0,0,0.081]]},
+  {g:"TS2′",c:"S2 + 舵のトリム (誤った写像)",ay:6.5,x:1,runs:[[43.44,[18.84,28.94,43.44],3,4,0],[38.46,[14.3,28.6,38.46],2,2,0],[33.66,[9.86,23.76,33.66],1,0,0]]},
+  {g:"TS3′",c:"S3 + 舵のトリム (誤った写像)",ay:7.0,x:1,runs:[[51.25,[14.9,36.74,51.25],4,3,0],[49.1,[15.86,34.7,49.1],5,4,0],[43.6,[14.6,29.2,43.6],3,4,0]]},
+  {g:"TA",c:"A + 舵のトリム (実機と同じ写像: 中心だけ移す)",ay:5.5,runs:[[31.76,[10.76,21.29,31.76],0,0,0.081],[32.2,[10.65,21.65,32.2],0,0,0.108],[31.87,[10.79,21.3,31.87],0,0,0.1]]},
+  {g:"TS2",c:"S2 + 舵のトリム",ay:6.5,runs:[[30.25,[11.05,20.61,30.25],1,0,0],[38.64,[14.3,28.94,38.64],2,1,0],[32.8,[9.54,22.8,32.8],1,1,0]]},
+  {g:"TZ",c:"A + 舵のトリム + ⑤上限 3.5",ay:5.5,runs:[[30.79,[10.24,20.5,30.79],0,0,0.136],[31.0,[10.4,20.76,31.0],0,0,0.089],[31.2,[10.5,20.94,31.2],0,0,0.09],[30.44,[10.36,20.4,30.44],0,0,0.071],[30.63,[10.39,20.54,30.63],0,0,0.102]]},
+  {g:"TZ6",c:"TZ + ay 6.0 (最良)",ay:6.0,runs:[[30.41,[10.25,20.35,30.41],0,0,0.1],[30.9,[10.35,20.74,30.9],0,0,0.085],[30.14,[10.14,20.1,30.14],0,0,0.114]]},
+];
+const A_POINT={ay:5.5,t:10.20,label:"A"};
+const css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+function bestLap(l){const L=[l[0],l[1]-l[0],l[2]-l[1]];return Math.min(L[1],L[2]);}
+function draw(){
+  const s=document.getElementById('chart'),W=640,H=300,m={l:46,r:16,t:12,b:34};
+  const x=a=>m.l+(a-4.5)/(8-4.5)*(W-m.l-m.r), y=t=>m.t+(11-t)/(11-7.8)*(H-m.t-m.b);
+  let h=`<rect x="${m.l}" y="${y(8.8)}" width="${W-m.l-m.r}" height="${y(8.3)-y(8.8)}" fill="${css('--team')}" opacity=".16"/>`;
+  h+=`<text x="${W-m.r-4}" y="${y(8.8)-4}" text-anchor="end" style="fill:${css('--team')}">Team2 8.3〜8.8 s</text>`;
+  for(let t=8;t<=11;t+=0.5){h+=`<line x1="${m.l}" x2="${W-m.r}" y1="${y(t)}" y2="${y(t)}" stroke="${css('--line')}" stroke-width="1"/><text x="${m.l-6}" y="${y(t)+4}" text-anchor="end">${t.toFixed(1)}</text>`;}
+  AY.forEach(a=>{h+=`<text x="${x(a)}" y="${H-m.b+16}" text-anchor="middle">${a.toFixed(1)}</text>`;});
+  h+=`<text x="${(W+m.l)/2}" y="${H-4}" text-anchor="middle">横加速度の上限 [m/s²]</text>`;
+  h+=`<text x="12" y="${m.t+8}" >s/周</text>`;
+  Object.entries(QSS).forEach(([k,v],i)=>{h+=`<polyline fill="none" stroke="${css(COL[i])}" stroke-width="2" points="${v.map((t,j)=>x(AY[j])+','+y(t)).join(' ')}"/>`;});
+  const pts=[A_POINT];SWEEP.filter(g=>!g.x).forEach(g=>g.runs.forEach(r=>{if(r[2]===0)pts.push({ay:g.ay,t:bestLap(r[1]),label:g.g});}));
+  pts.forEach(p=>{h+=`<circle cx="${x(p.ay)}" cy="${y(p.t)}" r="4.5" fill="${css('--fg')}" stroke="${css('--panel')}" stroke-width="1.5"><title>${p.label} ${p.t.toFixed(2)} s</title></circle>`;});
+  s.innerHTML=h;
+  document.getElementById('legend').innerHTML=Object.keys(QSS).map((k,i)=>`<span><i class="sw" style="background:var(${COL[i]})"></i>下限 ${k}</span>`).join('')+`<span><i class="sw" style="background:var(--fg);height:8px;width:8px;border-radius:50%"></i>sim 実走 (救済なし)</span>`;
+}
+function table(){
+  document.getElementById('sweep').innerHTML=SWEEP.map(g=>{
+    const n=g.runs.length; if(!n) return `<tr><td>${g.g}</td><td>${g.c}</td><td class="n">0</td><td><span class="pill mut">待ち</span></td><td class="n">—</td><td class="n">—</td><td class="n">—</td></tr>`;
+    const ok=g.runs.filter(r=>r[2]===0&&r[3]===0).length, resc=g.runs.filter(r=>r[2]>0).length;
+    const tot=g.runs.map(r=>r[0]).sort((a,b)=>a-b), best=Math.min(...g.runs.map(r=>bestLap(r[1]))), cl=Math.min(...g.runs.map(r=>r[4]));
+    const pill=resc?`<span class="pill bad">救済 ${resc}/${n}</span>`:ok===n?`<span class="pill ok">成功 ${ok}/${n}</span>`:`<span class="pill warn">接触あり ${n-ok}/${n}</span>`;
+    return `<tr${g.x?' class="mut"':''}><td>${g.g}</td><td>${g.c}</td><td class="n">${n}</td><td>${pill}</td><td class="n">${tot[0].toFixed(2)}${n>1?'〜'+tot[n-1].toFixed(2):''}</td><td class="n">${best.toFixed(2)}</td><td class="n ${cl<0.02?'warn':''}">${cl.toFixed(3)}</td></tr>`;}).join('');
+}
+draw();table();
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change',draw);
+new MutationObserver(draw).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
+</script>
