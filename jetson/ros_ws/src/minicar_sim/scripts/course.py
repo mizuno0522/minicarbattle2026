@@ -524,6 +524,17 @@ if os.environ.get('MINICAR_PLATE_DXY', ''):          # 感度確認用: 滑り�
     _pdx, _pdy = (float(v) for v in os.environ['MINICAR_PLATE_DXY'].split(','))
     GIMMICK_AREAS = tuple((n, x0 + _pdx, y0 + _pdy, x1 + _pdx, y1 + _pdy) if n == 'MU_LOW' else (n, x0, y0, x1, y1)
                           for n, x0, y0, x1, y1 in GIMMICK_AREAS)
+# 検証用: ②坂道の切れ目を MINICAR_SLOPE_GAP="x0,x1" に置き換える (地図・sim の壁・SLOPE 領域をそろえて動かす)。
+# ✎ 2026-10-15: 10/12 の実機の録画 3 本で、L2 から北へ向けた LiDAR の光線が y 3.3 を抜けるのは x 6.35〜7.35
+#   (地図の 5.95〜7.05 より約 0.35 m 東、幅は 1.0 m)。近道の 10/12 の 2 本が開口の西の端に当たった件と合う。
+#   実測 (巻き尺) で確かめるまで既定は変えない。rival/gap_rays.py
+if os.environ.get('MINICAR_SLOPE_GAP', ''):
+    _g0, _g1 = (float(v) for v in os.environ['MINICAR_SLOPE_GAP'].split(','))
+    WALLS_M = type(WALLS_M)((_g0, y0, x1, y1) if (x0, x1) == (5.95, 5.46) and y0 == y1 == _Y2
+                            else (x0, y0, _g1, y1) if (x0, x1) == (9.812, 7.05) and y0 == y1 == _Y2
+                            else (x0, y0, x1, y1) for x0, y0, x1, y1 in WALLS_M)
+    GIMMICK_AREAS = tuple((n, _g0, y0, _g1, y1) if n == 'SLOPE' else (n, x0, y0, x1, y1)
+                          for n, x0, y0, x1, y1 in GIMMICK_AREAS)
 
 
 def _resample(poly, step=0.06):
@@ -617,6 +628,15 @@ def default_course(use_shortcut=True, narrow_divider=True):
         walls = [w for i, w in enumerate(WALLS_M) if i != NARROW_DIVIDER_INDEX]
         colors = [c for i, c in enumerate(WALL_COLORS)
                   if i != NARROW_DIVIDER_INDEX]
+    # 検証用: 図面に無いが実機の LiDAR に写る背の高い物を sim の真値の壁にだけ足す (地図は変えない。実機の照合は
+    # fusion.yaml match_extra_walls で同じ物を地図に足している)。MINICAR_EXTRA_WALLS="x0,y0,x1,y1,..."
+    # ✎ 2026-10-15: 近道の S 字 (トンネルの折り返し → 坂の開口) は L2 の東の端の内のり 1.0 m (y 2.08 / 3.10) と
+    #   L3 の東の端 (y 4.53) に挟まれる。sim の壁に無いと sim の車はそこへ平気でふくらむ
+    ex = os.environ.get('MINICAR_EXTRA_WALLS', '')
+    if ex:
+        v = [float(s) for s in ex.split(',')]
+        walls = list(walls) + [tuple(v[i:i + 4]) for i in range(0, len(v) - 3, 4)]
+        colors = list(colors) + ['white'] * (len(walls) - len(colors))
 
     course = Course(center, walls, width_m=0.60, wall_colors=colors,
                     gimmicks=[], slots=PARKING_SLOTS)

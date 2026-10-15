@@ -1,0 +1,11 @@
+rv5_sc2_a_1 "total_time_s": 51.7 "lap_times": [17.7, 32.48, 51.7] "rescues": 2 "body_contacts": 1 "body_min_xy": [6.43, 3.42] "body_contact_xy": [[6.43, 3.42, 37.1]] 
+rv5_sc2_b_1 "total_time_s": 51.85 "lap_times": [17.79, 32.5, 51.85] "rescues": 2 "body_contacts": 3 "body_min_xy": [10.08, 5.02] "body_contact_xy": [[6.83, 4.26, 32.7] 
+rv5_sc2_a_2 "total_time_s": 50.9 "lap_times": [17.64, 32.3, 50.9] "rescues": 2 "body_contacts": 0 "body_min_xy": [6.84, 4.24] "body_contact_xy": [] 
+rv5_sc2_b_2 "total_time_s": 51.74 "lap_times": [17.74, 32.64, 51.74] "rescues": 2 "body_contacts": 2 "body_min_xy": [6.45, 3.4] "body_contact_xy": [[6.83, 4.25, 32.8] 
+rv5_sc2_a_3 "total_time_s": 51.87 "lap_times": [18.0, 37.2, 51.87] "rescues": 2 "body_contacts": 1 "body_min_xy": [6.87, 4.21] "body_contact_xy": [[6.87, 4.21, 10.7]] 
+rv5_sc2_b_3 "total_time_s": 51.14 "lap_times": [17.79, 32.4, 51.14] "rescues": 2 "body_contacts": 4 "body_min_xy": [6.41, 3.15] "body_contact_xy": [[6.85, 4.23, 11.4] 
+rv5_scg_r085_1 "total_time_s": 50.46 "lap_times": [17.3, 34.7, 50.46] "rescues": 2 "body_contacts": 1 "body_min_xy": [6.88, 4.2] "body_contact_xy": [[6.88, 4.2, 31.3]] 
+rv5_hoio_1 "total_time_s": 55.0 "lap_times": [18.6, 37.06, 55.0] "rescues": 0 "body_contacts": 0 "body_min_xy": [10.09, 4.29] "body_contact_xy": [] 
+rv5_scg_r085_2 "total_time_s": 51.3 "lap_times": [17.6, 36.66, 51.3] "rescues": 2 "body_contacts": 1 "body_min_xy": [6.9, 4.19] "body_contact_xy": [[6.9, 4.19, 31.5]] 
+rv5_hoio_2 "total_time_s": 57.84 "lap_times": [19.5, 38.84, 57.84] "rescues": 0 "body_contacts": 0 "body_min_xy": [8.29, 2.9] "body_contact_xy": [] 
+ALLDONE5

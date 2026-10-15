@@ -1,0 +1,6 @@
+# ダブルカルダン・フルベアリング化のあとの舵の見直し (2026-10-15 夜、sim のみ)
+
+- batch1.sh / batch2.sh: 仮定の車 (vehicle:=m05dcj / m05dcj_s0 / m05dcj90 / m05dcj_weak) × 近道 scg_r085・外周 outer_w_hoio の 3 周。結果は batch*.log
+  (tools/sim_real1012 の run.sh を使う。パスは Jetson の ~/ros_ws/scratchpad/sim_real1012 のまま)
+- steer_use.py <上限> <bag...>: 録画から舵の指令の 99% 点・上限への張り付きの割合と場所
+- まとめは docs/next_steps_2026-10-12.md の「10/15 夜 ダブルカルダン」の節
