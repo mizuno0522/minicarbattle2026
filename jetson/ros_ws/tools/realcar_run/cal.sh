@@ -3,7 +3,7 @@
 # usage: cal.sh <throttle> <brake> [brake_cal.py の追加引数]   例: cal.sh 0.20 -0.20
 # 終わったら back_to_start.py --front <開始の正面距離> で戻す。周回に戻るときは arm.sh (スタックを作り直す)
 S="$(cd "$(dirname "$0")" && pwd)"
-source /opt/ros/humble/setup.bash; source /home/jetson/ros_ws/install/setup.bash
+source /opt/ros/humble/setup.bash; source /home/jetson/ros_ws/install/setup.bash; source /home/jetson/ros_ws/scratchpad/realcar_run/car_env.sh
 export PYTHONNOUSERSITE=1
 [ -e /dev/ttyUSB0 ] || { echo "★ /dev/ttyUSB0 が無い (Nano の USB)"; exit 2; }
 if ! pgrep -f '[r]os2 launch minicar' >/dev/null; then

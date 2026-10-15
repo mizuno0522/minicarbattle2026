@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 実機用 (2026-10-15): ドメインごとに使う網を分ける。
+     車の中 = ドメイン 52: ループバックだけ (無線 LAN のアドレスが変わっても・網が消えても止まらない)。
+     それ以外 (PC とのドメイン 42、分割 sim の 81/82 など) = 網を絞らない (~/cyclonedds.xml と同じ)。
+     PC とつなぐのは net_bridge.py だけ (52 と 42 の両方に入る)。 -->
+<CycloneDDS xmlns="https://cdds.io/config">
+  <Domain id="any">
+    <General>
+      <AllowMulticast>spdp</AllowMulticast>
+    </General>
+    <Internal>
+      <SocketReceiveBufferSize min="10MB"/>
+    </Internal>
+  </Domain>
+  <Domain id="52">
+    <General>
+      <Interfaces><NetworkInterface name="lo"/></Interfaces>
+      <AllowMulticast>false</AllowMulticast>
+    </General>
+    <Discovery>
+      <ParticipantIndex>auto</ParticipantIndex>
+      <MaxAutoParticipantIndex>120</MaxAutoParticipantIndex>
+      <Peers><Peer address="127.0.0.1"/></Peers>
+    </Discovery>
+  </Domain>
+</CycloneDDS>

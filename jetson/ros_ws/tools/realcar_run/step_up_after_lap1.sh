@@ -2,7 +2,7 @@
 # 新しい経路の 1 本目用: 次の発進の 1 周目 (低速) が復帰なしで通ったら、その場で速度の段を上げる (1 回だけ)。
 # usage: step_up_after_lap1.sh <tune.py の引数...>    例: step_up_after_lap1.sh v=3.0 decel=2.0 ay=5.5
 S="$(cd "$(dirname "$0")" && pwd)"; cd "$S"
-source /opt/ros/humble/setup.bash; source /home/jetson/ros_ws/install/setup.bash; export PYTHONNOUSERSITE=1
+source /opt/ros/humble/setup.bash; source /home/jetson/ros_ws/install/setup.bash; source /home/jetson/ros_ws/scratchpad/realcar_run/car_env.sh; export PYTHONNOUSERSITE=1
 A0=$(wc -l < armed.log); R0=$(wc -l < race_run.log)
 for i in $(seq 1 3000); do
   NEW=$(tail -n +$((A0+1)) armed.log)

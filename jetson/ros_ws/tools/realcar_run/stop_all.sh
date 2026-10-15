@@ -1,6 +1,6 @@
 #!/bin/bash
 # 走行を止めてスタックを落とす。パターンの [ ] は pgrep / pkill が自分のシェルに当たらないため
-source /opt/ros/humble/setup.bash; source /home/jetson/ros_ws/install/setup.bash
+source /opt/ros/humble/setup.bash; source /home/jetson/ros_ws/install/setup.bash; source /home/jetson/ros_ws/scratchpad/realcar_run/car_env.sh
 export PYTHONNOUSERSITE=1
 timeout 3 ros2 topic pub -1 /run std_msgs/msg/Bool "data: false" >/dev/null 2>&1
 sleep 0.5

@@ -135,7 +135,11 @@ class CmdArbiter(Node):
             'coast_brake': lambda v: setattr(self, 'coast_brake', max(0.0, min(1.0, v))),
             'breakaway_ramp_per_s': lambda v: setattr(self, 'breakaway_ramp', max(0.0, v)),
             'accel_limit_mps2': lambda v: setattr(self, 'accel_limit', max(0.0, v)),
-            'breakaway_max': lambda v: setattr(self, 'breakaway_max', max(0.0, min(0.4, v)))})
+            'breakaway_max': lambda v: setattr(self, 'breakaway_max', max(0.0, min(0.4, v))),
+            # 2026-10-15: ブレーキの強さ・入り方を走行中に変える (なめらかな速度の検討)
+            'max_brake_throttle': lambda v: setattr(self, 'max_brake', max(0.0, min(1.0, v))),
+            'speed_brake_deadband': lambda v: setattr(self, 'brake_db', max(0.0, v)),
+            'throttle_slew_per_s': lambda v: setattr(self, 'thr_slew', max(0.1, v))})
         self.brake_db = float(p('speed_brake_deadband').value)
         self.i_reset_brake = bool(p('speed_i_reset_on_brake').value)
         self.ki = float(p('speed_ki').value)

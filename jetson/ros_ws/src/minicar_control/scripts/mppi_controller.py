@@ -61,7 +61,8 @@ class MppiController(ControllerBase):
                     'w_wall_hard', 'wall_hard_m',
                     'arc_step2_m', 'n_steps1', 'cost_decay',   # 二段の刻み・距離減衰 (G0 ③)
                     'rollout_a_accel', 'rollout_a_decel',  # 予測内の加減速上限 (高速前提ではプラントに合わせる)
-                    'disc_radius_m', 'wall_floor_m')       # 車体の幾何 (シャシを替えるとき。既定は M-05)
+                    'disc_radius_m', 'wall_floor_m',       # 車体の幾何 (シャシを替えるとき。既定は M-05)
+                    'v_out_steps')                          # 速度指令に平均する先頭の手数 (2026-10-15)
 
 
     def __init__(self):
@@ -248,6 +249,10 @@ class MppiController(ControllerBase):
         d('disc_centers_m', [float(v) for v in mppi_core.DEFAULT_PARAMS['disc_centers_m']])
         # 出力側の一次平滑 (0 で無効)。steer_out = a·prev + (1−a)·steer
         d('steer_ema_alpha', 0.0)
+        # 速度指令の変化の速さの上限 [m/s²] (2026-10-15、0 = 無し)。MPPI の出す速度だけを絞り、ゴール後・車間・
+        # 自己位置が疑わしい・再位置決めの上限はこの後でそのまま効かせる (止まる方向の安全側は遅らせない)
+        d('v_cmd_rate_up', 0.0)
+        d('v_cmd_rate_down', 0.0)
 
         g = lambda n: self.get_parameter(n).value
         self.core_params = dict(
@@ -270,6 +275,9 @@ class MppiController(ControllerBase):
         self.core_params['disc_centers_m'] = tuple(float(v) for v in g('disc_centers_m'))
         self.steer_ema = float(g('steer_ema_alpha'))
         self.steer_prev = None
+        self.v_rate_up = float(g('v_cmd_rate_up'))
+        self.v_rate_down = float(g('v_cmd_rate_down'))
+        self._v_rl_t = None
         self.N = int(g('n_steps'))
         self.arc_step = float(g('arc_step_m'))
         self.steer_scale = float(g('steer_scale'))
@@ -386,7 +394,10 @@ class MppiController(ControllerBase):
             'steer_realization': lambda v: self.core_params.__setitem__('steer_realization', v),
             'steer_realization_right': lambda v: self.core_params.__setitem__('steer_realization_right', v),
             'w_head': lambda v: self.core_params.__setitem__('w_head', v),
-            'w_dsteer': lambda v: self.core_params.__setitem__('w_dsteer', v)})
+            'w_dsteer': lambda v: self.core_params.__setitem__('w_dsteer', v),
+            'v_out_steps': lambda v: self.core_params.__setitem__('v_out_steps', int(max(1, v))),
+            'v_cmd_rate_up': lambda v: setattr(self, 'v_rate_up', max(0.0, v)),
+            'v_cmd_rate_down': lambda v: setattr(self, 'v_rate_down', max(0.0, v))})
         self._v_ref_now = self.v_max  # 障害物が無いときの目標速度 (compute で入れる)
         self.avoid_switch = int(g('avoid_switch_cycles'))
         self._want_n = 0               # 今の判断と違う判断が続いた周期数
@@ -703,6 +714,15 @@ class MppiController(ControllerBase):
             self._publish_pred(res)
 
         v = float(res.speed_mps)
+        # 前の周期から 0.3 s 以上空いた (選ばれ直した・止まっていた) ときは絞らない (古い指令に縛られないため)
+        if (self.v_rate_up > 0.0 or self.v_rate_down > 0.0) and self._v_rl_t is not None and now - self._v_rl_t < 0.3:
+            dt_rl = max(1e-3, now - self._v_rl_t)
+            vp = max(0.0, self.v_cmd_prev)
+            if self.v_rate_up > 0.0:
+                v = min(v, vp + self.v_rate_up * dt_rl)
+            if self.v_rate_down > 0.0:
+                v = max(v, vp - self.v_rate_down * dt_rl)
+        self._v_rl_t = now
         if self._v_lead is not None:
             v = min(v, self._v_lead)
         if self.activate_time is not None:

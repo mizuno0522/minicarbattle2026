@@ -8,7 +8,7 @@
 #   (sim: 同じ 3.0 / 5.5 / 2.0 で 3 周 55.2〜56.9 → 53.4〜54.9 秒、横加速度 99% 点 4.0 → 4.8〜5.2)。最初の 1 本は
 #   EST=esc で起動して tune.py ay=4.5 (10/12 に通した 1 つ下の段) から。目標を 2.6 / 4.1 / 1.5 に落とす案は sim で 62 秒と遅すぎた
 S="$(cd "$(dirname "$0")" && pwd)"
-source /opt/ros/humble/setup.bash; source /home/jetson/ros_ws/install/setup.bash
+source /opt/ros/humble/setup.bash; source /home/jetson/ros_ws/install/setup.bash; source /home/jetson/ros_ws/scratchpad/realcar_run/car_env.sh
 export PYTHONNOUSERSITE=1 MINICAR_SCAN_TOPIC=/scan_raw
 LANE=${1:-1}; shift
 nohup python3 $S/scan_floor_filter.py > $S/filter.log 2>&1 &

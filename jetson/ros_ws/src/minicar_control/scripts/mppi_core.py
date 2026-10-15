@@ -61,6 +61,9 @@ DEFAULT_PARAMS = dict(
     neff_adapt=True,         # False で固定 λ (bit-exact 回帰の比較用)
     lp_cutoff_hz=4.0,        # ロールアウト前の雑音低域通過 (LP-MPPI)
     smooth_window=5,         # 後段の時間方向平滑
+    # 速度指令は先頭 v_out_steps 手の速度の平均 (2026-10-15)。1 = 従来 (先頭の 1 手だけ)。先頭の 1 手は雑音で毎周期
+    # ±0.15 m/s ほど揺れ、実機ではその谷で全開ブレーキが入っていた (docs/next_steps「10/15 なめらかな速度」)
+    v_out_steps=1,
     # ウォームスタートの進め方。'step': 毎周期 1 刻み (0.10 m) ずらす (従来)。
     # 'arc': 実際に進んだ弧長 v0·cycle_dt だけ (端数補間で) ずらす。30 Hz で
     # v=1.5 m/s なら 1 周期 0.05 m = 半刻みしか進まないので、'step' は名目
@@ -530,7 +533,8 @@ def solve(state, ref_xy, sdf, params=None, u_nom=None, rivals=None,
     res = SolveResult()
     res.steer_rad = float(u_new[0, 0])
     # 指令は目標を超えない (余白 v_cmd_headroom は探索のためだけにある)
-    res.speed_mps = float(min(u_new[0, 1], v_target[0]))
+    m = max(1, min(N, int(p['v_out_steps'])))
+    res.speed_mps = float(min(u_new[:m, 1].mean() if m > 1 else u_new[0, 1], v_target[0]))
     res.n_eff = n_eff
     res.costs = J
 

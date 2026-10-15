@@ -39,6 +39,8 @@ fi
 # numpy.core.multiarray エラー)。ROS には apt 版だけを見せる。
 export PYTHONNOUSERSITE=1
 
+# Jetson の既定 52 は車の中専用 (ループバックだけ、2026-10-15)。分割 sim は 42 (上書き可: 81/82 など)
+[ "${ROS_DOMAIN_ID:-}" = 52 ] && unset ROS_DOMAIN_ID
 export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-42}"
 export ROS_LOCALHOST_ONLY=0
 export RMW_IMPLEMENTATION=rmw_fastrtps_cpp

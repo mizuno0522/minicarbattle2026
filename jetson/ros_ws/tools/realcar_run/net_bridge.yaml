@@ -1,0 +1,23 @@
+# net_bridge.py の中継の一覧 (2026-10-15)。車の中 = car_domain (ループバックだけ)、PC = pc_domain (網)。
+# 車 → PC は監視用で間引く (rate_hz)。PC → 車は指示だけ。同じ話題を両向きに入れない (輪になる)。
+car_domain: 52
+pc_domain: 42
+pc_heartbeat_type: std_msgs/msg/Empty     # PC は `ros2 topic pub -r 1 /pc/heartbeat std_msgs/msg/Empty` (pc_heartbeat.sh)
+car_to_pc:
+  - {topic: /fusion/odom,       type: nav_msgs/msg/Odometry,        rate_hz: 20}
+  - {topic: /fusion/state,      type: minicar_msgs/msg/FusionState, rate_hz: 5}
+  - {topic: /fusion/loc_doubt,  type: std_msgs/msg/Bool,            rate_hz: 5}
+  - {topic: /plan,              type: nav_msgs/msg/Path,            rate_hz: 5}
+  - {topic: /mppi/predicted_path, type: nav_msgs/msg/Path,          rate_hz: 5}
+  - {topic: /route/reference,   type: nav_msgs/msg/Path,            rate_hz: 1}
+  - {topic: /route/status,      type: minicar_msgs/msg/PlanStatus,  rate_hz: 5}
+  - {topic: /race_status,       type: minicar_msgs/msg/RaceStatus,  rate_hz: 5}
+  - {topic: /race/summary,      type: std_msgs/msg/String}
+  - {topic: /vehicle_status,    type: minicar_msgs/msg/VehicleStatus, rate_hz: 5}
+  - {topic: /behavior/state,    type: std_msgs/msg/String,          rate_hz: 5}
+  - {topic: /arbiter/selected_source, type: std_msgs/msg/String,    rate_hz: 5}
+  - {topic: /actuator_cmd,      type: minicar_msgs/msg/DriveCommand, rate_hz: 10}
+  - {topic: /scan,              type: sensor_msgs/msg/LaserScan,    rate_hz: 5}    # 2161 点 ≒ 17 KB/本
+  - {topic: /lap_count,         type: std_msgs/msg/Int32}
+pc_to_car:
+  - {topic: /run,               type: std_msgs/msg/Bool}           # 決勝の発進・停止 (race_start.py)
