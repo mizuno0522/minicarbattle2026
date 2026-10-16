@@ -18,6 +18,10 @@
 - src/minicar_planning/config/vehicle_m05real.yaml mppi_controller: max_steer_rad 0.3125 → 0.396 (= 0.95 / 2.4、上限を変えたら組で変える)
 - 補償 (sim の推奨。tune.py でも入れられる): mppi_controller.delay_comp_s=0.15・w_head=20.0・steer_realization=0.75
 - 変えたら colcon build してから arm.sh で起動し直す
+- ★速度の見積もりは `EST=esc` で起動する (10/16 午後に追記)。sim の推奨値 (A・TZ・TZ6・J・K・L) はすべて esc で出した数字で、
+  既定の lag のままだと融合の速度が約 15% 過大 (実速度は下がる) で sim と合わない。机上再生 (10/12 の録画 4 本、scratchpad/tunnel1016) でも
+  esc のほうが自己位置が良い: 全体の 90% 点 lag 0.21〜0.26 → esc 0.18〜0.20 m、L2 前半 0.25〜0.71 → 0.17〜0.42、L3 0.34〜0.59 → 0.27〜0.37、
+  進行方向の先行 +0.10 → +0.03〜0.07 m。esc は実速度が上がるので、③ の 1 本目の低速は esc で走ってから段を上げる (10/12 の段より 1 つ下 ay 4.5 から)
 
 ## ③ 外周 outer_w_hoio で舵の表を取り直す (この経路は実機ではまだ走っていない)
 - 1 本目: ROUTE=outer_w_hoio。実績のある低速で 1 周する
