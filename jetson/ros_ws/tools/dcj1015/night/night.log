@@ -220,5 +220,5 @@ H n_H_17 07:16 91s "total_time_s": 30.84 "lap_times": [10.3, 20.54, 30.84] "resc
 I n_I_17 07:17 88s "total_time_s": 31.84 "lap_times": [10.54, 21.2, 31.84] "rescues": 0 "body_contacts": 0 "body_clear_min_m": 0.04 
 J n_J_17 07:19 94s "total_time_s": 39.2 "lap_times": [13.16, 26.2, 39.2] "rescues": 0 "body_contacts": 0 "body_clear_min_m": 0.06 
 K n_K_17 07:21 103s "total_time_s": 48.0 "lap_times": [15.84, 31.9, 48.0] "rescues": 0 "body_contacts": 0 "body_clear_min_m": 0.068 
-L n_L_17 07:23 -s "total_time_s": 61.36 "lap_times": [20.4, 40.8, 61.36] "rescues": 0 "body_contacts": 0 "body_clear_min_m": 0.08 
+L n_L_17 07:23 103s "total_time_s": 61.36 "lap_times": [20.4, 40.8, 61.36] "rescues": 0 "body_contacts": 0 "body_clear_min_m": 0.08 
 # 10/16 07:2x 17 巡目で打ち切り (限界の掃引に CPU を回す)。n_E_17 は summarize と CPU 競合で無効

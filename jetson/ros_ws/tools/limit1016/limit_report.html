@@ -53,7 +53,7 @@ code{font-family:var(--mono);font-size:.85em;background:color-mix(in srgb,var(--
 <div class="wrap">
   <header style="display:flex;flex-direction:column;gap:6px">
     <h1>近道 8 秒台の検証</h1>
-    <p class="meta" id="stamp">2026-10-16 08:30 · 掃引 47 本 + 一晩の N 増し · sim のみ (実機は未走行) · 近道 scg_r085 (1 周 27.96 m)</p>
+    <p class="meta" id="stamp">2026-10-16 朝の最終結果 · 掃引 47 本 + 一晩の N 増し 221 本 · sim のみ (実機は未走行) · 近道 scg_r085 (1 周 27.96 m)</p>
     <p class="lede">他チーム Team2 の 1 周 8.3〜8.8 秒を目安に、この車 (M-05・ダブルカルダン後の仮定の舵) がどこまで速くなれるかを、理論の下限と sim の実走で確かめた。</p>
   </header>
 
@@ -109,23 +109,23 @@ code{font-family:var(--mono);font-size:.85em;background:color-mix(in srgb,var(--
     <div class="tbl"><table>
       <thead><tr><th>組</th><th>条件</th><th style="text-align:right">N</th><th style="text-align:right">成功</th><th style="text-align:right">3 周 中央 [s]</th><th style="text-align:right">最速 1 周 [s]</th></tr></thead>
       <tbody>
-        <tr><td>A</td><td>推奨: 直線 4.0・ay 5.5・減速 3.0・⑤上限 3.0</td><td class="n">33</td><td class="n ok">33</td><td class="n">31.90</td><td class="n">10.20</td></tr>
+        <tr><td>A</td><td>推奨: 直線 4.0・ay 5.5・減速 3.0・⑤上限 3.0</td><td class="n">34</td><td class="n ok">34</td><td class="n">31.97</td><td class="n">10.20</td></tr>
         <tr><td>B</td><td>A を保守的な舵の表で</td><td class="n">17</td><td class="n">16</td><td class="n">32.30</td><td class="n">10.34</td></tr>
         <tr><td>C / D</td><td>⑤上限 2.5 (D は保守的な表)</td><td class="n">17 / 17</td><td class="n ok">17 / 17</td><td class="n">32.84 / 33.23</td><td class="n">10.70 / 10.86</td></tr>
-        <tr><td>E</td><td>舵の上限 0.90</td><td class="n">16</td><td class="n">15</td><td class="n">32.07</td><td class="n">10.40</td></tr>
-        <tr><td>F</td><td>舵角が増えていない (悲観)</td><td class="n">16</td><td class="n bad">0</td><td class="n">39.12</td><td class="n">10.86</td></tr>
-        <tr><td>G / H / I</td><td>ay 5.0 / 補償 0.13 / 実現率 0.80</td><td class="n">16 ずつ</td><td class="n">14 / 16 / 16</td><td class="n">32.50 / 31.73 / 31.92</td><td class="n">10.24〜10.54</td></tr>
-        <tr><td>J / K</td><td>控えめ (直線 3.0・ay 4.5) 近道 / 外周</td><td class="n">16 ずつ</td><td class="n ok">16 / 16</td><td class="n">37.88 / 47.72</td><td class="n">12.04 / 15.66</td></tr>
-        <tr><td>L</td><td>近道・速さの上限 1.5 (実機の 1 本目)</td><td class="n">16</td><td class="n ok">16</td><td class="n">62.05</td><td class="n">20.30</td></tr>
+        <tr><td>E</td><td>舵の上限 0.90</td><td class="n">17</td><td class="n">15</td><td class="n">32.10</td><td class="n">10.40</td></tr>
+        <tr><td>F</td><td>舵角が増えていない (悲観)</td><td class="n">17</td><td class="n bad">0</td><td class="n">38.04</td><td class="n">10.86</td></tr>
+        <tr><td>G / H / I</td><td>ay 5.0 / 補償 0.13 / 実現率 0.80</td><td class="n">17 ずつ</td><td class="n">15 / 17 / 17</td><td class="n">32.54 / 31.71 / 31.90</td><td class="n">10.24〜10.54</td></tr>
+        <tr><td>J / K</td><td>控えめ (直線 3.0・ay 4.5) 近道 / 外周</td><td class="n">17 ずつ</td><td class="n ok">17 / 17</td><td class="n">37.93 / 47.80</td><td class="n">12.04 / 15.66</td></tr>
+        <tr><td>L</td><td>近道・速さの上限 1.5 (実機の 1 本目)</td><td class="n">17</td><td class="n ok">17</td><td class="n">62.00</td><td class="n">20.30</td></tr>
       </tbody>
     </table></div>
-    <p class="mut" style="margin-top:8px;font-size:.85rem">212 本の時点の集計。F は北の壁 (7.0, 4.0) で毎回救済。E の救済 2 本のうち n_E_17 は、私が流した集計と CPU を取り合った無効な 1 本。</p>
+    <p class="mut" style="margin-top:8px;font-size:.85rem">最終集計 221 本 (17 巡、10/16 07:23 で打ち切り)。F は北の壁 (7.0, 4.0) で毎回救済。G の接触 2 本は⑤の北。E の救済 2 本のうち n_E_17 は、再起動直後に流した集計と CPU を取り合った無効な 1 本で、除けば E は 15/16。</p>
   </section>
 
   <section>
     <h2>実現できる見込み</h2>
     <div class="cols">
-      <div class="card"><h3>届きそう: 10.0〜10.3 s</h3><p>TZ6 (3/3)・TZ (5/5)・A (33/33)。前提は実機の舵の表 (指令 0.95 の曲率 1.45 以上) と舵の中立のトリム。どちらも今夜の外周 1 本の録画で確かめられる。</p></div>
+      <div class="card"><h3>届きそう: 10.0〜10.3 s</h3><p>TZ6 (3/3)・TZ (5/5)・A (34/34)。前提は実機の舵の表 (指令 0.95 の曲率 1.45 以上) と舵の中立のトリム。どちらも今夜の外周 1 本の録画で確かめられる。</p></div>
       <div class="card"><h3>崩れる: 9.5〜9.9 s</h3><p>ay 6.5〜7.0・減速 3.5〜4 で 1 周 9.5〜9.9 s が出るが、全組で救済か接触が出る。舵いっぱいで回る東の折り返しと⑤で外へふくらむ。</p></div>
       <div class="card"><h3>この車では無理: 8 秒台</h3><p>理論下限でも ay 7 以上が要るが、この車は舵の切れ角 (半径 0.61 m) が天井で ay 6.0 まで。舵の切れ角を増やすか、軽い車体が要る。</p></div>
     </div>
