@@ -1,9 +1,11 @@
-// バッチモードでシーン・マテリアル・Linux プレイヤーを作る。
+// バッチモードでシーン・マテリアル・プレイヤーを作る。
 //
 //   Unity -batchmode -nographics -projectPath unity/MinicarSim \
 //         -executeMethod Minicar.EditorTools.MinicarBuild.SetupAndBuild -quit
 //
-// 出力: unity/MinicarSim/Build/MinicarSim.x86_64
+// 出力は Editor の OS で決まる (-minicarTarget linux|mac で上書き):
+//   Linux: unity/MinicarSim/Build/MinicarSim.x86_64
+//   Mac:   unity/MinicarSim/Build/MinicarSim.app  (ROS は docker/ のコンテナで回す)
 // (unity/build_player.sh がコースの書き出しからここまでをまとめて行う)
 using System.IO;
 using UnityEditor;
@@ -17,7 +19,8 @@ namespace Minicar.EditorTools
     {
         const string kScene = "Assets/Scenes/Minicar.unity";
         const string kResDir = "Assets/Minicar/Resources";
-        const string kOut = "Build/MinicarSim.x86_64";
+        const string kOutLinux = "Build/MinicarSim.x86_64";
+        const string kOutMac = "Build/MinicarSim.app";
 
         [MenuItem("Minicar/Setup Scene")]
         public static void Setup()
@@ -108,17 +111,28 @@ namespace Minicar.EditorTools
             AssetDatabase.SaveAssets();
         }
 
+        // -minicarTarget linux|mac。無ければ Editor と同じ OS 向け
+        static bool BuildForMac()
+        {
+            var a = System.Environment.GetCommandLineArgs();
+            int i = System.Array.IndexOf(a, "-minicarTarget");
+            if (i >= 0 && i + 1 < a.Length) return a[i + 1] == "mac";
+            return Application.platform == RuntimePlatform.OSXEditor;
+        }
+
         public static void SetupAndBuild()
         {
             Setup();
+            bool mac = BuildForMac();
+            string outPath = mac ? kOutMac : kOutLinux;
             var report = BuildPipeline.BuildPlayer(new BuildPlayerOptions
             {
                 scenes = new[] { kScene },
-                locationPathName = kOut,
-                target = BuildTarget.StandaloneLinux64,
+                locationPathName = outPath,
+                target = mac ? BuildTarget.StandaloneOSX : BuildTarget.StandaloneLinux64,
                 options = BuildOptions.None,
             });
-            Debug.Log($"[MinicarBuild] result={report.summary.result} errors={report.summary.totalErrors} out={kOut}");
+            Debug.Log($"[MinicarBuild] result={report.summary.result} errors={report.summary.totalErrors} out={outPath}");
             if (Application.isBatchMode)
                 EditorApplication.Exit(report.summary.result == UnityEditor.Build.Reporting.BuildResult.Succeeded ? 0 : 1);
         }

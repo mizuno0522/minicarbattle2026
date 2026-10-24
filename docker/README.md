@@ -97,14 +97,30 @@ docker compose run --rm --service-ports sim \
     unity_ros_ip:=0.0.0.0 unity_player:=none rviz:=false
 ```
 
-`unity_player:=none` は必須。`build_player.sh` が作る Linux x86_64 プレイヤーは
-Mac でもこの arm64 コンテナでも動かないので (`MinicarBuild.cs:118` が
-`BuildTarget.StandaloneLinux64` を直書き)、Mac では Unity Editor の Play モードで
-繋ぐ (`docs/unity_sim.md` にある手順)。
+`unity_player:=none` は必須。プレイヤーはコンテナではなく Mac 側で起動する。
 
-Unity 側は `Robotics → ROS Settings` を ROS IP `127.0.0.1` / port `10000` にして
-`Assets/Scenes/Minicar.unity` を Play する。Mac から見ると公開ポートが
-localhost に出ているので、この指定で中継に届く。
+### Mac 版プレイヤー
+
+`build_player.sh` は Mac では `Build/MinicarSim.app` (arm64 / x86_64 の両対応) を作る
+(`MinicarBuild.cs` が Editor の OS でビルド先を選ぶ。`-minicarTarget linux|mac` で上書き可)。
+コースの書き出しは Mac の python に yaml が無いので、このコンテナで行う:
+
+```bash
+UNITY="/Applications/Unity/Hub/Editor/6000.3.3f1/Unity.app/Contents/MacOS/Unity" \
+  ./unity/build_player.sh
+```
+
+★ これを実行するとリポジトリのプロジェクトが 6000.3 に上がる (下の「Editor のバージョン」)。
+
+sim を上のコマンドで起動してから、Mac 側でプレイヤーを起動する:
+
+```bash
+open -n unity/MinicarSim/Build/MinicarSim.app --args -rosip 127.0.0.1 -rosport 10000
+```
+
+Editor の Play モードで繋ぐなら、`Robotics → ROS Settings` を ROS IP `127.0.0.1` /
+port `10000` にして `Assets/Scenes/Minicar.unity` を Play する。
+どちらも公開ポートが localhost に出ているので、この指定で中継に届く。
 
 経路はここまで実測済み (2026-10-24):
 
@@ -118,15 +134,13 @@ localhost に出ているので、この指定で中継に届く。
 - 画像が `/camera/image_raw` に **30 Hz** (320×216 bgr8) で流れ、
   `arrow_detector` が購読した。中継のログは `Connection from 172.18.0.1` →
   `RegisterPublisher(/camera/image_raw, ...) OK`。
-  このときは Editor の Play ではなく、プロジェクトの**複製**から
-  6000.3.3f1 のバッチモードで macOS プレイヤー (`BuildTarget.StandaloneOSX`) を作り、
-  `-rosip 127.0.0.1 -rosport 10000` で起動した (`SimBridge.cs` は同じ)。
-  複製で作ったのは、リポジトリのプロジェクトを 6000.3 に上げないため。
+  プレイヤーはプロジェクトの**複製**から 6000.3.3f1 のバッチモードで
+  `MinicarBuild.SetupAndBuild` を通して作った (リポジトリのプロジェクトを 6000.3 に上げないため)。
 
 ★ バッチモードのビルドには Unity Hub でのサインインと Personal ライセンスの
 有効化が要る (無いと `No valid Unity Editor license found` で exit 198)。
 
-★ `docker compose exec` / `docker exec ... bash -lc` は `.bashrc` を読まないので
+★ `docker exec <名前> bash -lc '...'` のような非対話のシェルは `.bashrc` を読まないので
 `ros2` が見えない。`docker exec <名前> /entrypoint.sh bash -c '...'` で入る。
 
 ### Editor のバージョン
@@ -138,10 +152,3 @@ Mac に入っているのは **6000.3.3f1**、プロジェクトの指定は **6
 初めて開くとプロジェクトが 6000.3 にアップグレードされ、元には戻せない。
 `Packages/manifest.json` の ROS-TCP-Connector は git 依存
 (`ROS-TCP-Connector.git#v0.7.0`) なので、初回に開くときはネットワークが要る。
-
-`build_player.sh` は `UNITY=` でパスを渡せる:
-
-```bash
-UNITY="/Applications/Unity/Hub/Editor/6000.3.3f1/Unity.app/Contents/MacOS/Unity" \
-  ./unity/build_player.sh
-```

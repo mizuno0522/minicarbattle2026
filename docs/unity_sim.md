@@ -26,7 +26,7 @@ vehicle_sim ──/sim/render_state──▶ ros_tcp_endpoint ──TCP──▶
 | Unity プロジェクト | `unity/MinicarSim` (ROS-TCP-Connector v0.7.0, 定義シンボル `ROS2`) |
 | ROS 側の中継 | `~/ros2_unity_ws` (ROS-TCP-Endpoint 0.7.0 / main-ros2) |
 | コースの書き出し | `minicar_sim/scripts/export_unity_course.py` → `Assets/StreamingAssets/course.json` |
-| プレイヤーのビルド | `unity/build_player.sh` → `unity/MinicarSim/Build/MinicarSim.x86_64` |
+| プレイヤーのビルド | `unity/build_player.sh` → `unity/MinicarSim/Build/MinicarSim.x86_64` (Mac では `MinicarSim.app`。`docker/README.md`) |
 
 `course.py` か `sim.yaml` を変えたら `unity/build_player.sh` を再実行する。
 
