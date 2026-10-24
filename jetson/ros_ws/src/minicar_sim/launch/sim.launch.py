@@ -48,6 +48,7 @@ HOST_ARGS = {
     'arrow_sign_from_sim': 'false',
     'use_shortcut': 'true',
     'camera_backend': 'opencv',
+    'unity_ros_ip': '127.0.0.1',
     'start_lateral_m': '0.0',
     'start_offset_m': '0.0',
     'truth_topics': 'false',

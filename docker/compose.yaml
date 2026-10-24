@@ -1,0 +1,39 @@
+# Mac で sim を回すためのコンテナ。リポジトリを /ws に貼るので、
+# Mac 側で編集したものがそのままコンテナのビルド対象になる。
+#
+#   docker compose build                         イメージを作る (初回のみ)
+#   docker compose run --rm sim                  シェルに入る
+#   docker compose run --rm sim ./jetson/scripts/build.sh
+#
+# RViz2 (GUI) を出すには Mac 側に XQuartz が要る。docker/README.md を参照。
+services:
+  sim:
+    build: .
+    image: minicar-sim:humble
+    volumes:
+      - ..:/ws
+      # ビルド成果物と ROS のログは Mac 側に残さず、名前付きボリュームに置く
+      # (bind mount 越しの colcon は遅く、symlink-install が macOS の
+      #  ファイル共有と相性が悪い)
+      - build:/ws/jetson/ros_ws/build
+      - install:/ws/jetson/ros_ws/install
+      - log:/ws/jetson/ros_ws/log
+      - roslog:/root/.ros
+    # DDS は /dev/shm を使う。既定 64MB では共有メモリの確保に失敗しうる
+    shm_size: 512m
+    # Unity (Mac ネイティブ) ⇔ ROS-TCP-Endpoint (コンテナ)。
+    # 使うには sim 側を unity_ros_ip:=0.0.0.0 で起動すること (既定は 127.0.0.1)
+    ports:
+      - "127.0.0.1:10000:10000"
+    environment:
+      # XQuartz を使うときだけ外から渡す: DISPLAY=host.docker.internal:0
+      - DISPLAY
+    stdin_open: true
+    tty: true
+    command: bash
+
+volumes:
+  build:
+  install:
+  log:
+  roslog:

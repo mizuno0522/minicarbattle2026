@@ -58,6 +58,7 @@ def generate_launch_description():
     start_lateral = LaunchConfiguration('start_lateral_m')
     start_offset = LaunchConfiguration('start_offset_m')
     unity_player = LaunchConfiguration('unity_player')
+    unity_ros_ip = LaunchConfiguration('unity_ros_ip')
     # Unity 描画は合成カメラを使うときだけ意味がある
     use_unity = PythonExpression(["'", use_camera, "' == 'true' and '",
                                   camera_backend, "' == 'unity'"])
@@ -95,6 +96,12 @@ def generate_launch_description():
                                   '~/minicarbattle2026/unity/MinicarSim/Build/MinicarSim.x86_64'),
                               description='Unity プレイヤーの実行ファイル (unity/build_player.sh で作る)。'
                                           'none で起動しない (エディタの Play や手動起動で繋ぐとき)'),
+        DeclareLaunchArgument('unity_ros_ip', default_value='127.0.0.1',
+                              description='Unity ⇔ ROS の中継が待ち受けるアドレス。'
+                                          '同じ PC の Unity だけを受けるので既定は 127.0.0.1。'
+                                          'ROS と Unity が別のホストに分かれるとき '
+                                          '(Mac の Docker で ROS を回し、Unity は Mac ネイティブ) '
+                                          'だけ 0.0.0.0 にする → docker/README.md'),
         DeclareLaunchArgument('start_lateral_m', default_value='0.0',
                               description='スタート位置の横ずらし [m, 左正] (複数台を横並びにするとき)'),
         DeclareLaunchArgument('truth_topics', default_value='false',
@@ -225,10 +232,12 @@ def generate_launch_description():
                  ["'", use_rviz, "' == 'true' or '", use_viz, "' == 'true'"]))),
 
         # Unity 描画: ROS ⇔ Unity の TCP 中継と、プレイヤー本体。
-        # 中継は同じ PC の Unity だけを受けるので 127.0.0.1 に縛る。
+        # 中継は既定では同じ PC の Unity だけを受ける (127.0.0.1)。別のホストの
+        # Unity から繋ぐときだけ unity_ros_ip:=0.0.0.0 にする。
         Node(package='ros_tcp_endpoint', executable='default_server_endpoint',
              name='ros_tcp_endpoint', output='screen',
-             parameters=[{'ROS_IP': '127.0.0.1', 'ROS_TCP_PORT': 10000}],
+             parameters=[{'ROS_IP': ParameterValue(unity_ros_ip, value_type=str),
+                          'ROS_TCP_PORT': 10000}],
              condition=IfCondition(use_unity)),
         ExecuteProcess(
             cmd=[unity_player, '-rosip', '127.0.0.1', '-rosport', '10000',
