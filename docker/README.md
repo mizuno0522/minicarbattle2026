@@ -115,8 +115,19 @@ localhost に出ているので、この指定で中継に届く。
   双方向のやり取りは Unity が張った 1 本の TCP の上で行われる。
   → Unity 側のポートをコンテナから見せる必要はない。
 
-**残る未検証**: Unity Editor を Play して実際に画像が `/camera/image_raw` に
-流れるところ。Editor を開く操作が要るため未実施。
+- 画像が `/camera/image_raw` に **30 Hz** (320×216 bgr8) で流れ、
+  `arrow_detector` が購読した。中継のログは `Connection from 172.18.0.1` →
+  `RegisterPublisher(/camera/image_raw, ...) OK`。
+  このときは Editor の Play ではなく、プロジェクトの**複製**から
+  6000.3.3f1 のバッチモードで macOS プレイヤー (`BuildTarget.StandaloneOSX`) を作り、
+  `-rosip 127.0.0.1 -rosport 10000` で起動した (`SimBridge.cs` は同じ)。
+  複製で作ったのは、リポジトリのプロジェクトを 6000.3 に上げないため。
+
+★ バッチモードのビルドには Unity Hub でのサインインと Personal ライセンスの
+有効化が要る (無いと `No valid Unity Editor license found` で exit 198)。
+
+★ `docker compose exec` / `docker exec ... bash -lc` は `.bashrc` を読まないので
+`ros2` が見えない。`docker exec <名前> /entrypoint.sh bash -c '...'` で入る。
 
 ### Editor のバージョン
 
