@@ -24,7 +24,7 @@ from minicar_msgs.msg import (SurfaceState, ZoneState, PlanStatus)
 from nav_msgs.msg import Path
 
 from controller_base import (ControllerBase, make_cmd, spin_controller,
-                             PRIORITY_LANE_FOLLOW)
+                             PRIORITY_LANE_FOLLOW, steer_map_from_params, steer_to_norm)
 
 def pure_pursuit_steer(xs, ys, lookahead, wheelbase, max_steer):
     """
@@ -61,6 +61,8 @@ class PathFollowController(ControllerBase):
         d('lookahead_speed_gain', 0.18)   # 速いほど遠くを見る
         d('max_steer_rad', 0.42)
         d('steer_scale', 2.4)
+        d('steer_map_cmd', [0.0])      # 舵の指令 ↔ 曲率の表 (mppi_controller の説明と同じ)。[0.0] で steer_scale の比例
+        d('steer_map_kappa', [0.0])
         d('plan_timeout_s', 0.4)
         d('v_min', 0.5)
         d('f_low_mu', 0.65)
@@ -78,6 +80,11 @@ class PathFollowController(ControllerBase):
         self.ld_gain = float(p('lookahead_speed_gain').value)
         self.max_steer = float(p('max_steer_rad').value)
         self.steer_scale = float(p('steer_scale').value)
+        self.steer_map = steer_map_from_params(p('steer_map_cmd').value, p('steer_map_kappa').value)
+        if self.steer_map is not None:
+            # 上限は広い方の端 (左右で違うとき、狭い方は steer_to_norm が指令 ±1 で止める)
+            k_end = max(self.steer_map[1][-1], -self.steer_map[1][0])
+            self.max_steer = min(self.max_steer, math.atan(k_end * self.L))
         self.plan_timeout = float(p('plan_timeout_s').value)
         self.v_min = float(p('v_min').value)
         self.f_low_mu = float(p('f_low_mu').value)
@@ -181,7 +188,7 @@ class PathFollowController(ControllerBase):
         return f
 
     def _to_norm(self, steer_rad):
-        return max(-1.0, min(1.0, steer_rad * self.steer_scale))
+        return steer_to_norm(steer_rad, self.steer_scale, self.steer_map, self.L)
 
     def _pub_debug(self, steer_rad):
         m = Float32()

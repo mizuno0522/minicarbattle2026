@@ -74,6 +74,7 @@ DEFAULT_PARAMS = dict(
     # 車両・アクチュエータ (★実現率と τ は Phase 2 で実測して差し替える)
     wheelbase_m=0.210,
     max_steer_rad=0.42,
+    max_steer_rad_right=-1.0,   # 右 (負の舵) の上限 [rad]。負なら max_steer_rad と同じ (左右対称)
     steer_realization=1.0,   # 指令舵角 → 実現舵角のゲイン
     steer_realization_right=-1.0,  # 右 (負の舵) だけ別の実現率。負なら steer_realization と同じ (左右対称)
     steer_tau_s=0.06,        # サーボ一次遅れ
@@ -376,8 +377,9 @@ def solve(state, ref_xy, sdf, params=None, u_nom=None, rivals=None,
     # np.clip は関数ディスパッチが重い (プロファイル実測で solve の 2 割)。
     # ホットパスでは minimum/maximum を直接使う。
     u = u_nom[None, :, :] + noise_f                       # (K, N, 2)
+    _smax_r = p['max_steer_rad'] if p.get('max_steer_rad_right', -1.0) < 0.0 else p['max_steer_rad_right']
     np.minimum(u[:, :, 0], p['max_steer_rad'], out=u[:, :, 0])
-    np.maximum(u[:, :, 0], -p['max_steer_rad'], out=u[:, :, 0])
+    np.maximum(u[:, :, 0], -_smax_r, out=u[:, :, 0])
     v_hi = min(p['v_max_mps'],
                float(v_target.max()) + p['v_cmd_headroom'])
     np.minimum(u[:, :, 1], v_hi, out=u[:, :, 1])
@@ -526,7 +528,7 @@ def solve(state, ref_xy, sdf, params=None, u_nom=None, rivals=None,
             lo, hi = max(0, n - half), min(N, n + half + 1)
             sm[n] = u_new[lo:hi].mean(axis=0)
         u_new = sm
-    u_new[:, 0] = np.clip(u_new[:, 0], -p['max_steer_rad'], p['max_steer_rad'])
+    u_new[:, 0] = np.clip(u_new[:, 0], -_smax_r, p['max_steer_rad'])
     u_new[:, 1] = np.clip(u_new[:, 1], 0.0, p['v_max_mps'])
 
     # --- ⑥ 出力: 先頭の 1 手。予測軌跡は u_nom を 1 本転がしたもの ---

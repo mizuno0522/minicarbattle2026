@@ -50,7 +50,7 @@ from minicar_msgs.msg import (FusionState, OpponentInfo, PlanStatus,
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from controller_base import (ControllerBase, make_cmd, spin_controller,
-                             PRIORITY_LANE_FOLLOW)
+                             PRIORITY_LANE_FOLLOW, steer_map_from_params, steer_to_norm)
 import mppi_core
 
 
@@ -87,6 +87,12 @@ class MppiController(ControllerBase):
         # その指令で姿勢を先へ進めた所からロールアウトを始める。2026-10-14: 実機の直線の振れ (L2 28〜35 度・L3 24〜28 度) は
         # sim の舵のむだ時間を 0.05 → 0.10 s にすると近づいた (9 → 17〜26 度)
         d('delay_comp_s', 0.0)
+        # 舵の指令 ↔ 曲率 [1/m] の表 (左 +)。3 点以上あれば、解いた舵角を曲率 tan(舵角)/L にしてこの表で指令に直し、
+        # 舵角の上限も表の端の曲率 (左右の小さい方) から決める (steer_scale は使わない)。[0.0] で従来の steer_scale の比例。
+        # ✎ 2026-10-30: 10/28 の機械変更の後、実機の舵は途中 (0.1〜0.7) が比例の見込みより 2 割よく曲がり、端は頭打ち
+        #   (10/29 の録画、vehicle_m05real.yaml の表)。比例のままでは途中と端の両方は合わせられない
+        d('steer_map_cmd', [0.0])
+        d('steer_map_kappa', [0.0])
         d('steer_realization', 1.0)
         d('steer_realization_right', -1.0)   # 右だけ別の実現率 (負なら左右同じ)
         # --- 速度計画 (摩擦円と路面だけ。幾何の項は存在しない: M1) ---
@@ -282,6 +288,18 @@ class MppiController(ControllerBase):
         self.arc_step = float(g('arc_step_m'))
         self.steer_scale = float(g('steer_scale'))
         self.max_steer = float(g('max_steer_rad'))
+        self.steer_map = steer_map_from_params(g('steer_map_cmd'), g('steer_map_kappa'))
+        if self.steer_map is not None:
+            # 舵角の上限は表の端の曲率から左右別に (左の端 1.34・右の端 1.24 のように違う。小さい方にそろえると
+            # 左の折り返しで舵を使い切れず膨らんだ: 2026-10-30 sim v2.0)
+            Lw = self.core_params['wheelbase_m']
+            k_l, k_r = self.steer_map[1][-1], -self.steer_map[1][0]
+            self.max_steer = min(self.max_steer, math.atan(k_l * Lw))
+            self.core_params['max_steer_rad'] = self.max_steer
+            self.core_params['max_steer_rad_right'] = min(float(g('max_steer_rad')), math.atan(k_r * Lw))
+            self.get_logger().info(
+                f'舵は表で指令に直す ({len(self.steer_map[0])} 点、端の曲率 左 {k_l:.2f}・右 {k_r:.2f} 1/m → 舵角の上限 '
+                f'左 {self.max_steer:.3f}・右 {self.core_params["max_steer_rad_right"]:.3f} rad)')
         self.ay = float(g('ay_limit'))
         self.v_max = float(g('v_max'))
         self.v_min = float(g('v_min'))
@@ -756,7 +774,7 @@ class MppiController(ControllerBase):
                 self.steer_prev = steer
             steer = self.steer_ema * self.steer_prev + (1.0 - self.steer_ema) * steer
             self.steer_prev = steer
-        steer_norm = max(-1.0, min(1.0, steer * self.steer_scale))
+        steer_norm = steer_to_norm(steer, self.steer_scale, self.steer_map, self.core_params['wheelbase_m'])
         if reloc_stop:
             return make_cmd(speed_mps=0.0, steer_norm=steer_norm, brake=True)
         return make_cmd(speed_mps=v, steer_norm=steer_norm)

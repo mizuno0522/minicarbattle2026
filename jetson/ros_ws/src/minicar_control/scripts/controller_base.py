@@ -11,6 +11,8 @@ cmd_arbiter 側の優先度は、BT を経由しない安全系の割り込み
 (ウォッチドッグ等) のために残してある。
 """
 
+import math
+
 import rclpy
 import minicar_common.rclpy_lean  # noqa: F401  QoS イベントを作らない (rclpy の CPU 対策)
 from rclpy.node import Node
@@ -153,6 +155,35 @@ class ControllerBase(Node):
 
     def on_deactivate(self):
         """非アクティブになった瞬間に呼ばれる。"""
+
+
+def steer_map_from_params(cmd, kappa):
+    """パラメータ steer_map_cmd / steer_map_kappa (舵の指令 ↔ 曲率 [1/m] の表) を (指令, 曲率) の組にする。
+    3 点未満・長さ違い・曲率が単調増加でなければ None (比例の steer_scale を使う)。"""
+    cmd = [float(c) for c in cmd]
+    kappa = [float(k) for k in kappa]
+    if len(cmd) < 3 or len(cmd) != len(kappa):
+        return None
+    if any(b <= a for a, b in zip(cmd, cmd[1:])) or any(b <= a for a, b in zip(kappa, kappa[1:])):
+        return None
+    return (cmd, kappa)
+
+
+def steer_to_norm(steer_rad, steer_scale, steer_map, wheelbase_m):
+    """舵角 [rad] → 舵の指令 (-1〜1)。表があれば曲率 tan(舵角)/L を表で指令に直し、無ければ steer_rad × steer_scale"""
+    if steer_map is None:
+        return max(-1.0, min(1.0, steer_rad * steer_scale))
+    cmd, kappa = steer_map
+    k = math.tan(steer_rad) / wheelbase_m
+    if k <= kappa[0]:
+        return max(-1.0, cmd[0])
+    if k >= kappa[-1]:
+        return min(1.0, cmd[-1])
+    for i in range(1, len(kappa)):
+        if k <= kappa[i]:
+            u = (k - kappa[i - 1]) / (kappa[i] - kappa[i - 1])
+            return max(-1.0, min(1.0, cmd[i - 1] + u * (cmd[i] - cmd[i - 1])))
+    return min(1.0, cmd[-1])
 
 
 def make_cmd(speed_mps=0.0, steer_norm=0.0, brake=False, disarm=False,
