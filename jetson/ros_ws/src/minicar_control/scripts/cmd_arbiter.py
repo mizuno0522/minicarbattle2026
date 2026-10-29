@@ -16,6 +16,7 @@
 出力: /actuator_cmd (minicar_msgs/DriveCommand, use_raw_throttle=true)
 """
 
+import math
 import time
 
 import numpy as np
@@ -135,6 +136,22 @@ class CmdArbiter(Node):
         self.declare_parameter('front_lidar_half_width_m', 0.12)
         self.declare_parameter('front_lidar_min_range_m', 0.03)   # これより近い点は自車 (L 字の板・ケーブル)
         self.declare_parameter('front_sensor_timeout_s', 0.3)
+        # 前方の距離を「今の舵で進む弧」に沿って測り、止まれる速度 v (v*遅れ + v^2/(2*減速度) = 距離 - 停止距離) で上限をかける。
+        # ✎ 2026-10-29 夜: 真っすぐの帯 (幅 0.24 m) と 0.6 m からの線形の減速では、2 m/s で角へ入ると壁の手前で止まりきれず、
+        # 曲がっている先の壁は帯に入らない (16:53 北東の折り返し、15:58 L2 西端)。false で従来の真っすぐの帯
+        self.declare_parameter('front_arc', False)
+        self.declare_parameter('front_arc_curvature_full_steer', 1.4)   # 舵いっぱい (steer_norm ±1) の曲率 [1/m]、10/28 実測 R 0.72
+        self.declare_parameter('front_arc_decel_mps2', 2.0)             # 見込む減速度 (実機の全ブレーキは 1.4〜2.0)
+        self.declare_parameter('front_arc_latency_s', 0.15)             # 指令からブレーキが効き始めるまで
+        self.declare_parameter('front_arc_max_len_m', 3.0)              # これより先の弧は見ない
+        # 上限をかけている間は、スロットルを上限の速度の見込み (FF) + これまでにする。融合の速度が実際より低く出ると
+        # (15:17 は 0.1〜0.2 vs 実 1〜2.2 m/s) PI が開けて上限の意味がなくなるため
+        self.declare_parameter('front_arc_throttle_margin', 0.03)
+        # 舵を左右どう切っても (今・±0.5・±1・0) 弧の距離で止まれない速度をこれだけ超えたら、目標によらず全ブレーキ
+        # (front_arc のとき)。速度は融合と車輪の見積もりの大きい方 (15:17 は融合が 0.1〜0.2 に落ちて実 2.2 m/s で壁)。
+        # 10/29 の録画の再生: v2.0 のきれいな周で 1 周 2 回 (北東の折り返しの出口・北の直線の東、どちらも壁まで 0.6〜1.0 m で 1.8〜2.2 m/s)、
+        # v1.0 は 0 回。衝突の 0.2〜0.3 s 前に効く (15:17・16:53)。0 以下で無効
+        self.declare_parameter('front_aeb_margin_mps', 0.2)
 
         # 前方が「他車」と分かっている場合、壁のように完全停止させず
         # 追走できる下限速度を残す。止まると救済扱いになるうえ、
@@ -212,6 +229,13 @@ class CmdArbiter(Node):
         self.front_lidar_hw = float(p('front_lidar_half_width_m').value)
         self.front_lidar_rmin = float(p('front_lidar_min_range_m').value)
         self.front_timeout = float(p('front_sensor_timeout_s').value)
+        self.front_arc = bool(p('front_arc').value)
+        self.front_arc_k = float(p('front_arc_curvature_full_steer').value)
+        self.front_arc_dec = float(p('front_arc_decel_mps2').value)
+        self.front_arc_lat = float(p('front_arc_latency_s').value)
+        self.front_arc_len = float(p('front_arc_max_len_m').value)
+        self.front_arc_margin = float(p('front_arc_throttle_margin').value)
+        self.front_aeb_margin = float(p('front_aeb_margin_mps').value)
         self.opp_follow_min = float(p('opponent_follow_min_speed_mps').value)
         self.opp_timeout = float(p('opponent_info_timeout_s').value)
         self.max_speed = float(p('max_speed_mps').value)
@@ -226,6 +250,10 @@ class CmdArbiter(Node):
         self.lidar_front = float('inf')  # LiDAR の車幅の帯
         self.t_lidar = None
         self._scan_trig = None           # (点数, angle_min, 刻み, cos, sin)
+        self._front_cap = None           # 前方の上限が目標を下げている間の上限速度 (パラメータ front_arc_throttle_margin)
+        self.lidar_front_best = float('inf')   # 舵をどう切っても進める弧の距離の最大 (パラメータ front_aeb_margin_mps)
+        self._aeb_t = None               # 強制ブレーキの開始時刻
+        self._t_aeb_log = 0.0
         self._t_front_warn = 0.0
         self.opponent_ahead = False
         self.opponent_time = 0.0
@@ -326,10 +354,37 @@ class CmdArbiter(Node):
         _, c, s = self._scan_trig
         with np.errstate(invalid='ignore'):
             x = r * c
-            k = (np.isfinite(r) & (r > self.front_lidar_rmin) & (x > 0.0)
-                 & (np.abs(r * s) < self.front_lidar_hw))
-        self.lidar_front = float(x[k].min()) if np.any(k) else float('inf')
+            if self.front_arc:
+                ok = np.isfinite(r) & (r > self.front_lidar_rmin)
+                xs, ys = x[ok], (r * s)[ok]
+                self.lidar_front = self._arc_distance(xs, ys, self.front_arc_k * self.out_steer)
+                best = self.lidar_front
+                for q in (-1.0, -0.5, 0.0, 0.5, 1.0):
+                    if best == float('inf'):
+                        break
+                    best = max(best, self._arc_distance(xs, ys, self.front_arc_k * q))
+                self.lidar_front_best = best
+            else:
+                k = (np.isfinite(r) & (r > self.front_lidar_rmin) & (x > 0.0)
+                     & (np.abs(r * s) < self.front_lidar_hw))
+                self.lidar_front = float(x[k].min()) if np.any(k) else float('inf')
         self.t_lidar = time.monotonic()
+
+    def _arc_distance(self, x, y, kappa):
+        """曲率 kappa の弧 (左 +) に沿って、帯 (左右 front_lidar_half_width_m) に入る最も近い点までの弧長。"""
+        hw = self.front_lidar_hw
+        if abs(kappa) < 0.05:
+            k = (x > 0.0) & (np.abs(y) < hw) & (x < self.front_arc_len)
+            return float(x[k].min()) if np.any(k) else float('inf')
+        R = 1.0 / kappa                  # 中心は (0, R)
+        dy = y - R
+        lat = np.abs(np.hypot(x, dy) - abs(R))
+        # 中心から見た角度を、車の位置 (0,0) を 0 として進む向きに測る
+        phi = np.arctan2(x, -dy) if R > 0 else np.arctan2(x, dy)
+        k = (lat < hw) & (phi > 0.0)
+        sarc = phi * abs(R)
+        k &= sarc < self.front_arc_len
+        return float(sarc[k].min()) if np.any(k) else float('inf')
 
     def _front_distance(self):
         """超音波と LiDAR の新しい方の近い距離 (無ければ inf)。パラメータ front_lidar の説明"""
@@ -420,7 +475,9 @@ class CmdArbiter(Node):
             speed_target = max(-self.max_speed, min(self.max_speed, cmd.speed_mps))
             if speed_target < -0.05:
                 self._rev_t = now
-            speed_target = self._apply_front_limit(speed_target, cmd.source)
+            limited = self._apply_front_limit(speed_target, cmd.source)
+            self._front_cap = limited if (self.front_arc and limited < speed_target - 0.05) else None
+            speed_target = limited
             if self.accel_limit > 0.0 and speed_target > 0.0:
                 if speed_target > self._tgt_ramp:
                     self._tgt_ramp = min(speed_target, max(self._tgt_ramp, self._measured_speed()) + self.accel_limit * dt)
@@ -430,6 +487,8 @@ class CmdArbiter(Node):
             else:
                 self._tgt_ramp = max(0.0, speed_target)
             target_thr = self._speed_to_throttle(speed_target, dt)
+            if self._front_cap is not None and self._front_cap > 1e-3 and target_thr > 0.0:
+                target_thr = min(target_thr, self._front_cap * self.ff_gain + self.ff_offset + self.front_arc_margin)
 
         if cmd.brake:
             # ✎ 2026-10-29: 前は 0 (中立の惰行) だけで、実機の 1.9 m/s から 0.7 m/s2 しか落ちず L2 西端の壁へ当たった
@@ -443,6 +502,10 @@ class CmdArbiter(Node):
             self.speed_i = 0.0
         else:
             self._brakecmd_t = None
+
+        if self._front_aeb(cmd.source, speed_target, cmd.use_raw_throttle):
+            target_thr = -self.max_brake
+            self.speed_i = 0.0
 
         # --- トラクション制御 ---
         if self.tc_on and target_thr > 0.0 and self.slip_ratio > self.tc_target:
@@ -554,12 +617,44 @@ class CmdArbiter(Node):
 
         if d <= self.front_stop:
             return floor
-        if d >= self.front_slow:
-            return speed_target
-        ratio = (d - self.front_stop) / (self.front_slow - self.front_stop)
         low = max(self.front_min_speed, floor)
-        cap = low + ratio * (speed_target - low)
+        cap = speed_target
+        if d < self.front_slow:
+            ratio = (d - self.front_stop) / (self.front_slow - self.front_stop)
+            cap = low + ratio * (speed_target - low)
+        if self.front_arc and self.front_arc_dec > 0.0:
+            # v*遅れ + v^2/(2a) = d - 停止距離 を v について解く
+            a, tl = self.front_arc_dec, self.front_arc_lat
+            v_stop = -a * tl + math.sqrt((a * tl) ** 2 + 2.0 * a * (d - self.front_stop))
+            cap = min(cap, max(low, v_stop))
         return min(speed_target, max(floor, cap))
+
+    def _front_aeb(self, source, speed_target, raw):
+        """前方の強制ブレーキ。パラメータ front_aeb_margin_mps の説明"""
+        now = time.monotonic()
+        if (not self.front_arc or self.front_aeb_margin <= 0.0 or self.max_brake <= 0.0 or raw
+                or speed_target < 0.0 or source in self.front_exempt
+                or self.t_lidar is None or now - self.t_lidar >= self.front_timeout):
+            self._aeb_t = None
+            return False
+        v = max(self._measured_speed(), self.wheel_speed)
+        d = self.lidar_front_best
+        if v <= self.stop_brake_min_v or not (d == d) or d == float('inf'):
+            self._aeb_t = None
+            return False
+        a, tl = self.front_arc_dec, self.front_arc_lat
+        v_stop = 0.0 if d <= self.front_stop else -a * tl + math.sqrt((a * tl) ** 2 + 2.0 * a * (d - self.front_stop))
+        if v <= v_stop + self.front_aeb_margin:
+            self._aeb_t = None
+            return False
+        if self._aeb_t is None:
+            self._aeb_t = now
+        if self.brake_hold_max > 0.0 and now - self._aeb_t > self.brake_hold_max:
+            return False                 # 長く押し続けると FW が後退へ切り替える
+        if now - self._t_aeb_log > 1.0:
+            self._t_aeb_log = now
+            self.get_logger().warn(f'前方 {d:.2f} m で {v:.2f} m/s (止まれるのは {v_stop:.2f}): 強制ブレーキ')
+        return True
 
     def _decay_to_neutral(self, dt):
         self.out_throttle = self._slew(self.out_throttle, 0.0, self.brake_slew * dt)

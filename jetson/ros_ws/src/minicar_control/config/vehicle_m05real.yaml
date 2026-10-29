@@ -11,6 +11,9 @@ overtake_controller:
 #           (25.3 秒の周で負のスロットルは全体の 5%)。行き過ぎが 0.3 m/s を超えたぶんにだけ強く効かせる
 cmd_arbiter:
   ros__parameters:
+    # 前方制限を舵の弧に沿った距離+止まれる速度に・強制ブレーキ (2026-10-29 夜)。sim m05real outer_u 3 周の A/B:
+    # v2.0 は従来 67.79 s / 弧 68.11 s (3 本ずつ、差はばらつき内・壁 0)、v3.0 は従来 57.33 s 壁 1/3/3 回 / 弧 56.16 s 壁 0/0/0
+    front_arc: true
     throttle_ff_gain: 0.10
     throttle_ff_offset: 0.075
     speed_kp: 0.08
