@@ -30,6 +30,11 @@
  *  マウントの陰で見えないため FW 側で合わせる。プロトコル上の意味
  *  (1500us より長い = 前進) は変えていないので Jetson 側は変更不要。
  *
+ *  v3.7: 舵の中立と左右の端を Jetson から設定し EEPROM に保存する (2026-10-28)。ステアリングの機械を
+ *  いじったら中立が 1790us になり、定数の中立 1500us は右の突き当たり (1490us でサーボが鳴る) になった。
+ *  v3.6 までは起動時とフェイルセーフで必ず 1500us を出していたので、通信が切れると右いっぱいに押し付けていた。
+ *  また 1100〜1900us の固定クランプで、左が中立から 110us しか切れなかった。
+ *  起動時・フェイルセーフ・非アームは保存した中立を出す。設定できる範囲は STEER_HARD_*。
  *  v3.6: 回転センサなしの構成で、走行中のブレーキが 0.1 秒で後退の駆動に変わっていたのを直した (2026-10-11)。
  *  v3.5 で後退シーケンスを「ブレーキ → 中立 → 後退」に直した (2026-10-01)。
  *  TBLE-04SR は前進のあとの最初の後退指令をブレーキとして扱い、中立へ戻して
@@ -71,10 +76,11 @@
 #include <Wire.h>
 #include <Servo.h>
 #include <VL53L0X.h>
+#include <EEPROM.h>
 
 // ============================ 設定 ==================================
 
-#define FW_VERSION            0x0360   // v3.6 (回転センサが無いときは走行中のブレーキを後退に変えない)
+#define FW_VERSION            0x0370   // v3.7 (舵の中立・左右の端を Jetson から設定して EEPROM に保存)
 
 // --- ピン定義 ---
 // ToF の XSHUT。配列の並びは TOF_* の index と一致させること。
@@ -89,9 +95,13 @@ static const uint8_t PIN_STEER     = 12;
 static const uint8_t PIN_ESC       = 13;
 
 // --- PWM リミット (安全のため FW 側でもクランプする) ---
-static const uint16_t STEER_MIN_US      = 1100;
-static const uint16_t STEER_CENTER_US   = 1500;
-static const uint16_t STEER_MAX_US      = 1900;
+// 舵は Jetson から設定した値 (EEPROM) を使う。下の DEFAULT は EEPROM が空・壊れているときだけ。
+// HARD は設定として受け付ける範囲 (サーボに出してよいパルス幅の外枠)。
+static const uint16_t STEER_HARD_MIN_US     = 1000;
+static const uint16_t STEER_HARD_MAX_US     = 2200;
+static const uint16_t STEER_DEFAULT_MIN_US    = 1100;
+static const uint16_t STEER_DEFAULT_CENTER_US = 1500;
+static const uint16_t STEER_DEFAULT_MAX_US    = 1900;
 static const uint16_t THROTTLE_MIN_US   = 1100;
 static const uint16_t THROTTLE_NEUTRAL_US = 1500;
 static const uint16_t THROTTLE_MAX_US   = 1900;
@@ -144,7 +154,10 @@ static const uint8_t CMD_STEER     = 0x01;  // PWM us
 static const uint8_t CMD_THROTTLE  = 0x02;  // PWM us
 static const uint8_t CMD_ARM       = 0x03;  // 0=disarm, 1=arm
 static const uint8_t CMD_HEARTBEAT = 0x04;  // 任意カウンタ
-static const uint8_t CMD_PING      = 0x05;  // → STATUS 即時返信
+static const uint8_t CMD_PING      = 0x05;  // → VERSION と舵の設定を返信
+static const uint8_t CMD_STEER_CENTER = 0x06;  // 舵の中立 us (EEPROM に保存)
+static const uint8_t CMD_STEER_MIN    = 0x07;  // 舵の短い側の端 us (EEPROM に保存)
+static const uint8_t CMD_STEER_MAX    = 0x08;  // 舵の長い側の端 us (EEPROM に保存)
 
 // Arduino → Jetson
 static const uint8_t CH_TOF_LEFT   = 0x11;  // mm (0xFFFF = 無効)
@@ -157,6 +170,9 @@ static const uint8_t CH_TOF_FL     = 0x17;  // mm 左前45度
 static const uint8_t CH_TOF_FR     = 0x18;  // mm 右前45度
 // 0x19 / 0x1A は後方45度 ToF に使っていた。v3.1 で廃止 (欠番。再利用しないこと)
 static const uint8_t CH_SONAR_REAR = 0x1B;  // mm 後方超音波
+static const uint8_t CH_STEER_CENTER = 0x1C;  // us 舵の中立 (設定したとき・PING で返す)
+static const uint8_t CH_STEER_MIN    = 0x1D;  // us
+static const uint8_t CH_STEER_MAX    = 0x1E;  // us
 
 // STATUS ビット
 static const uint16_t ST_ARMED     = 1 << 0;
@@ -196,8 +212,19 @@ enum RxState { WAIT_STX, READ_CMD, READ_HIGH, READ_LOW, READ_CHK, WAIT_ETX };
 static RxState rx_state = WAIT_STX;
 static uint8_t rx_cmd, rx_high, rx_low, rx_chk;
 
+// 舵の設定 (setup で EEPROM から読む)
+static uint16_t steer_center_us = STEER_DEFAULT_CENTER_US;
+static uint16_t steer_min_us    = STEER_DEFAULT_MIN_US;
+static uint16_t steer_max_us    = STEER_DEFAULT_MAX_US;
+// EEPROM: [0..1] 印 0x37A5 / [2..3] 中立 / [4..5] 短い側の端 / [6..7] 長い側の端
+static const int      EE_ADDR_MAGIC  = 0;
+static const uint16_t EE_MAGIC       = 0x37A5;
+static const int      EE_ADDR_CENTER = 2;
+static const int      EE_ADDR_MIN    = 4;
+static const int      EE_ADDR_MAX    = 6;
+
 // 指令値
-static uint16_t cmd_steer_us    = STEER_CENTER_US;
+static uint16_t cmd_steer_us    = STEER_DEFAULT_CENTER_US;
 static uint16_t cmd_throttle_us = THROTTLE_NEUTRAL_US;
 static bool     armed           = false;
 static uint32_t last_cmd_ms     = 0;
@@ -210,7 +237,7 @@ static uint32_t esc_phase_start_ms = 0;
 static bool     esc_last_forward = true;
 
 // 実際に出力した PWM
-static uint16_t out_steer_us    = STEER_CENTER_US;
+static uint16_t out_steer_us    = STEER_DEFAULT_CENTER_US;
 static uint16_t out_throttle_us = THROTTLE_NEUTRAL_US;
 
 // 超音波 (ISR で計測)。前後 2 個。index 0=前, 1=後。
@@ -399,6 +426,24 @@ static void initRpm() {
 
 // ======================= アクチュエータ出力 =========================
 
+// 中立は端の内側に収める (3 つの値は別々のフレームで届くので、途中で前後が入れ替わることがある)
+static uint16_t steerCenter() {
+  return clampU16(steer_center_us, steer_min_us, steer_max_us);
+}
+
+static void loadSteerConfig() {
+  uint16_t magic, c, lo, hi;
+  EEPROM.get(EE_ADDR_MAGIC, magic);
+  EEPROM.get(EE_ADDR_CENTER, c);
+  EEPROM.get(EE_ADDR_MIN, lo);
+  EEPROM.get(EE_ADDR_MAX, hi);
+  if (magic == EE_MAGIC && lo >= STEER_HARD_MIN_US && hi <= STEER_HARD_MAX_US && lo <= c && c <= hi) {
+    steer_center_us = c;
+    steer_min_us = lo;
+    steer_max_us = hi;
+  }
+}
+
 // 指令スロットルを ESC 逆転シーケンスを考慮して実出力へ変換する。
 // ホビー ESC は前進のあとの逆転パルスをブレーキとして解釈し、中立へ戻して
 // からもう一度逆転パルスを与えて初めて後退する (駐車チャレンジのバックで必須)。
@@ -457,11 +502,11 @@ static void applyOutputs(uint32_t now) {
   if (failsafe || !armed) {
     // フェイルセーフ / 非アーム時は必ず中立 (レギュレーション: 自律停止)
     out_throttle_us = THROTTLE_NEUTRAL_US;
-    out_steer_us    = STEER_CENTER_US;
+    out_steer_us    = steerCenter();
     esc_phase = ESC_NORMAL;
     esc_last_forward = true;
   } else {
-    out_steer_us    = clampU16(cmd_steer_us, STEER_MIN_US, STEER_MAX_US);
+    out_steer_us    = clampU16(cmd_steer_us, steer_min_us, steer_max_us);
     uint16_t th     = clampU16(cmd_throttle_us, THROTTLE_MIN_US, THROTTLE_MAX_US);
     out_throttle_us = sequenceThrottle(th, now);
   }
@@ -473,6 +518,23 @@ static void applyOutputs(uint32_t now) {
 }
 
 // ========================= 受信処理 =================================
+
+static void sendSteerConfig() {
+  sendFrame(CH_STEER_CENTER, steer_center_us);
+  sendFrame(CH_STEER_MIN, steer_min_us);
+  sendFrame(CH_STEER_MAX, steer_max_us);
+}
+
+// 設定の舵の値を受け付ける。範囲外は捨てて今の値を返す (Jetson 側で食い違いが分かる)。
+// EEPROM.put は変わったバイトだけ書く (update) ので、毎回の起動で送られても書き込み回数は増えない。
+static void setSteerValue(uint16_t *dst, int addr, uint16_t value) {
+  if (value >= STEER_HARD_MIN_US && value <= STEER_HARD_MAX_US) {
+    *dst = value;
+    EEPROM.put(addr, value);
+    EEPROM.put(EE_ADDR_MAGIC, EE_MAGIC);
+  }
+  sendSteerConfig();
+}
 
 static void handleCommand(uint8_t cmd, uint16_t value, uint32_t now) {
   switch (cmd) {
@@ -494,7 +556,12 @@ static void handleCommand(uint8_t cmd, uint16_t value, uint32_t now) {
       break;
     case CMD_PING:
       sendFrame(CH_VERSION, FW_VERSION);
+      sendSteerConfig();
       break;
+    // 舵の設定はフェイルセーフの計時 (last_cmd_ms) を更新しない
+    case CMD_STEER_CENTER: setSteerValue(&steer_center_us, EE_ADDR_CENTER, value); break;
+    case CMD_STEER_MIN:    setSteerValue(&steer_min_us,    EE_ADDR_MIN,    value); break;
+    case CMD_STEER_MAX:    setSteerValue(&steer_max_us,    EE_ADDR_MAX,    value); break;
     default:
       break;
   }
@@ -657,9 +724,12 @@ static void updateStatus(uint32_t now) {
 void setup() {
   Serial.begin(115200);
 
+  loadSteerConfig();
+  cmd_steer_us = steerCenter();
+  out_steer_us = cmd_steer_us;
   steering.attach(PIN_STEER);
   esc.attach(PIN_ESC);
-  steering.writeMicroseconds(STEER_CENTER_US);
+  steering.writeMicroseconds(out_steer_us);
   esc.writeMicroseconds(THROTTLE_NEUTRAL_US);
 
   initSonar();
@@ -677,6 +747,7 @@ void setup() {
   delay(2000);
 
   sendFrame(CH_VERSION, FW_VERSION);
+  sendSteerConfig();
 }
 
 // ============================= loop =================================

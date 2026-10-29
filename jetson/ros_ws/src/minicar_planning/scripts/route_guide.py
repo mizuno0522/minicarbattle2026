@@ -43,6 +43,41 @@ from std_msgs.msg import Int8
 from minicar_msgs.msg import PlanStatus, ArrowSign, RaceStatus
 
 
+def route_turn_curvature(waypoints, window_m=1.0, step_m=0.02):
+    """弧長 window_m の間の向きの変化 / window_m の最大 (左 +・右 −) を (左の最大, 右の最大, 右の場所, 左の場所) で返す。
+    点ごとの曲率は線の折れ目で跳ねる (北東の折り返しは ±0.35 m で 2.4 1/m) が、追従器は通路の中で角を丸めて回る。
+    10/12 に実機で通った outer_u は窓 1 m で 1.57、北東・L2 西端で壁に当たった outer の右は 1.99"""
+    r = np.asarray(waypoints, dtype=float)
+    seg = np.hypot(*np.diff(r, axis=0).T)
+    cum = np.concatenate([[0.0], np.cumsum(seg)])
+    s = np.arange(0.0, cum[-1], step_m)
+    x = np.interp(s, cum, r[:, 0])
+    y = np.interp(s, cum, r[:, 1])
+    h = np.unwrap(np.arctan2(np.diff(y), np.diff(x)))
+    n = max(1, int(round(window_m / step_m)))
+    if len(h) <= n:
+        return 0.0, 0.0, (x[0], y[0]), (x[0], y[0])
+    k = (h[n:] - h[:-n]) / (n * step_m)
+    il, ir = int(np.argmax(k)), int(np.argmin(k))
+    return (float(k[il]), float(-k[ir]),
+            (float(x[ir + n // 2]), float(y[ir + n // 2])), (float(x[il + n // 2]), float(y[il + n // 2])))
+
+
+def check_route_curvature(waypoints, max_k, window_m):
+    """車が回れない曲がりを含む経路なら理由の文を、回れるなら None を返す (max_k <= 0 で検査しない)"""
+    if max_k <= 0.0:
+        return None
+    kl, kr, pr, pl = route_turn_curvature(waypoints, window_m)
+    bad = []
+    if kl > max_k:
+        bad.append(f'左 {kl:.2f} 1/m @({pl[0]:.2f},{pl[1]:.2f})')
+    if kr > max_k:
+        bad.append(f'右 {kr:.2f} 1/m @({pr[0]:.2f},{pr[1]:.2f})')
+    if not bad:
+        return None
+    return (f"弧長 {window_m:.1f} m の曲がりが車の上限 {max_k:.2f} 1/m を超える: " + '、'.join(bad))
+
+
 class RouteGuide(Node):
 
     def __init__(self):
@@ -92,6 +127,10 @@ class RouteGuide(Node):
         # sim 2026-09-27: 速い構成は④の北西の角を 1.9 m/s で抜けて南へふくらみ、⑤の仕切りの先端に向く。
         d('speed_zones', '')
         d('zone_decel', 4.0)
+        # 曲がれない経路では起動しない (✎ 2026-10-29)。outer (L2 西端の右 1.99 1/m) を v 2.0 で出して北東・西端で壁に
+        # 当たり続け、車が壊れかけた。0 で検査しない (sim の既定)。実機は vehicle_m05real.yaml で入れる
+        d('max_route_curvature_1pm', 0.0)
+        d('route_curvature_window_m', 1.0)
 
         p = self.get_parameter
         self.rate = float(p('rate_hz').value)
@@ -111,6 +150,11 @@ class RouteGuide(Node):
         name = str(p('route_name').value)
         if name not in data:
             raise RuntimeError(f"route '{name}' が {path} にありません")
+        why = check_route_curvature(data[name]['waypoints'], float(p('max_route_curvature_1pm').value),
+                                    float(p('route_curvature_window_m').value))
+        if why:
+            self.get_logger().fatal(f"ルート '{name}' は走れない: {why}")
+            raise RuntimeError(f"route '{name}': {why}")
         self.main = self._make_track(name, data[name]['waypoints'])
         alt = str(p('alt_route_name').value)
         self.alt = None
@@ -477,7 +521,31 @@ class RouteGuide(Node):
         self.pub_status.publish(st)
 
 
+def check_main(argv):
+    """起動前の検査: route_guide.py --check <route_name> <max_k> [window_m] [route_file]。走れなければ終了コード 1"""
+    import sys
+    name, max_k = argv[0], float(argv[1])
+    window = float(argv[2]) if len(argv) > 2 else 1.0
+    fn = argv[3] if len(argv) > 3 else 'route.yaml'
+    path = os.path.join(get_package_share_directory('minicar_planning'), 'config', fn)
+    with open(path, 'r') as f:
+        data = yaml.safe_load(f)
+    if name not in data:
+        print(f"ルート '{name}' が {path} に無い", file=sys.stderr)
+        return 1
+    kl, kr, _, _ = route_turn_curvature(data[name]['waypoints'], window)
+    why = check_route_curvature(data[name]['waypoints'], max_k, window)
+    if why:
+        print(f"ルート '{name}' は走れない: {why}", file=sys.stderr)
+        return 1
+    print(f"ルート '{name}': 弧長 {window:.1f} m の曲がり 左 {kl:.2f}・右 {kr:.2f} 1/m (上限 {max_k:.2f}) OK")
+    return 0
+
+
 def main(args=None):
+    import sys
+    if len(sys.argv) > 1 and sys.argv[1] == '--check':
+        sys.exit(check_main(sys.argv[2:]))
     rclpy.init(args=args)
     node = RouteGuide()
     try:

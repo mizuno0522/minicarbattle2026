@@ -35,7 +35,8 @@ from minicar_msgs.msg import DriveCommand, VehicleStatus
 # 対応する FW: minicar_fw_2026.ino の FW_VERSION。
 # 古い FW (v3.0) は廃止した 0x19/0x1A も流してくるが、こちらは無視するので
 # 「後方45度 ToF が届かない」ではなく**バージョン不一致として警告**する。
-FW_VERSION_EXPECTED = 0x0360
+# v3.7 から舵の中立・左右の端をこのノードが Nano へ送る (Nano は EEPROM に保存し、起動時とフェイルセーフでその中立を出す)
+FW_VERSION_EXPECTED = 0x0370
 
 STX = 0x02
 ETX = 0x03
@@ -45,6 +46,9 @@ CMD_THROTTLE = 0x02
 CMD_ARM = 0x03
 CMD_HEARTBEAT = 0x04
 CMD_PING = 0x05
+CMD_STEER_CENTER = 0x06   # v3.7
+CMD_STEER_MIN = 0x07
+CMD_STEER_MAX = 0x08
 
 CH_TOF_LEFT = 0x11
 CH_TOF_RIGHT = 0x12
@@ -57,6 +61,9 @@ CH_TOF_FL = 0x17          # 左前45度
 CH_TOF_FR = 0x18          # 右前45度
 # 0x19 / 0x1A は後方45度 ToF に割り当てていたが v3.1 で廃止 (欠番)
 CH_SONAR_REAR = 0x1B      # 後方超音波
+CH_STEER_CENTER = 0x1C    # v3.7: Nano が持っている舵の設定 (us)
+CH_STEER_MIN = 0x1D
+CH_STEER_MAX = 0x1E
 
 ST_ARMED = 1 << 0
 ST_FAILSAFE = 1 << 1
@@ -207,6 +214,7 @@ class ArduinoBridge(Node):
         self.armed = False
         self.status_bits = 0
         self.fw_version = 0
+        self.fw_steer = {}            # Nano から返ってきた舵の設定 (CH_STEER_*)
         self.frame_errors = 0
         self.checksum_errors = 0
         self._rx_count = 0
@@ -412,8 +420,13 @@ class ArduinoBridge(Node):
             self._handle_rpm(value)
         elif ch == CH_STATUS:
             self.status_bits = value
+        elif ch in (CH_STEER_CENTER, CH_STEER_MIN, CH_STEER_MAX):
+            self.fw_steer[ch] = value
         elif ch == CH_VERSION:
             self.fw_version = value
+            # Nano が (再) 起動した。舵の設定を送り直す (EEPROM に同じ値があれば Nano は書き込まない)
+            if value >= 0x0370:
+                self._send_steer_config()
             if value == FW_VERSION_EXPECTED:
                 self.get_logger().info(f"Arduino FW version: 0x{value:04X}")
             else:
@@ -426,6 +439,29 @@ class ArduinoBridge(Node):
             self.get_logger().warn(
                 f"未知のチャンネル 0x{ch:02X} を受信 (FW 不一致?)",
                 throttle_duration_sec=5.0)
+
+    def _steer_config_wanted(self):
+        return (self.steer_center, min(self.steer_left, self.steer_right), max(self.steer_left, self.steer_right))
+
+    def _send_steer_config(self):
+        c, lo, hi = self._steer_config_wanted()
+        self.send_frame(CMD_STEER_MIN, lo)
+        self.send_frame(CMD_STEER_MAX, hi)
+        self.send_frame(CMD_STEER_CENTER, c)
+        # 返事 (CH_STEER_*) は 1 つ送るごとに 3 つ届き途中は食い違うので、少し待ってから 1 回だけ確かめる
+        if getattr(self, '_steer_check_timer', None) is not None:
+            self.destroy_timer(self._steer_check_timer)
+        self._steer_check_timer = self.create_timer(1.5, self._check_steer_config)
+
+    def _check_steer_config(self):
+        self.destroy_timer(self._steer_check_timer)
+        self._steer_check_timer = None
+        got = (self.fw_steer.get(CH_STEER_CENTER), self.fw_steer.get(CH_STEER_MIN), self.fw_steer.get(CH_STEER_MAX))
+        if got == self._steer_config_wanted():
+            self.get_logger().info(f'Nano の舵の設定: 中立 {got[0]} / 端 {got[1]}〜{got[2]} us')
+        else:
+            self.get_logger().error(f'Nano の舵の設定 {got} が hw_params {self._steer_config_wanted()} と違う '
+                                    f'(範囲 1000〜2200 us の外は Nano が受け付けない)')
 
     # =================================================================
     # センサ変換

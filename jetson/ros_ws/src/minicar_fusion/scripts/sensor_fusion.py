@@ -234,6 +234,11 @@ class SensorFusion(Node):
         d('use_accel_speed', True)
         d('stall_flag', False)             # true: /fusion/stalled に出すだけ (車輪速は触らない)。スタック判定用
         d('stall_baseline_s', 1.0)
+        # 基準のスキャンから景色がこれ以上変わっていれば「動いている」を /fusion/scene_moving に出す (stall_flag が true のとき)。
+        # 地図との照合が直線で前後に位置を引き戻すと、位置の窓だけのスタック判定 (no_progress) が走行中に立つ
+        # (✎ 2026-10-29 実機 3 周の形: 走っているのに 4 回後退した)。そのときの変化は 25〜1500 mm、
+        # モータが回らず止まっていた 27 秒は 12〜14 mm (prog1029/scene.py)
+        d('scene_moving_min_m', 0.02)
         # 正面の景色だけで見る速い判定 (front_still)。窓 0.4 秒 × 2 回連続 = 約 1 秒で立つ
         d('stall_front_window_s', 0.4)
         # 止められているあいだ、融合の速度を 0 にして位置を進めない (stall_flag が true のとき)。
@@ -264,6 +269,15 @@ class SensorFusion(Node):
         d('match_inlier_tol_m', 0.10)
         # 探索結果を進行方向へ ±0.12 m ずらしてもコストがこれだけ増えないなら、前後は決まらないとみて横方向と向きだけ直す (0 = 使わない)
         d('match_along_min_gain', 0.0)
+        # ✎ 2026-10-29: 前後だけの広い探索。L2 西行きで東の U ターンを出たあと 1.5 m 遅れ、search() の届く ±0.45 m を
+        # 超えて戻れなかった (正面の壁・仕切りの端は LiDAR に数 cm で見えていた)。照合した姿勢を進行方向に ±これ [m] ずらして
+        # コストを比べ、はっきり良い所があれば前後だけ寄せる。0 で無効
+        d('match_along_search_m', 0.0)
+        d('match_along_search_step_m', 0.1)
+        d('match_along_search_min_m', 0.3)     # これ未満のずれは通常の照合に任せる
+        d('match_along_search_ratio', 0.6)     # 最良のコストが今の位置のこれ倍未満のときだけ採る (通路で前後が決まらないときは採らない)
+        d('match_along_search_excl_m', 0.4)    # 2 番目の谷は最良からこれ以上離れた所で探す
+        d('match_along_search_ratio2', 0.8)    # 最良がその 2 番目のこれ倍未満 (一意) のときだけ採る
         # 照合に使う点から、外周の壁の外 (壁からこの距離以上) に落ちる点を除く (0 = 除かない)。外周の壁は低く、LiDAR は
         # その上を越えて会場の壁や物を拾う (2026-10-12 実機: トンネルの中から見た点の 1 割)。地図に載せようがない点が適合度を
         # 下げ、東の折り返しの出口で照合の 8 割が不採用になっていた (本当の姿勢での適合度 0.50 → 除くと 0.70)
@@ -371,6 +385,7 @@ class SensorFusion(Node):
         self._wheel_nonzero_t = 0.0
         self._t_imu_raw = 0.0
         self.stall_base = float(p('stall_baseline_s').value)
+        self.scene_move_min = float(p('scene_moving_min_m').value)
         self.stall_front_win = float(p('stall_front_window_s').value)
         self.stall_freeze = bool(p('stall_freeze').value)
         self.pose_clamp = bool(p('pose_clamp').value)
@@ -383,6 +398,7 @@ class SensorFusion(Node):
         self.stalled_front = False
         self._clamp_warn_t = 0.0
         self.stalled = False
+        self.scene_moving = False
         self._stall_prev = None
         self._stall_t = 0.0
         self._stall_ds = 0.0          # 基準のスキャンからの車輪の走行距離 (絶対値の和)
@@ -414,6 +430,13 @@ class SensorFusion(Node):
         self._match_log = open(os.environ['MINICAR_MATCH_LOG'], 'w', buffering=1) if os.environ.get('MINICAR_MATCH_LOG') else None
         self.match_inlier_tol = float(p('match_inlier_tol_m').value)
         self.match_along_min_gain = float(p('match_along_min_gain').value)
+        self.as_range = float(p('match_along_search_m').value)
+        self.as_step = float(p('match_along_search_step_m').value)
+        self.as_min = float(p('match_along_search_min_m').value)
+        self.as_ratio = float(p('match_along_search_ratio').value)
+        self.as_excl = float(p('match_along_search_excl_m').value)
+        self.as_ratio2 = float(p('match_along_search_ratio2').value)
+        self.n_along_search = 0
         self.keepout_areas = []
         if self.use_keepout:
             try:
@@ -569,6 +592,7 @@ class SensorFusion(Node):
         # (✎ 2026-09-30: 他の車に押された後、自己位置が 1.8 m ずれたまま 2.9 m/s で逆向きに走って壁に当たった)
         self.pub_doubt = self.create_publisher(Bool, '/fusion/loc_doubt', 10)
         self.pub_stalled = self.create_publisher(Bool, '/fusion/stalled', 10)
+        self.pub_scene_moving = self.create_publisher(Bool, '/fusion/scene_moving', 10)
         # 再位置決めで飛ばした量 [m, rad] (MPPI が大きく飛んだ直後に止まる)
         self.pub_reloc_jump = self.create_publisher(Float32MultiArray, '/fusion/reloc_jump', 10)
         self._doubt_last = None
@@ -678,6 +702,7 @@ class SensorFusion(Node):
             self._fs_prev = None
             self.stalled = False
             self.stalled_front = False
+            self.scene_moving = False
             return
         self._update_stall_front(now)
         if self._stall_prev is None:
@@ -692,6 +717,7 @@ class SensorFusion(Node):
                                                  self.scan.angle_increment, moved)
         self._stall_prev = r_now
         self._stall_t, self._stall_ds, self._stall_dyaw = now, 0.0, 0.0
+        self.scene_moving = n >= 40 and res_still >= self.scene_move_min
         if moved < 0.08:
             # 車輪が回っていない (本当に止まっているか、止められて誤パルスも出ていない) → 判断材料なし
             self._stall_n = 0
@@ -855,6 +881,7 @@ class SensorFusion(Node):
             self._update_stall(now, ok_lidar)
             if self.stall_flag:
                 self.pub_stalled.publish(Bool(data=bool(self.stalled or self.stalled_front)))
+                self.pub_scene_moving.publish(Bool(data=bool(self.scene_moving)))
             if self.stall_check and self.stalled:
                 self.wheel_speed = 0.0          # 次の車輪メッセージまで。止められているあいだは毎周期ここで 0 にする
 
@@ -1123,6 +1150,20 @@ class SensorFusion(Node):
             self.slip = 0.0
         return v
 
+    def _along_search(self, pose, pts, cost0):
+        """照合した姿勢を進行方向へ ±as_range ずらしたコストの谷。はっきりした一意の谷がずれた所にあれば、そのずれ [m] を返す。"""
+        ks = np.arange(-self.as_range, self.as_range + 1e-6, self.as_step)
+        c, s = math.cos(pose[2]), math.sin(pose[2])
+        cs = np.array([self.matcher.cost((pose[0] + k * c, pose[1] + k * s, pose[2]), pts) for k in ks])
+        i = int(np.argmin(cs))
+        k = float(ks[i])
+        if abs(k) < self.as_min or not cs[i] < self.as_ratio * cost0:
+            return None
+        far = np.abs(ks - k) >= self.as_excl
+        if far.any() and not cs[i] < self.as_ratio2 * float(cs[far].min()):
+            return None
+        return k
+
     def _run_scan_match(self):
         """
         推測航法の姿勢を初期値に、LiDAR を壁地図へ合わせて補正する。
@@ -1148,6 +1189,15 @@ class SensorFusion(Node):
         if self.match_drop_beyond > 0.0:
             pts = self.matcher.drop_beyond(pose0, pts, self.match_drop_beyond)
         pose, cost, fit = self.matcher.search(pose0, pts)
+        k_as = None
+        if self.as_range > 0.0:
+            k = self._along_search(pose, pts, cost)
+            k_as = k
+            if k is not None:
+                pose = (pose[0] + k * math.cos(pose[2]), pose[1] + k * math.sin(pose[2]), pose[2])
+                cost = self.matcher.cost(pose, pts)
+                fit = max(0.0, 1.0 - math.sqrt(cost) / self.matcher.max_corr)
+                self.n_along_search += 1
         fit0 = fit
         if fit < self.match_min_fit and self.match_min_inlier > 0.0:
             inl = self.matcher.inlier_ratio(pose, pts, self.match_inlier_tol)
@@ -1167,7 +1217,8 @@ class SensorFusion(Node):
             self._match_log.write(f'{self._now():.3f} {pose0[0]:.3f} {pose0[1]:.3f} {pose0[2]:.4f} {fit0:.3f} {fit:.3f} '
                                   f'{pose[0] - pose0[0]:.3f} {pose[1] - pose0[1]:.3f} {wrap_pi(pose[2] - pose0[2]):.4f} '
                                   f'{int(lat_only)} {self.speed:.2f} {age:.3f}\n')
-        if fit < self.match_min_fit or math.hypot(dx, dy) > self.match_max_corr:
+        max_corr = self.match_max_corr if k_as is None else self.match_max_corr + abs(k_as)
+        if fit < self.match_min_fit or math.hypot(dx, dy) > max_corr:
             self.n_match_ng += 1
             self.match_ng_run += 1
             self.match_ok_run = 0
@@ -1177,7 +1228,7 @@ class SensorFusion(Node):
         a = self.match_alpha
         self.x += a * dx
         self.y += a * dy
-        if not lat_only:
+        if not lat_only and k_as is None:      # 前後の広い探索で大きく直したときは速度に返さない
             # 進行方向に前 (後) へ直した = 推測航法の速度が遅 (速) かった
             along = dx * math.cos(pose0[2]) + dy * math.sin(pose0[2])
             corr = self.obs_k_match * along / max(1e-3, self.match_period)

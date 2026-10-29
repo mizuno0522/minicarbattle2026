@@ -51,6 +51,11 @@ class BTContext:
         # スロットル符号の揺れ(急減速時のPI/トラクション制御)による
         # 見かけ上の振動スタック誤検出を抑える。低μ区間や発進直後の誤発火対策。
         d('progress_min_delta_m', 0.20)
+        # 脱出 (後退) を終えた後は、前へ動き出すまで判定B の位置窓を始めない (この秒数が上限。0 で無効)。
+        # ✎ 2026-10-29 実機: 後退を終えた時点ではまだ後ろへ惰性で動いていて (実速度 -0.8 m/s)、その後の前進が
+        # 惰性の後退を打ち消し、1.6 s 窓の正味の移動が 0.05 m 未満になって再び no_progress → 後退、を 3 回くり返し、
+        # 後退だけで約 7 m 下がって反対側の壁に当たった。動き出さないままなら判定A/D が拾う
+        d('post_recovery_forward_wait_s', 1.5)
         d('data_timeout_s', 0.6)
         # MPPI の「不健全」がこれだけ続いたら縮退する (✎ 2026-10-02、N1)。矢印ゲートに入る瞬間 (参照線の作り直し) に 1 回だけ
         # 不健全が出て、判断の 8% で 0.2 s だけ PP へ切り替わっていた。MPPI 自身の本当の不健全 (計算の遅れなど) は 2 s 続く
@@ -131,6 +136,8 @@ class BTContext:
         self.osc_window = float(g('oscillation_window_s').value)
         self.osc_count = int(g('oscillation_count').value)
         self.progress_delta = float(g('progress_min_delta_m').value)
+        self.post_recovery_fwd_wait = float(g('post_recovery_forward_wait_s').value)
+        self._await_fwd_until = 0.0
         self.data_timeout = float(g('data_timeout_s').value)
         self.mppi_grace = float(g('mppi_unhealthy_grace_s').value)
         self._mppi_bad_since = None
@@ -284,6 +291,12 @@ class BTContext:
         self.lidar_stalled = False
         self._lidar_stalled_t = 0.0
         node.create_subscription(Bool, '/fusion/stalled', self._cb_lidar_stalled, 10)
+        # LiDAR の景色が動いている。判定B (no_progress) を止める。地図との照合が直線で位置を前後に引き戻すと、
+        # 位置の窓だけでは走行中に立つ (✎ 2026-10-29 実機: 0.4 m/s で走っているのに 4 回後退)。来なければ無効
+        self.scene_moving = False
+        self._scene_moving_t = 0.0
+        self._scene_veto_log_t = 0.0
+        node.create_subscription(Bool, '/fusion/scene_moving', self._cb_scene_moving, 10)
         node.create_subscription(PlanStatus, '/route/status', self._cb_route, 10)
         node.create_subscription(Bool, '/behavior/turnaround_done',
                                  self._cb_turnaround_done, 10)
@@ -360,6 +373,10 @@ class BTContext:
     def _cb_lidar_stalled(self, msg):
         self.lidar_stalled = bool(msg.data)
         self._lidar_stalled_t = time.monotonic()
+
+    def _cb_scene_moving(self, msg):
+        self.scene_moving = bool(msg.data)
+        self._scene_moving_t = time.monotonic()
 
     def _cb_fusion(self, msg):
         if self._too_old(msg.header):
@@ -575,6 +592,12 @@ class BTContext:
             self._dir_hist.clear()
             self._last_dir = 0
         self._started_prev = started
+        # 脱出の後、前へ動き出すまでの位置 (惰性の後退を含む) は判定B の窓に入れない (パラメータ post_recovery_forward_wait_s の説明)
+        if now < self._await_fwd_until:
+            if self.speed > self.stuck_speed_th:
+                self._await_fwd_until = 0.0
+            else:
+                self._pos_hist.clear()
 
         # --- 逆向きの切り返し (パラメータ wrong_way_time_s の説明) ---
         # 切り返し中は前後進をくり返すので、スタック判定 (特に判定C) は止める
@@ -613,6 +636,11 @@ class BTContext:
             if now - t0 >= (self.pos_window + grace) * 0.9:
                 d = math.hypot(self.pos[0] - x0, self.pos[1] - y0)
                 stuck_b = d < self.pos_delta
+                if stuck_b and self.scene_moving and now - self._scene_moving_t < 1.0:
+                    stuck_b = False
+                    if now - self._scene_veto_log_t > 2.0:
+                        self._scene_veto_log_t = now
+                        self.log.info(f"位置は {d:.2f} m しか進んでいないが LiDAR の景色は動いている → no_progress にしない")
 
         # --- 判定C: 前後進の繰り返し (レギュレーションのスタック定義そのもの) ---
         stuck_c = started and len(self._dir_hist) >= self.osc_count
@@ -763,6 +791,7 @@ class BTContext:
         self._dir_hist.clear()
         self._last_dir = 0
         self.recovery_done = False
+        self._await_fwd_until = time.monotonic() + self.post_recovery_fwd_wait
 
     # =================================================================
     # アクション

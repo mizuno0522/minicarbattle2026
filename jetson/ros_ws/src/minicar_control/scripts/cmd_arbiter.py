@@ -18,6 +18,8 @@
 
 import time
 
+import numpy as np
+
 import rclpy
 import minicar_common.rclpy_lean  # noqa: F401  QoS イベントを作らない (rclpy の CPU 対策)
 from minicar_common import live_params
@@ -25,7 +27,7 @@ from rclpy.node import Node
 from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy
 
 from std_msgs.msg import Bool, Float32, Int8, String
-from sensor_msgs.msg import Range
+from sensor_msgs.msg import LaserScan, Range
 
 from minicar_msgs.msg import (DriveCommand, SurfaceState, VehicleStatus,
                               OpponentInfo, FusionState)
@@ -88,6 +90,20 @@ class CmdArbiter(Node):
         self.declare_parameter('max_reverse_throttle', 0.35)
         # 前進中のブレーキの上限 (0 なら max_reverse_throttle と同じ)。後退の上限とは別に持つ
         self.declare_parameter('max_brake_throttle', 0.0)
+        # 後退を指令してからこの秒数は、速度の帰還を min(融合の速度, 車輪速) にする (0 で無効)。
+        # ✎ 2026-10-29 実機: 後退から停止へ移る減速を IMU が積み、融合の速度が実際は 0 なのに +1.3 m/s まで行き過ぎて、
+        # 脱出の後の前進で全制動 (-1.0) → 止まって再びスタック判定、をくり返した。後退の直後だけなのでレース中の減速は変えない
+        self.declare_parameter('reverse_settle_s', 0.0)
+        # 速度の帰還 (融合の速度) が疑わしい間は、スロットルを見込み (目標の速さに要るぶん) より上げない・積分を増やさない・
+        # 動き出しの上乗せをしない。疑わしい = 前進中 (見積もりの車輪速も前) なのに融合の速度が -fb_guard_neg_mps を下回った
+        # (と fb_guard_on_loc_doubt なら /fusion/loc_doubt が立った)。その時からこの秒数続ける (0 で無効)。
+        # ✎ 2026-10-29 実機 (v_max 0.4): 融合の位置が後ろへ 0.2 m 飛ぶと融合の速度が -0.3〜-0.7 m/s と出て、PI と動き出しの
+        # 上乗せがスロットルを 0.10 → 0.18〜0.22 (ESC で 0.9〜1.1 m/s) へ上げ、積分が残って 2 秒ほど続いた。でこぼこ道の
+        # 区間でこれが起き、約 1.1 m/s で反対側の壁に正面から当たった
+        self.declare_parameter('fb_guard_hold_s', 0.0)
+        self.declare_parameter('fb_guard_neg_mps', 0.1)
+        # /fusion/loc_doubt でも疑う。10/12 の速い周では適合度の低さで数十秒立ち続けていた (そのまま使うと 3〜7% 遅い) ので既定は使わない
+        self.declare_parameter('fb_guard_on_loc_doubt', False)
 
         # --- スルーレート ---
         self.declare_parameter('steer_slew_per_s', 6.0)     # [1/s]
@@ -110,6 +126,15 @@ class CmdArbiter(Node):
         # 前方が近いことを理由に速度 0 に絞ると永久に出られなくなる
         # (実測: 前が壁・後ろも塞がりで recovery が空回りし続けた)。
         self.declare_parameter('front_limit_exempt_sources', ['recovery', 'turnaround'])
+        # 前方距離は超音波と LiDAR (/scan) の近い方。LiDAR は車幅の帯 (|y| < front_lidar_half_width_m) の中で
+        # いちばん近い点の前後距離。どちらもこの秒数より古ければ使わない。
+        # ✎ 2026-10-29: 10/10 に超音波を撤去してから前方の制限は 1 度も効いていなかった (/sensors/sonar_front は
+        # 無発行で front_dist が inf のまま)。でこぼこ道の裏の壁に MPPI のまま何度も正面から当たった (IMU 20 m/s^2)。
+        # 10/12 の 6 本の録画で帯の前方最小は 0.09〜0.47 m (0.6 m 未満で減速する所はあるが当たる手前で止まらない)
+        self.declare_parameter('front_lidar', True)
+        self.declare_parameter('front_lidar_half_width_m', 0.12)
+        self.declare_parameter('front_lidar_min_range_m', 0.03)   # これより近い点は自車 (L 字の板・ケーブル)
+        self.declare_parameter('front_sensor_timeout_s', 0.3)
 
         # 前方が「他車」と分かっている場合、壁のように完全停止させず
         # 追走できる下限速度を残す。止まると救済扱いになるうえ、
@@ -150,6 +175,7 @@ class CmdArbiter(Node):
         self.brake_hold_max = float(p('brake_hold_max_s').value)
         self.halt_brake = max(0.0, min(1.0, float(p('halt_brake').value)))
         self._halt_t = None        # /run が false になった時刻
+        self._brakecmd_t = None    # 指令の brake が立ち始めた時刻
         self.breakaway_ramp = float(p('breakaway_ramp_per_s').value)
         self.accel_limit = float(p('accel_limit_mps2').value)
         self._tgt_ramp = 0.0
@@ -164,6 +190,12 @@ class CmdArbiter(Node):
         self.max_thr = float(p('max_throttle').value)
         self.max_rev = float(p('max_reverse_throttle').value)
         self.max_brake = float(p('max_brake_throttle').value)
+        self.rev_settle = float(p('reverse_settle_s').value)
+        self._rev_t = None             # 最後に後退を指令した時刻 (monotonic)
+        self.fb_guard_hold = float(p('fb_guard_hold_s').value)
+        self.fb_guard_neg = float(p('fb_guard_neg_mps').value)
+        self.fb_guard_doubt = bool(p('fb_guard_on_loc_doubt').value)
+        self._fb_doubt_until = 0.0     # 速度の帰還を疑う期限 (monotonic、パラメータ fb_guard_hold_s の説明)
         self.steer_slew = float(p('steer_slew_per_s').value)
         self.thr_slew = float(p('throttle_slew_per_s').value)
         self.brake_slew = float(p('brake_slew_per_s').value)
@@ -176,6 +208,10 @@ class CmdArbiter(Node):
         self.front_slow = float(p('front_slow_distance_m').value)
         self.front_min_speed = float(p('front_min_speed_mps').value)
         self.front_exempt = set(p('front_limit_exempt_sources').value or [])
+        self.front_lidar_on = bool(p('front_lidar').value)
+        self.front_lidar_hw = float(p('front_lidar_half_width_m').value)
+        self.front_lidar_rmin = float(p('front_lidar_min_range_m').value)
+        self.front_timeout = float(p('front_sensor_timeout_s').value)
         self.opp_follow_min = float(p('opponent_follow_min_speed_mps').value)
         self.opp_timeout = float(p('opponent_info_timeout_s').value)
         self.max_speed = float(p('max_speed_mps').value)
@@ -185,7 +221,12 @@ class CmdArbiter(Node):
         self.run_enabled = False
         self.wheel_speed = 0.0
         self.slip_ratio = 0.0
-        self.front_dist = float('inf')
+        self.front_dist = float('inf')   # 超音波
+        self.t_sonar = None
+        self.lidar_front = float('inf')  # LiDAR の車幅の帯
+        self.t_lidar = None
+        self._scan_trig = None           # (点数, angle_min, 刻み, cos, sin)
+        self._t_front_warn = 0.0
         self.opponent_ahead = False
         self.opponent_time = 0.0
 
@@ -205,11 +246,14 @@ class CmdArbiter(Node):
         self.fusion_speed = None
         self.t_fusion = None
         self.create_subscription(FusionState, '/fusion/state', self.cb_fusion, 10)
+        self.create_subscription(Bool, '/fusion/loc_doubt', self.cb_loc_doubt, 10)
         self.create_subscription(SurfaceState, '/surface_state/fast', self.cb_surface, 10)  # 滑り率を毎周期
         # 超音波は実機ドライバに合わせ BEST_EFFORT で購読する
         sensor_qos = QoSProfile(reliability=QoSReliabilityPolicy.BEST_EFFORT,
                                 history=QoSHistoryPolicy.KEEP_LAST, depth=1)
         self.create_subscription(Range, '/sensors/sonar_front', self.cb_sonar, sensor_qos)
+        if self.front_lidar_on:
+            self.create_subscription(LaserScan, '/scan', self.cb_scan, sensor_qos)
         self.create_subscription(OpponentInfo, '/opponent_info', self.cb_opponent, 10)
 
         # --- Publisher ---
@@ -244,9 +288,25 @@ class CmdArbiter(Node):
         self.fusion_speed = float(msg.speed_mps)
         self.t_fusion = self.get_clock().now()
 
+    def cb_loc_doubt(self, msg: Bool):
+        if msg.data and self.fb_guard_hold > 0.0 and self.fb_guard_doubt:
+            self._fb_doubt_until = time.monotonic() + self.fb_guard_hold
+
+    def _fb_doubtful(self, target):
+        """速度の帰還が疑わしいか (パラメータ fb_guard_hold_s の説明)。前進中に融合の速度が負へ飛んだらここで期限を延ばす。"""
+        if self.fb_guard_hold <= 0.0:
+            return False
+        now = time.monotonic()
+        if (target > 0.05 and self.wheel_speed > 0.1 and self.fusion_speed is not None
+                and self.fusion_speed < -self.fb_guard_neg):
+            self._fb_doubt_until = now + self.fb_guard_hold
+        return now < self._fb_doubt_until
+
     def _measured_speed(self):
         if self.t_fusion is not None and \
                 (self.get_clock().now() - self.t_fusion).nanoseconds * 1e-9 < 0.2:
+            if self._rev_t is not None and time.monotonic() - self._rev_t < self.rev_settle:
+                return min(self.fusion_speed, self.wheel_speed)   # パラメータ reverse_settle_s の説明
             return self.fusion_speed
         return self.wheel_speed
 
@@ -255,6 +315,34 @@ class CmdArbiter(Node):
 
     def cb_sonar(self, msg: Range):
         self.front_dist = msg.range
+        self.t_sonar = time.monotonic()
+
+    def cb_scan(self, msg: LaserScan):
+        r = np.asarray(msg.ranges, dtype=np.float32)
+        key = (r.size, msg.angle_min, msg.angle_increment)
+        if self._scan_trig is None or self._scan_trig[0] != key:
+            a = msg.angle_min + np.arange(r.size) * msg.angle_increment
+            self._scan_trig = (key, np.cos(a).astype(np.float32), np.sin(a).astype(np.float32))
+        _, c, s = self._scan_trig
+        with np.errstate(invalid='ignore'):
+            x = r * c
+            k = (np.isfinite(r) & (r > self.front_lidar_rmin) & (x > 0.0)
+                 & (np.abs(r * s) < self.front_lidar_hw))
+        self.lidar_front = float(x[k].min()) if np.any(k) else float('inf')
+        self.t_lidar = time.monotonic()
+
+    def _front_distance(self):
+        """超音波と LiDAR の新しい方の近い距離 (無ければ inf)。パラメータ front_lidar の説明"""
+        now = time.monotonic()
+        d = float('inf')
+        if self.t_sonar is not None and now - self.t_sonar < self.front_timeout and self.front_dist == self.front_dist:
+            d = min(d, self.front_dist)
+        if self.t_lidar is not None and now - self.t_lidar < self.front_timeout:
+            d = min(d, self.lidar_front)
+        elif self.front_lidar_on and self.run_enabled and now - self._t_front_warn > 2.0:
+            self._t_front_warn = now
+            self.get_logger().warn('前方の LiDAR (/scan) が途絶えている: 前方距離の速度制限が効かない')
+        return d
 
     def cb_opponent(self, msg: OpponentInfo):
         # 前方が「他車」と分かっていれば、壁として完全停止させない
@@ -330,6 +418,8 @@ class CmdArbiter(Node):
             self.speed_i = 0.0
         else:
             speed_target = max(-self.max_speed, min(self.max_speed, cmd.speed_mps))
+            if speed_target < -0.05:
+                self._rev_t = now
             speed_target = self._apply_front_limit(speed_target, cmd.source)
             if self.accel_limit > 0.0 and speed_target > 0.0:
                 if speed_target > self._tgt_ramp:
@@ -342,8 +432,17 @@ class CmdArbiter(Node):
             target_thr = self._speed_to_throttle(speed_target, dt)
 
         if cmd.brake:
-            target_thr = 0.0
+            # ✎ 2026-10-29: 前は 0 (中立の惰行) だけで、実機の 1.9 m/s から 0.7 m/s2 しか落ちず L2 西端の壁へ当たった
+            # (MPPI の再位置決め停止)。走っていれば /run 停止と同じブレーキを brake_hold_max_s までかける。
+            # 長く押し続けると FW が後退へ切り替えるので時間で打ち切る
+            if self._brakecmd_t is None:
+                self._brakecmd_t = time.monotonic()
+            hold = (self.halt_brake > 0.0 and time.monotonic() - self._brakecmd_t < self.brake_hold_max
+                    and self._measured_speed() > self.stop_brake_min_v)
+            target_thr = -self.halt_brake if hold else 0.0
             self.speed_i = 0.0
+        else:
+            self._brakecmd_t = None
 
         # --- トラクション制御 ---
         if self.tc_on and target_thr > 0.0 and self.slip_ratio > self.tc_target:
@@ -379,8 +478,10 @@ class CmdArbiter(Node):
         ff = target * self.ff_gain + (self.ff_offset if target > 1e-3 else
                                       -self.ff_offset_rev if target < -1e-3 else 0.0)
 
+        doubtful = self._fb_doubtful(target)
         err = target - self._measured_speed()
-        self.speed_i += err * dt
+        if not (doubtful and err > 0.0):
+            self.speed_i += err * dt
         self.speed_i = max(-self.i_limit, min(self.i_limit, self.speed_i))
 
         if self.i_reset_brake and err < -max(self.brake_db, 0.05):
@@ -397,12 +498,17 @@ class CmdArbiter(Node):
         if abs(target) < 1e-3:
             self.speed_i = 0.0
             v = self._measured_speed()
+            if doubtful:
+                v = max(v, self.wheel_speed)   # 帰還が低く出ていても止まる側へ倒す
             if self.stop_brake_gain > 0.0 and v > self.stop_brake_min_v:
                 return -max(self.min_thr, self.stop_brake_gain * v)
             return 0.0
 
+        if doubtful and target > 1e-3:
+            # 帰還が疑わしい間は見込みのスロットルまで (下げる側の P・積分はそのまま効かせる)
+            thr = min(thr, ff)
         if self.breakaway_ramp > 0.0:
-            if target > 0.15 and abs(self._measured_speed()) < 0.08:
+            if target > 0.15 and abs(self._measured_speed()) < 0.08 and not doubtful:
                 self._still_t += dt
                 if self._still_t > 0.2:
                     thr = max(thr, 0.0) + min(self.breakaway_max, self.breakaway_ramp * (self._still_t - 0.2))
@@ -437,7 +543,7 @@ class CmdArbiter(Node):
             return speed_target
         if source in self.front_exempt:
             return speed_target
-        d = self.front_dist
+        d = self._front_distance()
         if not (d == d) or d == float('inf'):   # NaN / inf
             return speed_target
 

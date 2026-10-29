@@ -104,5 +104,7 @@ else:
         spin(0.05)
         if os.path.exists(GO):
             os.remove(GO); run_once()
+            # 走行中に作られた go (二重の go.sh) で、止めた直後に置き直しなしで再発進しない (2026-10-29)
+            if os.path.exists(GO): os.remove(GO); print('走行中の go は捨てた', flush=True)
             if stop['why'] in ('SIGTERM', '中断'): break
             print('待機 (go ファイルで発進)', flush=True)

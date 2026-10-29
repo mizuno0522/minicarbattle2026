@@ -28,6 +28,8 @@ def generate_launch_description():
         DeclareLaunchArgument('rpm_model', default_value='false',
                               description='RPM を使わずスロットルから車輪速を見積もる (センサ不良時の縮退)'),
         DeclareLaunchArgument('rpm_model_kind', default_value='lag', description='見積もりの式: lag (2026-10-10〜の一次遅れ) / esc (2026-10-12 の録画から取り出した車の式)'),
+        DeclareLaunchArgument('rpm_model_max_throttle', default_value='0.38',
+                              description='RPM なしのときのスロットル上限 (race.launch は v_max から出す)'),
 
         Node(
             package='minicar_hw',
@@ -37,7 +39,8 @@ def generate_launch_description():
             condition=IfCondition(use_arduino),
             parameters=[params, {'port': serial_port,
                                  'rpm_model': ParameterValue(LaunchConfiguration('rpm_model'), value_type=bool),
-                                 'rpm_model_kind': LaunchConfiguration('rpm_model_kind')}],
+                                 'rpm_model_kind': LaunchConfiguration('rpm_model_kind'),
+                                 'rpm_model_max_throttle': ParameterValue(LaunchConfiguration('rpm_model_max_throttle'), value_type=float)}],
         ),
         Node(
             package='minicar_hw',

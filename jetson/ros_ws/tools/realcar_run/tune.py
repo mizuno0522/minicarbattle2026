@@ -11,7 +11,7 @@ import rclpy
 from rcl_interfaces.srv import SetParameters
 from rcl_interfaces.msg import Parameter, ParameterValue, ParameterType
 
-FF_GAIN, FF_OFFSET = 10.0, 0.075      # ブリッジの見積もりの式 v = 10 * (thr - 0.075) (hw_params の rpm_model_fwd_*)
+FF_GAIN, FF_OFFSET = 9.0, 0.045       # ブリッジの見積もりの式 v = 9.0 * (thr - 0.045) (hw_params の rpm_model_fwd_*、2026-10-29 に 10 / 0.075 から)
 S = os.path.dirname(os.path.abspath(__file__))
 
 

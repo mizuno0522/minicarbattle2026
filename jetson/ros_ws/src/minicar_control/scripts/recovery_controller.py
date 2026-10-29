@@ -43,6 +43,7 @@
 
 import math
 
+import numpy as np
 from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy
 from std_msgs.msg import Bool, Float32, String
 from sensor_msgs.msg import Range
@@ -152,6 +153,18 @@ class RecoveryController(ControllerBase):
         # ④ 後退中のストール見張り: 後退を始めて 0.3 s 後から、|v| < 0.05 m/s がこの秒数続いたら
         #    後退を打ち切って MPPI へ (壁や車に押し付けたまま駆動しない。モーター保護)。0 で無効
         self.declare_parameter('back_stall_s', 0.0)
+        # ⑤ 下がった距離を /odom と /fusion/odom の速さの大きい方で数える (✎ 2026-10-29 実機)。回転センサの無い実機の
+        #    /odom はスロットルからの見積もりで、後退は実際の 1/2〜1/3 (-0.25 に対し実 -0.8 m/s、LiDAR の正面距離で確認) と
+        #    出て、0.6〜1.0 m の目標で 1.2〜2.4 m 下がっていた
+        self.declare_parameter('back_count_fusion', False)
+        # ⑥ 短い間隔で続いた脱出 (連続回数が続く間) で下がる距離の合計の上限 [m]。超えたら下がらずに MPPI へ。0 で無効。
+        #    後ろを見るセンサが無いと後退は見えない方向へ動くだけになる (✎ 2026-10-29 実機: 後方超音波が出ておらず、
+        #    4 回続いた脱出で合計 約 7 m 下がり、反対側の壁に当たった)。狭い道の入り直し (BT からの距離の指定) は対象外
+        self.declare_parameter('back_streak_total_max_m', 0.0)
+        # ⑦ 下がった距離を LiDAR (前方 ±45 度) の距離の伸びでも数え、見積もりと大きい方を使う (✎ 2026-10-29 実機)。
+        #    ⑤ の融合の速さもスロットルからの見積もりで、後退は実 -1.2〜-1.8 m/s を -0.0〜-0.5 と出していた。速度の PI が
+        #    遅いと見てスロットルを -0.42 まで上げ、0.6 m の目標で 2.4 m 下がって後ろの壁に当たった。前方の壁は後退中も見えている
+        self.declare_parameter('back_count_lidar', False)
 
         p = self.get_parameter
         self.back_time = float(p('back_time_s').value)
@@ -198,6 +211,14 @@ class RecoveryController(ControllerBase):
         self.declare_parameter('rear_diag_angle_deg', 35.0)
         self._diag_ang = math.radians(float(p('rear_diag_angle_deg').value))
         self.back_stall = float(p('back_stall_s').value)
+        self.back_count_fusion = bool(p('back_count_fusion').value)
+        self.back_count_lidar = bool(p('back_count_lidar').value)
+        self._scan_fwd = None             # (時刻, 前方 ±45 度の距離, cos)
+        self._scan0 = None                # 後退を始めたときの前方の距離
+        self.streak_total_max = float(p('back_streak_total_max_m').value)
+        self._streak_back = 0.0           # 連続回数が続く間に下がった距離の合計
+        self.fusion_speed = None
+        self._fusion_t = None
         self.max_steer_rad = float(p('max_steer_rad').value)
         self.streak = 0
         self._last_done_t = None
@@ -250,6 +271,8 @@ class RecoveryController(ControllerBase):
             self.create_input(Range, '/sensors/tof_rl', lambda m: self._cb_diag(0, m), sensor_qos)
             self.create_input(Range, '/sensors/tof_rr', lambda m: self._cb_diag(1, m), sensor_qos)
         self.create_input(Odometry, '/odom', self.cb_odom, 10)
+        if self.back_count_fusion:
+            self.create_input(Odometry, '/fusion/odom', self.cb_fusion_odom, 10)
         # 次の脱出で下がる距離の指定 (BT。狭い道で前の車が止まったまま動かず、もう一方の車線へ入り直すとき)。
         # 選ばれる前に届くので、選ばれている間だけの購読 (create_input) にはしない
         self._back_req = None             # (距離 m, 受信時刻)
@@ -260,6 +283,11 @@ class RecoveryController(ControllerBase):
                                  lambda m: setattr(self, 'ref', [(q.pose.position.x, q.pose.position.y) for q in m.poses]), 1)
         self.create_input(LaneInfo, '/lane_info', self.cb_lane, 10)
         self.create_input(ZoneState, '/zone_state', self.cb_zone, 10)
+        if self.back_count_lidar:
+            from sensor_msgs.msg import LaserScan
+            self.create_input(LaserScan, '/scan', self.cb_scan_fwd,
+                              QoSProfile(reliability=QoSReliabilityPolicy.BEST_EFFORT,
+                                         history=QoSHistoryPolicy.KEEP_LAST, depth=1))
         if bool(p('use_scan_rear').value):
             from sensor_msgs.msg import LaserScan
             sensor_qos = QoSProfile(reliability=QoSReliabilityPolicy.BEST_EFFORT,
@@ -341,6 +369,38 @@ class RecoveryController(ControllerBase):
         self.yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y),
                               1.0 - 2.0 * (q.y * q.y + q.z * q.z))
 
+    def cb_fusion_odom(self, msg: Odometry):
+        self.fusion_speed = msg.twist.twist.linear.x
+        self._fusion_t = self.get_clock().now().nanoseconds * 1e-9
+
+    def cb_scan_fwd(self, msg):
+        """前方 ±45 度の距離を取っておく (⑦ back_count_lidar)。"""
+        r = np.asarray(msg.ranges, dtype=np.float32)
+        ang = msg.angle_min + np.arange(r.size) * msg.angle_increment
+        k = np.abs(ang) < math.radians(45.0)
+        self._scan_fwd = (self.get_clock().now().nanoseconds * 1e-9, r[k].copy(), np.cos(ang[k]).astype(np.float32))
+
+    def _lidar_backed(self, now):
+        """後退を始めてから前方の距離が伸びたぶん [m] (まっすぐ下がると角度 a の点は d cos a 伸びる)。使えなければ None。"""
+        if self._scan0 is None or self._scan_fwd is None or now - self._scan_fwd[0] > 0.3:
+            return None
+        r0, (_, r1, c) = self._scan0, self._scan_fwd
+        if r0.size != r1.size:
+            return None
+        with np.errstate(invalid='ignore'):
+            ok = np.isfinite(r0) & np.isfinite(r1) & (r0 > 0.05) & (r1 > 0.05) & (r0 < 5.0) & (r1 < 5.0)
+            if np.count_nonzero(ok) < 20:
+                return None
+            return max(0.0, float(np.median((r1[ok] - r0[ok]) / c[ok])))
+
+    def _back_speed_now(self):
+        """後ろ向きの速さ [m/s] (下がった距離を数える用。パラメータ back_count_fusion の説明)。"""
+        v = max(0.0, -self.speed)
+        now = self.get_clock().now().nanoseconds * 1e-9
+        if self.fusion_speed is not None and self._fusion_t is not None and now - self._fusion_t < 0.3:
+            v = max(v, -self.fusion_speed)
+        return v
+
     def cb_lane(self, msg: LaneInfo):
         self.lane = msg
 
@@ -364,6 +424,7 @@ class RecoveryController(ControllerBase):
         self.entry_time = self.state_start
         if self.style == 'back_then_mppi':
             self.back_dist = 0.0
+            self._scan0 = None
             self._last_back_t = None
             self._still_since = None
             now_s = self.state_start.nanoseconds * 1e-9
@@ -371,12 +432,16 @@ class RecoveryController(ControllerBase):
                 self.streak += 1
             else:
                 self.streak = 0
+                self._streak_back = 0.0
             self.sb_target = min(self.sb_dist * (1.0 + self.esc_k * self.streak),
                                  max(self.sb_dist, self.esc_max))
-            if self._back_req is not None and now_s - self._back_req[1] < 2.0:
+            requested = self._back_req is not None and now_s - self._back_req[1] < 2.0
+            if requested:
                 self.sb_target = max(self.sb_dist, self._back_req[0])
                 self.get_logger().warn(f"下がる距離の指定: {self.sb_target:.2f} m (狭い道の入り直し)")
             self._back_req = None
+            if self.streak_total_max > 0.0 and not requested:
+                self.sb_target = min(self.sb_target, self.streak_total_max - self._streak_back)
             self._diag_logged = False
             self._publish_done(False)
             self.get_logger().warn(
@@ -384,6 +449,11 @@ class RecoveryController(ControllerBase):
             if (self.rear_skip > 0.0 and self.use_rear_sensors and math.isfinite(self.rear_sonar)
                     and self.rear_sonar < self.rear_clear + self.rear_skip):
                 self.get_logger().info(f"後ろの空き {self.rear_sonar:.2f} m: 下がらずに MPPI へ")
+                self._goto(ST_DONE)
+                self._publish_done(True)
+            elif self.sb_target < 0.10:
+                self.get_logger().warn(
+                    f"続いた脱出で合計 {self._streak_back:.2f} m 下がった (上限 {self.streak_total_max:.2f} m): 下がらずに MPPI へ")
                 self._goto(ST_DONE)
                 self._publish_done(True)
             return
@@ -410,6 +480,8 @@ class RecoveryController(ControllerBase):
 
     def on_deactivate(self):
         self._last_active_t = self.get_clock().now().nanoseconds * 1e-9
+        if self.style == 'back_then_mppi':
+            self._streak_back += self.back_dist
         self._last_done_t = self._last_active_t
         self._publish_done(False)
 
@@ -482,8 +554,14 @@ class RecoveryController(ControllerBase):
             if self._last_back_t is not None:
                 # 後ろ向きに動いたぶんだけ数える。abs() だと、壁に押し付けた直後で速度の推定がまだ前向きに
                 # 残っている間も「下がった」と数え、実際は動かないまま後退を終えていた (2026-10-13 sim)
-                self.back_dist += max(0.0, -self.speed) * (now - self._last_back_t)
+                self.back_dist += self._back_speed_now() * (now - self._last_back_t)
             self._last_back_t = now
+            if self.back_count_lidar:
+                if self._scan0 is None and self._scan_fwd is not None and now - self._scan_fwd[0] < 0.3:
+                    self._scan0 = self._scan_fwd[1]
+                d_lidar = self._lidar_backed(now)
+                if d_lidar is not None and d_lidar > self.back_dist:
+                    self.back_dist = d_lidar
             rear = self._rear_path() if self.use_rear_sensors else float('inf')
             rear_blocked = rear < self.rear_clear
             # 後ろとの距離が、自分の後退の速さより back_abort_closing 以上速く縮む = 後ろから車が近づいてくる → やめる

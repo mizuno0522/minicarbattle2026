@@ -1,17 +1,11 @@
-# MPU-9250 加速度較正値
+# MPU-9250 加速度較正値 (accel_calib.py の solve で生成)
 #
 #   a_cal = accel_scale * (a_raw - accel_bias)      [m/s^2]
 #
-# 下記は「較正なし」の既定値。実機では必ず 6 面較正を実行すること:
-#
-#   cd ~/ros_ws && python3 src/minicar_localization/scripts/accel_calib.py
-#   colcon build --packages-select minicar_localization
-#
-# 理由: 2026-08-16 の実機測定で、静止しているのに加速度ノルムが 0.905g
-# しか出ないことを確認した (±2/4/8/16g の全レンジで同値・ノイズ sd 0.003
-# なのでレンジ設定ミスではなく素子の系統誤差)。誤差 0.93m/s^2 は
-# mpu9250_node の still_accel_threshold=0.35 を超えるため、
-# 未較正のままだと静止判定が永久に成立しない。
+# 2026-10-29 実機で 6 面較正。生値を録って静止区間を後から抽出 (台に置いても sd 0.137 の振動があり
+# accel_calib.py の自動検出 sd<0.08 が通らなかったため)。
+# 較正時の設定: bus=1 addr=0x68 accel_range_g=4 dlpf=3  静止 sd<0.3
+# 全姿勢での最大残差: 0.0000 m/s^2 (6 姿勢で 6 未知数なので自明。較正に使わない 10 姿勢で最大 0.027)
 
-accel_scale: [1.0, 1.0, 1.0]
-accel_bias:  [0.0, 0.0, 0.0]
+accel_scale: [0.998185, 0.999069, 0.982802]
+accel_bias:  [1.183022, 0.669191, -1.633850]

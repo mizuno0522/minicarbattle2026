@@ -731,6 +731,7 @@ class MppiController(ControllerBase):
             if t < self.start_ramp:
                 v = min(v, self.v_start
                         + max(0.0, v - self.v_start) * (t / self.start_ramp))
+        reloc_stop = False
         if v_fin is not None:
             v = min(v, v_fin)          # ゴール後は 0 まで下げてよい (v_min の下限を外す)
         else:
@@ -743,8 +744,9 @@ class MppiController(ControllerBase):
                 v = min(v, max(0.0, vf))
             if self.loc_doubt_speed > 0.0 and self._now() < self._doubt_until:
                 v = min(v, self.loc_doubt_speed)
-            if self._now() < self._reloc_stop_until:
-                return make_cmd(speed_mps=0.0, brake=True)
+            # ✎ 2026-10-29: 再位置決めの停止は舵を 0 にしていた → ヘアピンの入口で 0.5 s まっすぐ流れて壁へ。
+            # 舵は直した位置から解いた値のまま出す (下で brake と一緒に返す)
+            reloc_stop = self._now() < self._reloc_stop_until
             if self._now() < self._onc_until:
                 v = min(v, self.onc_speed)
         self.v_cmd_prev = v
@@ -755,6 +757,8 @@ class MppiController(ControllerBase):
             steer = self.steer_ema * self.steer_prev + (1.0 - self.steer_ema) * steer
             self.steer_prev = steer
         steer_norm = max(-1.0, min(1.0, steer * self.steer_scale))
+        if reloc_stop:
+            return make_cmd(speed_mps=0.0, steer_norm=steer_norm, brake=True)
         return make_cmd(speed_mps=v, steer_norm=steer_norm)
 
     def _delay_state(self, now):

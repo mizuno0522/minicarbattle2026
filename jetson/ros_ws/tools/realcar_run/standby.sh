@@ -10,7 +10,19 @@
 S="$(cd "$(dirname "$0")" && pwd)"
 source /opt/ros/humble/setup.bash; source /home/jetson/ros_ws/install/setup.bash; source /home/jetson/ros_ws/scratchpad/realcar_run/car_env.sh
 export PYTHONNOUSERSITE=1 MINICAR_SCAN_TOPIC=/scan_raw
+# ✎ 2026-10-29: ②坂道の切れ目は地図 (5.95〜7.05) より東。L2 西行きの LiDAR で仕切りの点が 6.55 まで続き 7.55 から再開
+#   (10/15 の光線の見積もりは 6.35〜7.35)。地図・sim の壁・SLOPE 領域をそろえて動かす。★巻き尺で未確認。近道の経路は旧い切れ目を通るので使わない
+#   ★16:47 の実機で L1 東行きが崩れたので既定は地図のまま (SLOPE_GAP=6.55,7.55 を付けたときだけ動かす)
+export MINICAR_SLOPE_GAP=${SLOPE_GAP:-}
 LANE=${1:-1}; shift
+# ✎ 2026-10-29: VMAX/ROUTE の付け忘れで既定 3.0・outer_u のまま低速確認のつもりで出し、壁に当たった。既定に頼らせない
+if [ -z "$VMAX" ] || [ -z "$ROUTE" ]; then
+  echo "VMAX= と ROUTE= を必ず付ける (例: VMAX=0.4 ROUTE=outer bash arm.sh 1)。起動しない" >&2; exit 1
+fi
+# ✎ 2026-10-29: 曲がれない経路では起動しない (outer で北東・L2 西端の壁に当たり続け、車が壊れかけた)。
+#   上限は vehicle_m05real.yaml (route_guide) と同じ 1.65 1/m・弧長 1 m
+python3 /home/jetson/ros_ws/install/minicar_planning/lib/minicar_planning/route_guide.py --check "$ROUTE" 1.65 1.0 || {
+  echo "ROUTE=$ROUTE は車の舵で曲がれない。起動しない" >&2; exit 1; }
 nohup python3 $S/scan_floor_filter.py > $S/filter.log 2>&1 &
 nohup ros2 launch minicar_bringup race.launch.py mode:=qualify start_lane:=$LANE route_name:=${ROUTE:-outer_u} v_max:=${VMAX:-3.0} vehicle:=m05real map_wall_tol_m:=0.30 scan_latency_s:=${SCAN_LAT:-0.015} rpm_model_kind:=${EST:-lag} "$@" > $S/race_run.log 2>&1 &
 echo "起動した (lane $LANE)。ログ: $S/race_run.log"

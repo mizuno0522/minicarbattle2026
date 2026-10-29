@@ -176,7 +176,13 @@ def generate_launch_description():
         include(hw, 'hw.launch.py', {'serial_port': serial_port,
                                      'use_camera': LaunchConfiguration('use_camera'),
                                      'rpm_model': LaunchConfiguration('rpm_model'),
-                                     'rpm_model_kind': LaunchConfiguration('rpm_model_kind')}),
+                                     'rpm_model_kind': LaunchConfiguration('rpm_model_kind'),
+                                     # ✎ 2026-10-29: v_max:=1.0 で起動してもスロットル上限が 0.38 (3 m/s 相当) のままで、融合の速度が
+                                     # 0.1 に落ちた L2 で速度制御が 0.30 まで開け、実速度 2.2 m/s で壁へ。上限を v_max から出す
+                                     # (見積もりの式で v_max の 1.3 倍、hw_params の rpm_model_fwd_gain 9.0・offset 0.045)。
+                                     # 下限 0.16 は 10/11 に実機で発進・1 周できた上限 (低速でも動き出せるように)
+                                     'rpm_model_max_throttle': PythonExpression(
+                                         ["str(max(0.16, min(0.38, round(1.3 * float('", v_max, "' or 3.0) / 9.0 + 0.045, 3))))"])}),
 
         # LiDAR (無制限部門)。/scan の供給元。
         include(hw, 'lidar.launch.py', {'lidar_ip': lidar_ip},

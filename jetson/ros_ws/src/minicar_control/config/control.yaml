@@ -108,6 +108,8 @@ recovery_controller:
     back_steer_zero_streak: 2        #    連続がこれ以上なら舵 0 (深い楔)
     back_rear_skip_m: 0.0            # ③ 後ろの空きが rear_clear_m + これ 未満なら下がらずに MPPI へ (AIC 0.3 m → 0.05 m)
     back_stall_s: 0.0                # ④ 後退中に止まったままこの秒数で打ち切り (AIC 0.8 s)
+    back_count_fusion: false         # ⑤ 下がった距離を /odom と /fusion/odom の速さの大きい方で数える
+    back_streak_total_max_m: 0.0     # ⑥ 続いた脱出で下がる距離の合計の上限 (0 で無効)
     # --- 狭所 (⑤狭い道) での脱出 ---
     # 左右 ToF の和 (= 通路幅) がこれ未満なら、舵 0.85 → 0.35、回頭 0.61 → 0.20 rad に絞る。
     # ⑤ (0.65〜0.78 m) と主通路 (1.40 m)・トンネル (1.95 m) の間に置く。0 で無効。
