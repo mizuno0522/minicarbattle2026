@@ -16,7 +16,7 @@ rn=outer_u; for x in $ARGS; do case "$x" in route_name:=*) rn=${x#route_name:=};
 ros2 launch minicar_sim sim.launch.py rviz:=false fusion:=true qualify_laps:=99 $ARGS > $D/launch_$tag.log 2>&1 &
 sleep 14
 rm -rf $D/bag_$tag
-ros2 bag record -o $D/bag_$tag /sim/odom_truth /fusion/odom /actuator_cmd /last_lap_time /rosout /imu/yaw_rate /arbiter/speed_target /fusion/loc_doubt /sim/time > $D/rec_$tag.log 2>&1 &
+ros2 bag record -o $D/bag_$tag /sim/odom_truth /fusion/odom /actuator_cmd /last_lap_time /rosout /imu/yaw_rate /arbiter/speed_target /fusion/loc_doubt /sim/time /imu/accel_peak /sim/wall_contact /sim/wall_hits /behavior/recovery_started /arbiter/selected_source > $D/rec_$tag.log 2>&1 &
 REC=$!
 sleep 2
 # TUNE="mppi_controller.ay_limit=4.1 local_planner.ay_limit=4.1 ..." で、発進の前に走行中に変えられる値 (live_params) を入れる

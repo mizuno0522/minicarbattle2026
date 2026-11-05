@@ -19,8 +19,10 @@ def plan(key, v):
     if key == 'v':
         return [('cmd_arbiter', 'max_speed_mps', v), ('mppi_controller', 'v_max', v),
                 ('local_planner', 'v_max', v), ('local_planner', 'v_max_straight', v),
-                ('arduino_bridge', 'rpm_model_max_throttle', round(v / FF_GAIN + FF_OFFSET + 0.005, 3)),
-                ('arduino_bridge', 'rpm_model_v_max', round(v + 0.05, 2))]
+                # ✎ 2026-11-04: race.launch.py の起動時の式と同じにした (見積もりの式で v の 1.3 倍・0.16〜0.38、見積もりの上限は
+                #   hw_params の 3.05 のまま)。前は v ÷ 9.0 + 0.05・上限 v + 0.05 で、走行中に段を上げると sim で確かめた値と違っていた
+                ('arduino_bridge', 'rpm_model_max_throttle', max(0.16, min(0.38, round(1.3 * v / FF_GAIN + FF_OFFSET, 3)))),
+                ('arduino_bridge', 'rpm_model_v_max', 3.05)]
     if key == 'ay':
         return [('mppi_controller', 'ay_limit', v), ('local_planner', 'ay_limit', v)]
     if key == 'decel':

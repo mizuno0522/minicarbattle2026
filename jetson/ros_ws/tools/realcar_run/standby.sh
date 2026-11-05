@@ -23,6 +23,10 @@ fi
 #   上限は vehicle_m05real.yaml (route_guide) と同じ 1.65 1/m・弧長 1 m
 python3 /home/jetson/ros_ws/install/minicar_planning/lib/minicar_planning/route_guide.py --check "$ROUTE" 1.65 1.0 || {
   echo "ROUTE=$ROUTE は車の舵で曲がれない。起動しない" >&2; exit 1; }
-nohup python3 $S/scan_floor_filter.py > $S/filter.log 2>&1 &
+# ✎ 2026-11-05: 床フィルタを動的版に (旧版は scan_floor_filter_static_1010.py)。★既定は素通し (FLOOR=true で有効)。
+#   傾き入り sim の閉ループで完走 8/12 (なし) → 2/12 (動的) と悪化した。壁の下をくぐった奥の床が遠くの壁の代わりの
+#   手がかりになっていて、それを消すと北東の角で減速が遅れるのが疑い。実機 (今の台) で未走行。11/7 に A/B してから決める。
+#   走行中の切り替え: ros2 param set /scan_floor_filter enable true|false
+nohup python3 $S/scan_floor_filter.py --ros-args -p enable:=${FLOOR:-false} > $S/filter.log 2>&1 &
 nohup ros2 launch minicar_bringup race.launch.py mode:=qualify start_lane:=$LANE route_name:=${ROUTE:-outer_u} v_max:=${VMAX:-3.0} vehicle:=m05real map_wall_tol_m:=0.30 scan_latency_s:=${SCAN_LAT:-0.015} rpm_model_kind:=${EST:-lag} "$@" > $S/race_run.log 2>&1 &
 echo "起動した (lane $LANE)。ログ: $S/race_run.log"

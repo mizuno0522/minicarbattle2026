@@ -126,6 +126,10 @@ class VehicleSim(Node):
         self.declare_parameter('real_fwd_gain', 10.0)
         self.declare_parameter('real_fwd_offset', 0.075)
         self.declare_parameter('real_v_max', 1.2)
+        # ✎ 2026-11-04: スロットル → 一定速度を表で (比例 real_fwd_* の代わり)。実機は低いスロットルで比例より遅く、
+        # 上で比例より速い (10/29 の録画)。[0.0] (既定) なら比例のまま。表の外は端の値、上限は real_v_max
+        self.declare_parameter('real_fwd_curve_thr', [0.0])
+        self.declare_parameter('real_fwd_curve_v', [0.0])
         self.declare_parameter('rpm_model_fwd_gain', 10.0)
         self.declare_parameter('rpm_model_fwd_offset', 0.075)
         self.declare_parameter('rpm_model_v_max', 1.2)
@@ -318,6 +322,16 @@ class VehicleSim(Node):
         self.declare_parameter('tof_height_m', 0.060)
         self.declare_parameter('sonar_height_m', 0.060)
         self.declare_parameter('lidar_height_m', 0.100)
+        # ✎ 2026-11-04: 走査面の傾き (実機は輪ゴム留めの台で前下がり約 0.9 度・ブレーキや揺れで動く)。
+        # 光線ごとに壁に当たる距離でのビームの高さを見て、帯の下ならすき間を抜けて床、上なら越えて返らない、
+        # 壁より手前で床に届けば床の距離を返す。どれも 0 (既定) なら従来どおり。
+        #   pitch_deg: 前下がりが + / roll_deg: 右下がりが + / pitch_per_decel_deg: 減速 1 m/s2 あたりの前下がりの増え
+        #   vib_deg: 走行中 (0.2 m/s 以上) のスキャンごとの揺れ (標準偏差) / floor_return_p: 床に当たった光線が返る確率
+        self.declare_parameter('lidar_pitch_deg', 0.0)
+        self.declare_parameter('lidar_roll_deg', 0.0)
+        self.declare_parameter('lidar_pitch_per_decel_deg', 0.0)
+        self.declare_parameter('lidar_vib_deg', 0.0)
+        self.declare_parameter('lidar_floor_return_p', 0.7)
         self.declare_parameter('wall_tile_m', 0.45)        # 板 1 枚の長さ
         # 実物は白ボードの下側に赤ストライプが入る (2025 車載画像で確認)
         self.declare_parameter('wall_stripe_ratio', 0.38)
@@ -386,6 +400,8 @@ class VehicleSim(Node):
         self.rpm_model_max_thr = float(p('rpm_model_max_throttle').value)
         self.throttle_map = str(p('throttle_map').value)
         self.real_map = tuple(float(p(k).value) for k in ('real_fwd_gain', 'real_fwd_offset', 'real_v_max'))
+        _ct = [float(v) for v in p('real_fwd_curve_thr').value]; _cv = [float(v) for v in p('real_fwd_curve_v').value]
+        self.real_curve = (np.array(_ct), np.array(_cv)) if len(_ct) >= 2 and len(_ct) == len(_cv) else None
         self.model_map = tuple(float(p(k).value) for k in
                                ('rpm_model_fwd_gain', 'rpm_model_fwd_offset', 'rpm_model_v_max'))
         self._model_v = 0.0
@@ -590,6 +606,10 @@ class VehicleSim(Node):
                 self.get_logger().error(
                     f'{key} のビーム高さ {h * 1000:.0f} mm は板の帯 '
                     f'{self.wall_base * 1000:.0f}〜{self.wall_h * 1000:.0f} mm の外。壁が見えない (最大距離を返す)')
+        self.lidar_h = float(p('lidar_height_m').value)
+        self.lidar_tilt = tuple(math.radians(float(p(k).value)) for k in
+                                ('lidar_pitch_deg', 'lidar_roll_deg', 'lidar_pitch_per_decel_deg', 'lidar_vib_deg'))
+        self.lidar_floor_p = float(p('lidar_floor_return_p').value)
         self.wall_tile = float(p('wall_tile_m').value)
         self.stripe_ratio = float(p('wall_stripe_ratio').value)
         self.render_range = float(p('cam_render_range_m').value)
@@ -651,7 +671,9 @@ class VehicleSim(Node):
         # 死角なので、後退時に見えるのはこのセンサだけになる。
         self.pub_sonar_rear = self.create_publisher(
             Range, '/sensors/sonar_rear', sensor_qos)
-        self.pub_scan = self.create_publisher(LaserScan, '/scan', sensor_qos)
+        # ✎ 2026-11-04: 実機と同じく /scan_raw に出して床除去のフィルタを挟めるように (既定は従来どおり /scan)
+        self.declare_parameter('scan_topic', '/scan')
+        self.pub_scan = self.create_publisher(LaserScan, str(self.get_parameter('scan_topic').value), sensor_qos)
         # Unity 描画時は Unity 側が /camera/image_raw の唯一の発行者になる
         if not self.unity_camera:
             self.pub_cam = self.create_publisher(Image, '/camera/image_raw', sensor_qos)
@@ -1258,7 +1280,10 @@ class VehicleSim(Node):
         # arduino_bridge.py の rpm_model と同じ式 (実機 10/10 の床の実測)
         thr_real = thr_eff if self.armed else 0.0
         if thr_real > 0.0:
-            v_real = max(0.0, min(self.real_map[2], self.real_map[0] * (thr_real - self.real_map[1])))
+            if self.real_curve is not None:
+                v_real = max(0.0, min(self.real_map[2], float(np.interp(thr_real, *self.real_curve))))
+            else:
+                v_real = max(0.0, min(self.real_map[2], self.real_map[0] * (thr_real - self.real_map[1])))
         else:
             v_real = -max(0.0, min(0.6, 1.5 * (-thr_real - 0.08)))
         # ブリッジと同じ見積もり (舵は上限で切った指令)
@@ -2185,6 +2210,24 @@ class VehicleSim(Node):
         self._cam_brightness = float(img[::4, ::4].mean())
 
     # =================================================================
+    def _tilt_lidar(self, ranges):
+        """走査面の傾き (パラメータ lidar_pitch_deg ほか)。2D の壁の距離を、光線ごとの高さで床・すき間・越えに直す。"""
+        p0, roll, k_dec, vib = self.lidar_tilt
+        pitch = p0 + k_dec * max(0.0, -float(getattr(self, '_a_long', 0.0)))
+        if vib > 0.0 and abs(self.v) > 0.2:
+            pitch += float(self.rng.normal(0.0, vib))
+        th = self.lidar_angles
+        slope = np.tan(pitch * np.cos(th) - roll * np.sin(th))      # 距離 1 m あたりビームが下がる量
+        h = self.lidar_h
+        z = h - ranges * slope                                      # 壁に当たる所の高さ
+        with np.errstate(divide='ignore', invalid='ignore'):
+            d_floor = np.where(slope > 1e-6, h / slope, np.inf)
+        wall_ok = (ranges < self.lidar_max) & (z >= self.wall_base) & (z <= self.wall_h)
+        floor_hit = (d_floor < np.where(wall_ok, ranges, np.inf)) & (d_floor < self.lidar_max) \
+            & (self.rng.random(ranges.shape) < self.lidar_floor_p)
+        out = np.where(wall_ok, ranges, self.lidar_max)
+        return np.where(floor_hit, d_floor, out)
+
     def publish_lidar(self):
         """
         UST-20LX 相当の 2D スキャンを配信し、そこから角度セクタ最小で
@@ -2202,7 +2245,9 @@ class VehicleSim(Node):
         pre = getattr(self, '_lidar_ranges_pre', None)     # 派生 (vehicle_sim_race) が同じ線分で計算済みなら使う
         ranges = pre if pre is not None else raycast_multi(self.segs, sx, sy,
                                                            self.yaw + self.lidar_myaw + self.lidar_angles, self.lidar_max)
-        if not self._sees_wall['lidar']:          # スキャン面が板の帯の外
+        if any(self.lidar_tilt):
+            ranges = self._tilt_lidar(ranges)
+        elif not self._sees_wall['lidar']:          # スキャン面が板の帯の外
             ranges = np.full_like(ranges, self.lidar_max)
         ranges_tof = ranges
         if self.black_area is not None:

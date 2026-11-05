@@ -72,6 +72,13 @@ HOST_ARGS = {
     'throttle_map': 'linear',
     'lidar_fov_deg': '270.0',
     'lidar_latency_s': '0.0',
+    # ✎ 2026-11-04: 走査面の高さ・傾き (vehicle_sim.py の lidar_pitch_deg ほか)。既定は従来どおり
+    'lidar_height_m': '0.100',
+    'scan_topic': '/scan',
+    'lidar_pitch_deg': '0.0',
+    'lidar_roll_deg': '0.0',
+    'lidar_pitch_per_decel_deg': '0.0',
+    'lidar_vib_deg': '0.0',
     'rpm_model_max_throttle': '0.16',
     'real_fwd_gain': '10.0',
     'real_fwd_offset': '0.075',
