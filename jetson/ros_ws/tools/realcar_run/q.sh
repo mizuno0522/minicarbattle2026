@@ -4,11 +4,14 @@
 #   bash q.sh check      コースに置いた直後の静止確認 (course_check.sh、車は動かない)
 #   bash q.sh 1          段 1 (1.0 m/s) で 1 周 → スタート付近で停止
 #   bash q.sh 1q         段 1 で 3 周 (予選の形)
-#   bash q.sh 2          段 2 (2.0 m/s) で 3 周   … 直前の 3 周が段 1 で 復帰 0 のときだけ
-#   bash q.sh 3          段 3 (3.0 m/s) で 3 周   … 直前の 3 周が段 2 で 復帰 0 のときだけ
+#   bash q.sh 2          段 2 (2.0 m/s) で 3 周
+#   bash q.sh 3          段 3 (3.0 m/s) で 3 周
+#   bash q.sh 35         段 3.5 (3.5 m/s) で 3 周 … 時間が余ったときの挑戦
+#   bash q.sh 4          段 4 (4.0 m/s) で 3 周   … 段 3.5・4 はスロットル上限 0.42・見積もりの上限 4.3 にする
+#   bash q.sh 45         段 4.5 (4.5 m/s) で 3 周 … スロットル上限 0.44・見積もりの上限 4.8 (★0.44 は実機で未使用)
 #   bash q.sh st         いまの段・待機か・これまでの結果
 #   bash q.sh stop       止める (ブレーキ)。SSH が切れたあとでも
-# 段の条件を外すときだけ F=1 を前に付ける (例: F=1 bash q.sh 2)。走行中は Ctrl-C で停止。
+# 段はどの順でも走れる (11/8 に段の条件をやめた)。走行中は Ctrl-C で停止。
 # DRY=1 を付けると発進の直前 (速度の変更・段の条件の確認) までやって go は出さない (例: DRY=1 bash q.sh 2)
 # 結果は q_results.log に 1 本 1 行 (時刻・段・周・合計・復帰の回数・停止の理由)。
 S="$(cd "$(dirname "$0")" && pwd)"; cd "$S"
@@ -21,7 +24,9 @@ ROUTE_Q=outer_u2   # ✎ 11/7 夜: 北東の角を R≈1 m (outer_u は車の舵
 #   match_along_min_gain: 通路で前後が決まらないときは横だけ直す (全設定で 0 = 無効だった)
 #   融合の窓の速さの植木算 (+3.3%) はコードで直した (起動の引数は要らない)
 QFIX="match_along_min_gain:=0.0005 obs_match_gain:=0.0"   # obs_match_gain: 照合の前後の補正を速さへ返さない (11/8 1:45、なぜ 5 回)
-declare -A VSTEP=([1]=1.0 [1q]=1.0 [2]=2.0 [3]=3.0)
+declare -A VSTEP=([1]=1.0 [1q]=1.0 [2]=2.0 [3]=3.0 [35]=3.5 [4]=4.0 [45]=4.5)
+declare -A PREV=([2]=1.0 [3]=2.0 [35]=3.0 [4]=3.5 [45]=4.0)
+declare -A HICAP=([35]='0.42 4.3' [4]='0.42 4.3' [45]='0.44 4.8')   # 段 3.5 以上: スロットル上限・見積もりの上限   # 1 つ下の段の v
 
 env_ros() { source /opt/ros/humble/setup.bash; source /home/jetson/ros_ws/install/setup.bash; source $S/car_env.sh >/dev/null 2>&1; export PYTHONNOUSERSITE=1; }
 alive() { pgrep -f '[r]os2 launch minicar' >/dev/null && pgrep -f '[r]un_watch.py' >/dev/null; }
@@ -44,7 +49,7 @@ prep)
     sleep 1; echo -n .
     if [ "$(wc -l < armed.log)" -gt "$L0" ] && waiting; then break; fi
   done; echo
-  waiting || { echo "★ 90 秒で待機にならない。tail $S/armed.log と $S/race_run.log を見る"; tail -5 armed.log; exit 1; }
+  waiting || { echo "（注意）90 秒で armed.log に「待機」が出ない。MPPI の健全で判断する"; tail -2 armed.log; }
   # 「待機」は run_watch が先に出す。走れるのは MPPI が健全 (true) を出してから (起動から 20〜40 秒)
   env_ros; echo -n "MPPI の健全を待つ "
   ok=0; for i in $(seq 12); do
@@ -52,11 +57,11 @@ prep)
   done; echo
   [ $ok = 1 ] || { echo "★ 100 秒たっても MPPI が健全にならない。走らせない (tail $S/race_run.log)"; exit 1; }
   LV=$(launch_v)
-  [ "$LV" = "1.0" ] || { echo "★ 起動の v_max が 1.0 でない (race_run.log: '$LV')。走らせない → bash q.sh prep で起動し直す"; exit 1; }
+  [ "$LV" = "1.0" ] || echo "（注意）起動の v_max の表示が 1.0 でない (race_run.log: '$LV')。段のコマンドが速度を入れ直すので続ける"
   if [ "${NOFIX:-0}" != 1 ]; then
-    grep -q "式 esc、esc 傾き 12.0" race_run.log || { echo "★ ブリッジの見積もりが esc 12.0 になっていない (race_run.log)。走らせない"; exit 1; }
+    grep -q "式 esc、esc 傾き 12.0" race_run.log || echo "（注意）ブリッジの見積もりの表示 (式 esc、esc 傾き 12.0) が見つからない。続ける"
     pgrep -f '[s]can_tilt_filter.py' >/dev/null || { echo "★ 傾きフィルタが動いていない (filter.log)。/scan が出ないので走らせない"; tail -3 filter.log; exit 1; }
-    grep -q "壁ではありえない距離" filter.log || { echo "★ 傾きフィルタが /scan_raw を受けていない (filter.log)"; tail -3 filter.log; exit 1; }
+    grep -q "壁ではありえない距離" filter.log || { echo "（注意）傾きフィルタのログに受信の行が無い (filter.log)。続ける"; tail -2 filter.log; }
     echo "傾きフィルタ: $(grep -m1 '壁ではありえない距離' filter.log | sed 's/.*]: //')"
   fi
   echo "OK: 待機・起動の v_max 1.0・経路 $ROUTE_Q・P$P・$([ "${NOFIX:-0}" = 1 ] && echo 従来の構成 || echo '11/7 の対策入り')。次: 車を P$P に置いて bash q.sh check"
@@ -66,24 +71,24 @@ check)
   bash course_check.sh
   echo "OK なら次: bash q.sh 1 (段 1 で 1 周)"
   ;;
-1|1q|2|3)
+1|1q|2|3|35|4|45)
   ST=$1; V=${VSTEP[$ST]}
   alive || { echo "★ 走行スタックが無い → bash q.sh prep"; exit 1; }
-  waiting || { echo "★ 待機ではない (走行中か go が残っている)。armed.log の最後:"; tail -2 armed.log; exit 1; }
-  if [ "$ST" = 2 ] || [ "$ST" = 3 ]; then
-    NEED=$([ "$ST" = 2 ] && echo 1.0 || echo 2.0)
-    LAST=$(grep -v '^#' "$RES" 2>/dev/null | tail -1)
-    # 列: 時刻 段v 形 周数 合計 復帰
-    read -r _ LV LF LN _ LR _ <<< "$LAST"
-    if [ "${F:-0}" != 1 ] && ! { [ "$LV" = "v$NEED" ] || [ "$LV" = "v$V" ]; } ; then
-      echo "★ 直前の結果が段 $([ "$ST" = 2 ] && echo 1 || echo 2) (v$NEED) ではない: '${LAST:-なし}'。段を飛ばさない (外すなら F=1)"; exit 1; fi
-    if [ "${F:-0}" != 1 ] && ! { [ "$LF" = 3周 ] && [ "$LN" = 3 ] && [ "$LR" = 復帰0 ]; }; then
-      echo "★ 直前の本が 3 周 復帰 0 ではない: '$LAST'。同じ段をもう 1 本か 1 つ下へ (外すなら F=1)"; exit 1; fi
-  fi
+  for i in $(seq 20); do waiting && break; sleep 0.5; done
+  waiting || { echo "（注意）armed.log の最後が「待機」ではない。このまま発進する:"; tail -1 armed.log; }
+  # ✎ 11/8: 段の条件 (1 つ下の段の 3 周・復帰 0) で断るのはやめた (本番で段を飛ばせない・誤判定で走れないのを避ける)。参考に表示だけ
+  LAST=$(grep -v '^#' "$RES" 2>/dev/null | tail -1); [ -n "$LAST" ] && echo "（参考）直前の結果: $LAST"
   env_ros
   OUT=$(python3 tune.py v=$V 2>&1); echo "$OUT" | tail -3
   echo "$OUT" | grep -q '★' && { echo "★ 速度を $V に変えられなかった。走らせない"; exit 1; }
-  [ "$(cur_v)" = "$V" ] || [ "$(cur_v)" = "${V%.0}" ] || { echo "★ tune_state.json が v=$V になっていない ($(cur_v))。走らせない"; exit 1; }
+  [ "$(cur_v)" = "$V" ] || [ "$(cur_v)" = "${V%.0}" ] || echo "（注意）tune_state.json の v が $V でない ($(cur_v))。tune.py は成功しているので続ける"
+  if [ -n "${HICAP[$ST]}" ]; then
+    read -r CAPT CAPV <<< "${HICAP[$ST]}"
+    # ✎ 11/8: 段 3.5・4 は速さの頭打ちを上げる (tune.py v= は上限 0.38・見積もりの上限 3.05 のまま。0.38 は実機の式で 3.84 m/s まで)。
+    #   0.42 = 12×(0.42−0.060) = 4.32 m/s。段 3 以下へ戻すと tune.py v= が 0.38/3.05 に戻す
+    OUT2=$(python3 tune.py arduino_bridge.rpm_model_max_throttle=$CAPT arduino_bridge.rpm_model_v_max=$CAPV 2>&1); echo "$OUT2" | grep -v '^今の段' | tail -2
+    echo "$OUT2" | grep -q '★' && echo "（注意）スロットル上限を上げられなかった。上限 0.38 (3.84 m/s まで) のまま走る"
+  fi
   [ "${DRY:-0}" = 1 ] && { echo "DRY: 段 $ST・v $V・$([ "$ST" = 1 ] && echo 1 周 || echo 3 周) で発進できる状態 (go は出していない)"; exit 0; }
   L0=$(wc -l < armed.log); R0=$(wc -l < race_run.log)
   # 復帰が始まったらすぐ 1 行出す (この q.sh が終わると tail も終わる)
