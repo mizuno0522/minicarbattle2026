@@ -144,6 +144,9 @@ class ArduinoBridge(Node):
         # 大きく切ったときの抵抗)。lag は実車より約 15% 速く出ていた (3 周の距離 133 m、LiDAR から出した値は 114.5 m)。
         # esc の値は wheel_speed_model.ESC_DEFAULTS、前進の切片だけ rpm_model_fwd_offset を使う
         self.declare_parameter('rpm_model_kind', 'lag')
+        # ✎ 2026-11-07: esc の式の傾き (0 = wheel_speed_model.ESC_DEFAULTS の 10.5)。sim の車 (11/4 に 10/29 の録画 13 本へ
+        #   合わせた 12.0×(thr−0.045)・τ0.83・加速 2.8) と同じ式で見積もるとき 12.0
+        self.declare_parameter('rpm_model_esc_gain', 0.0)
         self.declare_parameter('publish_rate_hz', 100.0)
         # 使わない距離センサ (frame 名の頭、例 ['tof', 'sonar_front'])。不安定なセンサを外したのと同じにする
         # (出さない)。sim の 3 台戦で前の超音波と ToF は外してよく、後ろの超音波は駐車に要る (✎ 2026-10-07、
@@ -185,7 +188,8 @@ class ArduinoBridge(Node):
             kind=self.rpm_model_kind, gain=self.rpm_model_gain, offset=self.rpm_model_offset, v_max=self.rpm_model_v_max,
             coast_decel=self.rpm_model_coast_decel, brake_decel=self.rpm_model_brake_decel,
             brake_gain=self.rpm_model_brake_gain, brake_max=self.rpm_model_brake_max,
-            reverse_wait_s=self.rpm_model_rev_wait)
+            reverse_wait_s=self.rpm_model_rev_wait,
+            esc=({'gain': float(p('rpm_model_esc_gain').value)} if float(p('rpm_model_esc_gain').value) > 0.0 else None))
         self._cmd_steer_norm = 0.0
         # 走行中に変えられる値 (tune.py)。スロットル上限と見積もりの上限は組で上げる
         live_params.attach(self, {
@@ -196,7 +200,7 @@ class ArduinoBridge(Node):
             'rpm_model_brake_max': lambda v: setattr(self._model, 'brake_max', max(0.5, v))})
         if self.rpm_model:
             self.get_logger().warn('RPM を使わず、スロットルから車輪速を見積もります '
-                                   f'(スロットル上限 {self.rpm_model_max_thr:.2f}、式 {self.rpm_model_kind})')
+                                   f'(スロットル上限 {self.rpm_model_max_thr:.2f}、式 {self.rpm_model_kind}、esc 傾き {self._model.esc["gain"]:.1f})')
 
         self.tof_offset = float(p('tof_side_offset_m').value)
         self.sonar_offset = float(p('sonar_forward_offset_m').value)

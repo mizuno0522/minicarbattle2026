@@ -87,6 +87,7 @@ HOST_ARGS = {
     'rpm_model_fwd_offset': '0.075',
     'rpm_model_v_max': '1.2',
     'rpm_model_kind': 'lag',
+    'rpm_model_esc_gain': '0.0',
 }
 VEHICLE_ARGS = {
     'mode': 'qualify',
@@ -116,6 +117,11 @@ VEHICLE_ARGS = {
     'route_file': '',
     'route_name': '',
     'map_wall_tol_m': '',
+    'match_front_far_m': '',
+    'match_along_min_gain': '',
+    'obs_spin_max_s': '',
+    'obs_min_ratio_nowheel': '',
+    'obs_match_gain': '',
     'scan_latency_s': '',
     'stall_check': '',
     'wheel_speed_window_s': '',

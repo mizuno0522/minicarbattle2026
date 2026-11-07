@@ -27,6 +27,24 @@ python3 /home/jetson/ros_ws/install/minicar_planning/lib/minicar_planning/route_
 #   傾き入り sim の閉ループで完走 8/12 (なし) → 2/12 (動的) と悪化した。壁の下をくぐった奥の床が遠くの壁の代わりの
 #   手がかりになっていて、それを消すと北東の角で減速が遅れるのが疑い。実機 (今の台) で未走行。11/7 に A/B してから決める。
 #   走行中の切り替え: ros2 param set /scan_floor_filter enable true|false
+# ✎ 2026-11-07 夜: TILT=<前下がりの度> で静的な傾きフィルタ (scan_tilt_filter.py) に替える。ビームが壁の下端 30 mm より低くなる距離より先の
+#   点を向きごとに捨てる (なぜ 5 回の真因 D: 照合が「壁ではありえない点」を物理で判定していなかった)。11/7 の実測で前下がり 0.7 度
+if [ -n "$TILT" ]; then
+  nohup python3 $S/scan_tilt_filter.py --ros-args -p enable:=true -p pitch_deg:=$TILT -p roll_deg:=${TILT_ROLL:-0.0} -p height_m:=0.08 > $S/filter.log 2>&1 &
+  echo "傾きフィルタ: 前下がり $TILT 度・横 ${TILT_ROLL:-0.0} 度"
+else
 nohup python3 $S/scan_floor_filter.py --ros-args -p enable:=${FLOOR:-false} > $S/filter.log 2>&1 &
-nohup ros2 launch minicar_bringup race.launch.py mode:=qualify start_lane:=$LANE route_name:=${ROUTE:-outer_u} v_max:=${VMAX:-3.0} vehicle:=m05real map_wall_tol_m:=0.30 scan_latency_s:=${SCAN_LAT:-0.015} rpm_model_kind:=${EST:-lag} "$@" > $S/race_run.log 2>&1 &
+fi
+# ✎ 2026-11-07: 「スロットル → 速さ」の式を 1 か所に。CAR_GAIN を付けると、速度制御の見込み (ff = 1/g, offset) と
+#   ブリッジの見積もり (esc の傾き g) を同じ式から出す。前は見込み 10×(thr−0.075)・見積もり 9.0×(thr−0.045)・sim の車 12×(thr−0.045)
+#   が別々に較正されていて、sim で目標の 1.5 倍で走っていた (minicar-sim-qualify-rootcause-1107)。切片も見積もりへ渡す
+#   ★実機 10/29 の定常 (thr 0.10〜0.19、5600 点) は 12×(thr−0.060)。q.sh は CAR_GAIN=12.0 CAR_OFF=0.060
+CARARGS=""
+if [ -n "$CAR_GAIN" ]; then
+  CAR_OFF=${CAR_OFF:-0.045}
+  CARARGS="ff_gain:=$(python3 -c "print(round(1.0/$CAR_GAIN,4))") ff_offset:=$CAR_OFF rpm_model_esc_gain:=$CAR_GAIN rpm_model_fwd_offset:=$CAR_OFF"
+  EST=esc
+  echo "スロットル → 速さ: ${CAR_GAIN}×(thr−${CAR_OFF}) から見込みと見積もりを出す ($CARARGS)"
+fi
+nohup ros2 launch minicar_bringup race.launch.py mode:=qualify start_lane:=$LANE route_name:=${ROUTE:-outer_u} v_max:=${VMAX:-3.0} vehicle:=m05real map_wall_tol_m:=0.30 scan_latency_s:=${SCAN_LAT:-0.015} rpm_model_kind:=${EST:-lag} $CARARGS "$@" > $S/race_run.log 2>&1 &
 echo "起動した (lane $LANE)。ログ: $S/race_run.log"

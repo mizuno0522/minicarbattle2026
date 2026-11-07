@@ -140,6 +140,7 @@ class VehicleSim(Node):
         self.declare_parameter('rpm_model_brake_max', 4.5)
         self.declare_parameter('rpm_model_reverse_wait_s', 0.0)
         # 見積もりの式 (arduino_bridge.py の同名のパラメータ、実装は minicar_common/wheel_speed_model.py を共有): lag / esc
+        self.declare_parameter('rpm_model_esc_gain', 0.0)   # ✎ 2026-11-07: esc の見積もりの傾き (0 = ESC_DEFAULTS)
         self.declare_parameter('rpm_model_kind', 'lag')
         # --- 実機の録画から取り出した車の特性 (2026-10-13、tools/realcar_run/ident_truth.py) ---
         # throttle_map: esc のときの前後の運動。速度は LiDAR を地図に当て直して出した値 (車輪速センサなし)。
@@ -418,7 +419,8 @@ class VehicleSim(Node):
         self._model = ThrottleSpeedModel(
             kind=str(p('rpm_model_kind').value), gain=self.model_map[0], offset=self.model_map[1], v_max=self.model_map[2],
             tau_s=self.model_tau, coast_decel=self.model_coast, brake_gain=self.model_brake_gain,
-            brake_max=self.model_brake_max, reverse_wait_s=self.model_rev_wait)
+            brake_max=self.model_brake_max, reverse_wait_s=self.model_rev_wait,
+            esc=({'gain': float(p('rpm_model_esc_gain').value)} if float(p('rpm_model_esc_gain').value) > 0.0 else None))
         sc = [float(v) for v in p('steer_curve_cmd').value]
         sk = [float(v) for v in p('steer_curve_kappa').value]
         self.steer_curve = (np.array(sc), np.array(sk)) if len(sc) >= 3 and len(sc) == len(sk) else None

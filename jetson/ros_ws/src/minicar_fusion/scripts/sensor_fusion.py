@@ -156,6 +156,10 @@ def stall_evidence(r_prev, r_now, angle_min, angle_inc, moved_m, max_range=3.0, 
     return res_still, res_moved, int(min(ok2.sum(), same.sum()))
 
 
+
+def wrap_pi_arr(a):
+    return (np.asarray(a) + np.pi) % (2.0 * np.pi) - np.pi
+
 class SensorFusion(Node):
 
     def __init__(self):
@@ -250,6 +254,20 @@ class SensorFusion(Node):
         d('obs_wheel_gain', 0.25)           # 車輪速を信じるときの補正率 (1 周期あたり)
         d('obs_wheel_gain_slip', 0.02)      # 空転・滑走とみなしたときの補正率
         d('obs_slip_gate', 0.35)            # 予測との差がこれ [m/s] ＋ 15 % を超えたら空転・滑走とみなす
+        # ✎ 2026-11-07: 空転・滑走とみなし続ける上限 [s]。-1 = 自動 (stall_flag = 回転センサなしの車なら 0.5、それ以外は無制限)。
+        #   回転センサが無い車の「車輪速」はスロットルからの見積もりで、空転は測れない。sim (m05real・外周 v1.0) で L2 の照合が
+        #   後ろへずれて速度が 0.1 まで引かれ、見積もりとの差が門を超えたまま空転扱いが続き (補正 0.02)、融合が 2.5 m 遅れて
+        #   北東の壁に当たった。実機 10/29 の「L2 で融合の速度が 0.1 に落ちて 2.2 m/s で壁」と同じ形
+        d('obs_spin_max_s', 0.0)    # ✎ 11/7 夜: なぜ 5 回の結果、表層の対策なので既定は無効 (真因は窓の植木算・照合)
+        # ✎ 2026-11-07: 回転センサなしの車で、前進のスロットルの見積もりが 0.3 m/s を超えている間は融合の速度をその何倍より下げない
+        #   (-1 = 自動: stall_flag なら 0.5、それ以外は使わない)。sim (傾き 0.7 度) で北の直線の照合が後ろへずれ、前進中なのに
+        #   融合の速度が -0.5 m/s になって oscillation のスタック判定 → 後退した。止められているときは stall_freeze が 0 にする
+        d('obs_min_ratio_nowheel', 0.0)    # ✎ 11/7 夜: なぜ 5 回の結果、表層の対策なので既定は無効 (真因は窓の植木算・照合)
+        # ✎ 2026-11-07: 照合に使う点のうち、正面 ±match_front_cone_deg で match_front_far_m より遠いものを落とす (0 = 使わない)。
+        #   LiDAR が前下がり (実機 0.6〜0.8 度・高さ 8 cm) だと、ビームは約 4 m 先から壁の下 (30 mm) をくぐり、5〜7 m 先の床に当たる。
+        #   床の線は車と一緒に動く「正面の壁」に見え、長い直線で照合を前後にずらしていた (sim: 北の直線で 1.1〜1.5 m)。横の壁は残る
+        d('match_front_far_m', 0.0)
+        d('match_front_cone_deg', 12.0)
         d('obs_match_gain', 0.3)            # スキャンマッチの進行方向の補正 → 速度 (1/s)
         # 旋回中は 速度 = 横加速度 / ヨーレート (向心加速度)。車輪が空転していても使える
         d('obs_turn_min_rate', 0.6)         # これ [rad/s] 以上のヨーレートのときだけ使う
@@ -303,6 +321,12 @@ class SensorFusion(Node):
         d('reloc_min_fit', 0.75)           # 採用する適合度
         d('reloc_fit_margin', 0.15)        # 2 番目の候補との適合度の差がこれ未満なら曖昧として捨てる
         d('reloc_min_jump_m', 0.25)        # 今の推定からこれ以上離れているときだけ飛ばす
+        # ✎ 2026-11-08 (なぜ 5 回): 車は瞬間移動しないので、最後に通常の照合が当たってから進んだ距離で起こりうるずれより大きく
+        #   飛ぶ再位置決めは捨てる (許す飛び = base + per_m × 進んだ距離)。衝撃のあと (reloc_shock_*) は従来どおり。
+        #   sim 段 2: L3 東行きで坂の切れ目越しに L2 が見え、推測航法 0.13 m のずれのときに L2 へ 2.57 m 飛んで (適合度 0.81・2 番目 0.65)、
+        #   仕切りに当たった。0 以下で使わない
+        d('reloc_jump_base_m', 0.5)
+        d('reloc_jump_per_m', 0.2)
         d('reloc_min_dyaw_rad', 0.14)      # 位置が近くても、向きがこれ以上ずれていれば直す (約 8 度)
         # 向きの大きなずれ用の探し方 (✎ 2026-09-28)。強い衝突の後に向きが 33 度ずれたまま 130 s 戻らなかった
         # (3 台の sim)。上の探し方 (±20 度) では向き 25〜50 度のずれを 52 回中 16 回しか直せず、1 回は誤った
@@ -409,6 +433,13 @@ class SensorFusion(Node):
         self.obs_k = float(p('obs_wheel_gain').value)
         self.obs_k_slip = float(p('obs_wheel_gain_slip').value)
         self.obs_gate = float(p('obs_slip_gate').value)
+        _sm = float(p('obs_spin_max_s').value)
+        self.obs_spin_max = _sm if _sm >= 0.0 else (0.5 if bool(p('stall_flag').value) else 0.0)
+        self._spin_t = 0.0             # 空転扱いが続いている時間
+        self.match_front_far = float(p('match_front_far_m').value)
+        self.match_front_cone = math.radians(float(p('match_front_cone_deg').value))
+        _mr = float(p('obs_min_ratio_nowheel').value)
+        self.obs_min_ratio = _mr if _mr >= 0.0 else (0.5 if bool(p('stall_flag').value) else 0.0)
         self.obs_k_match = float(p('obs_match_gain').value)
         self.obs_turn_rate = float(p('obs_turn_min_rate').value)
         self.obs_k_turn = float(p('obs_turn_gain').value)
@@ -469,6 +500,9 @@ class SensorFusion(Node):
         self.reloc_radius = float(p('reloc_radius_m').value)
         self.reloc_yaw_range = float(p('reloc_yaw_range_rad').value)
         self.reloc_min_fit = float(p('reloc_min_fit').value)
+        self.reloc_jump_base = float(p('reloc_jump_base_m').value)
+        self.reloc_jump_per = float(p('reloc_jump_per_m').value)
+        self._dist_good = 0.0          # 最後に通常の照合が当たったときの走行距離
         self.reloc_margin = float(p('reloc_fit_margin').value)
         self.reloc_min_jump = float(p('reloc_min_jump_m').value)
         self.reloc_min_dyaw = float(p('reloc_min_dyaw_rad').value)
@@ -691,7 +725,10 @@ class SensorFusion(Node):
             h.append((now, float(msg.data)))
             while h and now - h[0][0] > self.wheel_win:
                 h.popleft()
-            self.wheel_speed = sum(x[1] for x in h) / self.wheel_win
+            # ✎ 2026-11-07: 窓の両端の 2 つを残すので、20 Hz・0.3 s なら 7 個 (0.35 s ぶんの距離) を 0.3 s で割っていた
+            #   = 常に 1/6 (+16.7%) 速かった (sim: 真 0.80 に融合 0.95)。照合の前後の補正がそれを打ち消していたので見えなかった。
+            #   メッセージ 1 つが受け持つ時間 (平滑した受信周期) × 個数で割る
+            self.wheel_speed = sum(x[1] for x in h) / max(1e-3, len(h) * self.wheel_period)
         else:
             self.wheel_speed = float(msg.data) / max(1e-3, self.wheel_period)
 
@@ -759,6 +796,7 @@ class SensorFusion(Node):
     def cb_reset(self, msg: Bool):
         if msg.data:
             self.distance = 0.0
+            self._dist_good = 0.0
             # スタート位置へ置き直してからの発進: 待機中に運ばれて流れた位置を捨て、
             # odometry_node がリセットを済ませた後の /odom から取り直す (実機 2026-10-10。
             # 置いてすぐ発進できるよう、スタックは置く前から起動しておく)
@@ -911,6 +949,8 @@ class SensorFusion(Node):
                 self._wheel_nonzero_t = now
             elif now - self._wheel_nonzero_t > self.zero_wheel_stop:
                 speed = 0.0
+        if self.obs_min_ratio > 0.0 and ok_wheel and self.wheel_speed > 0.3:
+            speed = max(speed, self.obs_min_ratio * self.wheel_speed)
         if self.stall_flag and self.stall_freeze and self.stalled_front:
             speed = 0.0
         self.speed = speed
@@ -1132,6 +1172,9 @@ class SensorFusion(Node):
         if ok_wheel:
             gate = self.obs_gate + 0.15 * abs(v)
             self.obs_spin = abs(w - v) > gate
+            self._spin_t = self._spin_t + dt if self.obs_spin else 0.0
+            if self.obs_spin and self.obs_spin_max > 0.0 and self._spin_t > self.obs_spin_max:
+                self.obs_spin = False      # 長く続く食い違いは空転ではなく推定のずれ → 見積もりへ戻す
             k = self.obs_k_slip if self.obs_spin else self.obs_k
             v += k * (w - v)
         # 旋回中の補正。ヘアピンで空転中に前後加速度だけを積むと、横滑りの見かけの前後加速度で
@@ -1174,7 +1217,11 @@ class SensorFusion(Node):
         """
         s = self.scan
         angles = s.angle_min + np.arange(len(s.ranges)) * s.angle_increment
-        pts = scan_to_points(angles, np.asarray(s.ranges, float),
+        rng_m = np.asarray(s.ranges, float)
+        if self.match_front_far > 0.0:
+            rng_m = np.where((np.abs(wrap_pi_arr(angles + self.lidar_myaw)) < self.match_front_cone) & (rng_m > self.match_front_far),
+                             np.inf, rng_m)
+        pts = scan_to_points(angles, rng_m,
                              s.range_max, min_range=max(0.05, s.range_min),
                              stride=_stride(self.match_step, s.angle_increment),
                              origin_x=self.lidar_mx, origin_y=self.lidar_my,
@@ -1206,8 +1253,9 @@ class SensorFusion(Node):
         self.match_fit = float(fit)
         dx, dy = pose[0] - pose0[0], pose[1] - pose0[1]
         lat_only = False
+        ag = self.matcher.along_gain(pose, pts, cost) if (self.match_along_min_gain > 0.0 or self._match_log is not None) else 0.0
         if (self.match_along_min_gain > 0.0 and fit >= self.match_min_fit
-                and self.matcher.along_gain(pose, pts, cost) < self.match_along_min_gain):
+                and ag < self.match_along_min_gain):
             # 前後は決まらない: 横方向の成分だけ残す
             lat_only = True
             nx, ny = -math.sin(pose[2]), math.cos(pose[2])
@@ -1216,7 +1264,7 @@ class SensorFusion(Node):
         if self._match_log is not None:
             self._match_log.write(f'{self._now():.3f} {pose0[0]:.3f} {pose0[1]:.3f} {pose0[2]:.4f} {fit0:.3f} {fit:.3f} '
                                   f'{pose[0] - pose0[0]:.3f} {pose[1] - pose0[1]:.3f} {wrap_pi(pose[2] - pose0[2]):.4f} '
-                                  f'{int(lat_only)} {self.speed:.2f} {age:.3f}\n')
+                                  f'{int(lat_only)} {self.speed:.2f} {age:.3f} {ag:.5f}\n')
         max_corr = self.match_max_corr if k_as is None else self.match_max_corr + abs(k_as)
         if fit < self.match_min_fit or math.hypot(dx, dy) > max_corr:
             self.n_match_ng += 1
@@ -1225,6 +1273,7 @@ class SensorFusion(Node):
             return
         self.match_ng_run = 0
         self.match_ok_run += 1
+        self._dist_good = self.distance
         a = self.match_alpha
         self.x += a * dx
         self.y += a * dy
@@ -1319,6 +1368,14 @@ class SensorFusion(Node):
         if jump < self.reloc_min_jump and abs(dyaw) < self.reloc_min_dyaw:
             self._reloc_fail = 0
             return                      # 今の推定で合っている
+        if self.reloc_jump_base > 0.0 and self._now() >= self._shock_until and self.distance > 0.5:   # 置いた直後 (走る前) は大きく直せる
+            allow = self.reloc_jump_base + self.reloc_jump_per * max(0.0, self.distance - self._dist_good)
+            if jump > allow:
+                self._reloc_fail += 1
+                self.get_logger().warn(
+                    f"再位置決めを捨てた: {jump:.2f} m の飛びは、照合が当たってから {self.distance - self._dist_good:.1f} m で"
+                    f"起こりうるずれ {allow:.2f} m を超える (適合度 {bfit:.2f}・2 番目 {fit2:.2f})")
+                return
         self._reloc_fail = 0
         self.get_logger().warn(
             f"再位置決め{' (全域)' if wide == 'global' else ' (向きを広げて)' if wide else ''}: ({self.x:.2f},{self.y:.2f}) → "

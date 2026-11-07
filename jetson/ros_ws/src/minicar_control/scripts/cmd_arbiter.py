@@ -51,6 +51,15 @@ class CmdArbiter(Node):
         # 減速側 P ゲインを効かせるのは、誤差がこの不感帯 [m/s] を超えたぶんだけ (0 で従来の掛け方)。
         # MPPI の指令は ±0.1 m/s 揺れるので、不感帯なしだと直線でも細かく減速して遅くなる。
         self.declare_parameter('speed_brake_deadband', 0.0)
+        # ✎ 2026-11-07 夜 (なぜ 5 回): 目標の下がり方 (減速) の見込み。目標が惰行の減速 (c0 + c1·v) より速く下がっている間は
+        #   スロットルを 0 以下にしてブレーキ (coast_brake) を出す。前は目標の速さの見込みしか無く、目標が 2.1 m/s² で下がっても
+        #   スロットルが 82% 正のままで実の減速は 0.17 m/s²、角で目標より最大 0.96 m/s 速く入っていた (sim 段 3)。
+        #   惰行の式は実機 10/12 の録画から出した車の式 (wheel_speed_model の esc: 0.6 + 0.2 v)
+        self.declare_parameter('decel_ff', False)
+        self.declare_parameter('decel_ff_coast_c0', 0.6)
+        self.declare_parameter('decel_ff_coast_c1', 0.2)
+        self.declare_parameter('decel_ff_margin_mps2', 0.2)
+        self.declare_parameter('decel_ff_tau_s', 0.1)          # 目標の微分の平滑
         # 誤差が不感帯を超えて負 (減速したい) のとき、積分項の正の溜まりを捨てる。
         # 最高速に張り付く直線で積分が上限まで巻き上がり、ヘアピン手前でスロットルが
         # 1.0 から下がらず制動が遅れていた (sim 2026-09-26)。false で従来どおり。
@@ -144,6 +153,12 @@ class CmdArbiter(Node):
         self.declare_parameter('front_arc_decel_mps2', 2.0)             # 見込む減速度 (実機の全ブレーキは 1.4〜2.0)
         self.declare_parameter('front_arc_latency_s', 0.15)             # 指令からブレーキが効き始めるまで
         self.declare_parameter('front_arc_max_len_m', 3.0)              # これより先の弧は見ない
+        # ✎ 2026-11-07: 強制ブレーキの空きの候補に「この長さ [m] だけ切って、あとはまっすぐ」を足す (空 = 従来の一定の弧だけ)。
+        #   一定の弧だけだと、0.70 m の狭い道や向きが 10〜20 度ずれた直線では 5 本の弧がどれも 2〜2.6 m で壁に当たり、
+        #   2.5 m/s 以上で毎回強制ブレーキが立っていた (sim 段 3: 7〜10 回/本、壁 0)。向きを直してから進む道を空きとして数える
+        self.declare_parameter('front_arc_turn_lengths_m', [0.0])
+        # 「切って、まっすぐ」の曲率は今の速さで出せる横加速度までに抑える (曲率 ≤ これ / v²)。3 m/s で舵いっぱいは 12.6 m/s² で出せない
+        self.declare_parameter('front_arc_turn_ay_mps2', 4.0)
         # 上限をかけている間は、スロットルを上限の速度の見込み (FF) + これまでにする。融合の速度が実際より低く出ると
         # (15:17 は 0.1〜0.2 vs 実 1〜2.2 m/s) PI が開けて上限の意味がなくなるため
         self.declare_parameter('front_arc_throttle_margin', 0.03)
@@ -152,6 +167,10 @@ class CmdArbiter(Node):
         # 10/29 の録画の再生: v2.0 のきれいな周で 1 周 2 回 (北東の折り返しの出口・北の直線の東、どちらも壁まで 0.6〜1.0 m で 1.8〜2.2 m/s)、
         # v1.0 は 0 回。衝突の 0.2〜0.3 s 前に効く (15:17・16:53)。0 以下で無効
         self.declare_parameter('front_aeb_margin_mps', 0.2)
+        # ✎ 2026-11-07 夜 (なぜ 5 回): 強制ブレーキの速さ。'max' = 融合と見積もりの大きい方 (10/29 の「融合が 0.1 に落ちた」対策)、
+        #   'fusion' = 融合の速さ。ただし融合が見積もりの半分を割ったら (10/29 の落ち方) 大きい方。融合の張り付き・植木算を真因で
+        #   直したので、見積もりの過大 (sim: 舵いっぱいの制動で +0.58 m/s) で立つ誤作動を除く
+        self.declare_parameter('front_aeb_speed', 'max')
 
         # 前方が「他車」と分かっている場合、壁のように完全停止させず
         # 追走できる下限速度を残す。止まると救済扱いになるうえ、
@@ -183,6 +202,10 @@ class CmdArbiter(Node):
             'speed_brake_deadband': lambda v: setattr(self, 'brake_db', max(0.0, v)),
             'throttle_slew_per_s': lambda v: setattr(self, 'thr_slew', max(0.1, v))})
         self.brake_db = float(p('speed_brake_deadband').value)
+        self.decel_ff = bool(p('decel_ff').value)
+        self.dff_c0 = float(p('decel_ff_coast_c0').value); self.dff_c1 = float(p('decel_ff_coast_c1').value)
+        self.dff_margin = float(p('decel_ff_margin_mps2').value); self.dff_tau = max(0.02, float(p('decel_ff_tau_s').value))
+        self._dff_prev = None; self._dff_rate = 0.0
         self.i_reset_brake = bool(p('speed_i_reset_on_brake').value)
         self.ki = float(p('speed_ki').value)
         self.i_limit = float(p('speed_i_limit').value)
@@ -234,8 +257,11 @@ class CmdArbiter(Node):
         self.front_arc_dec = float(p('front_arc_decel_mps2').value)
         self.front_arc_lat = float(p('front_arc_latency_s').value)
         self.front_arc_len = float(p('front_arc_max_len_m').value)
+        self.front_arc_turns = [float(v) for v in p('front_arc_turn_lengths_m').value if float(v) > 0.0]
+        self.front_arc_turn_ay = float(p('front_arc_turn_ay_mps2').value)
         self.front_arc_margin = float(p('front_arc_throttle_margin').value)
         self.front_aeb_margin = float(p('front_aeb_margin_mps').value)
+        self.front_aeb_speed = str(p('front_aeb_speed').value)
         self.opp_follow_min = float(p('opponent_follow_min_speed_mps').value)
         self.opp_timeout = float(p('opponent_info_timeout_s').value)
         self.max_speed = float(p('max_speed_mps').value)
@@ -330,6 +356,12 @@ class CmdArbiter(Node):
             self._fb_doubt_until = now + self.fb_guard_hold
         return now < self._fb_doubt_until
 
+    def _aeb_speed(self):
+        vm, vw = self._measured_speed(), self.wheel_speed
+        if self.front_aeb_speed == 'fusion' and not (vw > 0.3 and vm < 0.5 * vw):
+            return vm
+        return max(vm, vw)
+
     def _measured_speed(self):
         if self.t_fusion is not None and \
                 (self.get_clock().now() - self.t_fusion).nanoseconds * 1e-9 < 0.2:
@@ -358,17 +390,56 @@ class CmdArbiter(Node):
                 ok = np.isfinite(r) & (r > self.front_lidar_rmin)
                 xs, ys = x[ok], (r * s)[ok]
                 self.lidar_front = self._arc_distance(xs, ys, self.front_arc_k * self.out_steer)
-                best = self.lidar_front
+                # ✎ 2026-11-07: 候補の弧の曲率は今の速さで出せる横加速度まで (曲率 ≤ front_arc_turn_ay_mps2 / v²、front_arc_turns を
+                #   使うときだけ)。前は舵いっぱいの弧 (半径 0.71 m) を速さに関係なく数え、2 m/s で正面 1.5 m の広い壁でも
+                #   「U ターンで抜けられる」とみて強制ブレーキが立たなかった
+                v_now = max(0.3, abs(self._aeb_speed()))
+                k_cap = self.front_arc_turn_ay / (v_now * v_now) if self.front_arc_turns else float('inf')
+                k_now = self.front_arc_k * self.out_steer
+                best = self._arc_distance(xs, ys, math.copysign(min(abs(k_now), k_cap), k_now)) if self.front_arc_turns else self.lidar_front
                 for q in (-1.0, -0.5, 0.0, 0.5, 1.0):
                     if best == float('inf'):
                         break
-                    best = max(best, self._arc_distance(xs, ys, self.front_arc_k * q))
+                    kq = math.copysign(min(abs(self.front_arc_k * q), k_cap), q) if q != 0.0 else 0.0
+                    best = max(best, self._arc_distance(xs, ys, kq))
+                    if q == 0.0 or not self.front_arc_turns:
+                        continue
+                    for lt in self.front_arc_turns:
+                        if best == float('inf'):
+                            break
+                        best = max(best, self._turn_then_straight(xs, ys, kq, lt))
                 self.lidar_front_best = best
             else:
                 k = (np.isfinite(r) & (r > self.front_lidar_rmin) & (x > 0.0)
                      & (np.abs(r * s) < self.front_lidar_hw))
                 self.lidar_front = float(x[k].min()) if np.any(k) else float('inf')
         self.t_lidar = time.monotonic()
+
+    def _turn_then_straight(self, x, y, kappa, lt):
+        """曲率 kappa で lt [m] 進み、そのあとまっすぐ進む道に沿って、帯に入る最も近い点までの道のり (front_arc_turn_lengths_m)。"""
+        if abs(kappa) < 0.05:
+            return self._arc_distance(x, y, 0.0)
+        L = self.front_arc_len
+        d1 = self._arc_distance_upto(x, y, kappa, min(lt, L))
+        if d1 < lt or lt >= L:
+            return d1
+        th = kappa * lt                                   # 弧の終わりの向きと位置
+        px, py = math.sin(th) / kappa, (1.0 - math.cos(th)) / kappa
+        c, s = math.cos(th), math.sin(th)
+        u = (x - px) * c + (y - py) * s                    # 弧の終わりから見た前後・左右
+        v = -(x - px) * s + (y - py) * c
+        k = (u > 0.0) & (np.abs(v) < self.front_lidar_hw) & (u < L - lt)
+        return lt + float(u[k].min()) if np.any(k) else float('inf')
+
+    def _arc_distance_upto(self, x, y, kappa, lmax):
+        hw = self.front_lidar_hw
+        R = 1.0 / kappa
+        dy = y - R
+        lat = np.abs(np.hypot(x, dy) - abs(R))
+        phi = np.arctan2(x, -dy) if R > 0 else np.arctan2(x, dy)
+        sarc = phi * abs(R)
+        k = (lat < hw) & (phi > 0.0) & (sarc < lmax)
+        return float(sarc[k].min()) if np.any(k) else float('inf')
 
     def _arc_distance(self, x, y, kappa):
         """曲率 kappa の弧 (左 +) に沿って、帯 (左右 front_lidar_half_width_m) に入る最も近い点までの弧長。"""
@@ -542,6 +613,11 @@ class CmdArbiter(Node):
                                       -self.ff_offset_rev if target < -1e-3 else 0.0)
 
         doubtful = self._fb_doubtful(target)
+        # 目標の下がり方 (減速の見込み)
+        if self._dff_prev is not None and dt > 1e-4:
+            r = (target - self._dff_prev) / dt
+            self._dff_rate += min(1.0, dt / self.dff_tau) * (r - self._dff_rate)
+        self._dff_prev = target
         err = target - self._measured_speed()
         if not (doubtful and err > 0.0):
             self.speed_i += err * dt
@@ -567,6 +643,17 @@ class CmdArbiter(Node):
                 return -max(self.min_thr, self.stop_brake_gain * v)
             return 0.0
 
+        if self.decel_ff and target > 1e-3:
+            v = self._measured_speed()
+            a_coast = self.dff_c0 + self.dff_c1 * max(0.0, v)
+            if -self._dff_rate > a_coast + self.dff_margin and v > target:
+                thr = min(thr, 0.0)          # 0 以下 → 下の coast_brake でブレーキ
+                if time.monotonic() - getattr(self, '_t_dff_log', 0.0) > 1.0:
+                    self._t_dff_log = time.monotonic()
+                    self.get_logger().info(f'減速の見込み: 目標 {target:.2f} が {self._dff_rate:+.2f} m/s² (惰行 {a_coast:.2f})・実 {v:.2f} → ブレーキ')
+            elif -self._dff_rate > 0.8 and time.monotonic() - getattr(self, '_t_dff_log2', 0.0) > 1.0:
+                self._t_dff_log2 = time.monotonic()
+                self.get_logger().info(f'減速の見込み (立たず): 目標 {target:.2f} 下がり {self._dff_rate:+.2f} m/s² 惰行 {a_coast:.2f} 実 {v:.2f} dt {dt:.3f}')
         if doubtful and target > 1e-3:
             # 帰還が疑わしい間は見込みのスロットルまで (下げる側の P・積分はそのまま効かせる)
             thr = min(thr, ff)
@@ -637,7 +724,7 @@ class CmdArbiter(Node):
                 or self.t_lidar is None or now - self.t_lidar >= self.front_timeout):
             self._aeb_t = None
             return False
-        v = max(self._measured_speed(), self.wheel_speed)
+        v = self._aeb_speed()
         d = self.lidar_front_best
         if v <= self.stop_brake_min_v or not (d == d) or d == float('inf'):
             self._aeb_t = None

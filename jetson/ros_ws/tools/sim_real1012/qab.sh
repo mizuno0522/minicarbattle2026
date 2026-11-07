@@ -1,0 +1,10 @@
+#!/bin/bash
+# 11/7 夜: U ターン出口のすき間の真因 (壁コストに位置の不確かさが無い) → wall_inf_m 0.25 → 0.35 の A/B (段 3・2 を 3 本ずつ)
+D=/home/jetson/ros_ws/scratchpad/sim_real1012
+export RUN=run_f.sh FARGS='-p enable:=true -p pitch_deg:=0.7 -p roll_deg:=0.0 -p height_m:=0.08' ROUTE=outer_u2
+export SPD='real_fwd_gain:=12.0 real_fwd_offset:=0.060 rpm_model_fwd_gain:=9.0 rpm_model_fwd_offset:=0.060'
+export EXTRA='ff_gain:=0.0833 ff_offset:=0.060 rpm_model_kind:=esc rpm_model_esc_gain:=12.0 match_along_min_gain:=0.0005 obs_spin_max_s:=0.0 obs_min_ratio_nowheel:=0.0 lap_length_m:=38.693 wheel_speed_window_s:=0.0'
+export TUNE='mppi_controller.wall_inf_m=0.35'
+NEED=3 STAGES=3 TAG=qwi3 bash $D/q10r.sh
+NEED=3 STAGES=2 TAG=qwi2 bash $D/q10r.sh
+echo ABDONE >> $D/qwi2.log

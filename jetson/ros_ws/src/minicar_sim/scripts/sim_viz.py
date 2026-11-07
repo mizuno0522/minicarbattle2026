@@ -100,6 +100,9 @@ class SimViz(Node):
         self.declare_parameter('use_shortcut', True)
         # ⑤狭い道の中央仕切り。試走会/予選/決勝すべてで設置 (△3 p.30-31)。false は比較検証用
         self.declare_parameter('narrow_divider', True)
+        # ✎ 2026-11-07: 車のマーカーの座標系。外から立てた RViz で、odom→base_link を odometry_node (LiDAR を使わない推測航法) と
+        #   vehicle_sim が二重に出していて車が跳ぶので、真値だけの枠 (例 base_link_truth) を選べるように
+        self.declare_parameter('car_frame', 'base_link')
         self.declare_parameter('wheelbase_m', 0.210)      # M-05
         self.declare_parameter('max_steer_rad', 0.42)     # 舵角いっぱい
         self.declare_parameter('speed_color_max_mps', 2.5)  # 軌跡が赤になる速度
@@ -234,7 +237,7 @@ class SimViz(Node):
                                ((data >= 0) & (data < 50), 1, rgba(0.30, 0.85, 0.95, 0.18))):
             m = self._base('fusion_grid', mid, Marker.CUBE_LIST)
             m.header.stamp = msg.header.stamp      # 格子を作った時点の車体位置に置く
-            m.header.frame_id = msg.header.frame_id or 'base_link'
+            m.header.frame_id = msg.header.frame_id or self.get_parameter('car_frame').value
             m.scale.x = m.scale.y = res * 0.96
             m.scale.z = 0.004
             m.color = col
@@ -246,9 +249,9 @@ class SimViz(Node):
             out.markers.append(m)
         self.pub.publish(out)
 
-    def _base(self, ns, mid, mtype, frame='base_link'):
+    def _base(self, ns, mid, mtype, frame=None):
         m = Marker()
-        m.header.frame_id = frame
+        m.header.frame_id = frame or self.get_parameter('car_frame').value
         m.header.stamp = self.get_clock().now().to_msg()
         m.ns = ns
         m.id = mid
@@ -709,7 +712,7 @@ class SimViz(Node):
 
     def _delete(self, ns, mid):
         m = Marker()
-        m.header.frame_id = 'base_link'
+        m.header.frame_id = self.get_parameter('car_frame').value
         m.ns = ns
         m.id = mid
         m.action = Marker.DELETE

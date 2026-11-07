@@ -58,6 +58,7 @@ from launch.actions import (DeclareLaunchArgument, ExecuteProcess,
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PythonExpression
+from launch_ros.parameter_descriptions import ParameterValue
 
 
 # BLAS / OpenMP のスレッド並列を 1 に落とす (未設定の時だけ。起動する全ノードに継承される)。
@@ -119,6 +120,8 @@ def generate_launch_description():
                               description='RPM センサなし (既定): スロットルから車輪速を見積もる + LiDAR でスタック判定。'
                                           'RPM センサを積んだら false'),
         DeclareLaunchArgument('rpm_model_kind', default_value='lag', description='見積もりの式: lag (2026-10-10〜の一次遅れ) / esc (2026-10-12 の録画から取り出した車の式)'),
+        DeclareLaunchArgument('rpm_model_fwd_offset', default_value='0.045', description='見積もりの式の切片 (hw_params と同じ 0.045 が既定。11/7: 実機 10/29 の定常は 12×(thr−0.060))'),
+        DeclareLaunchArgument('rpm_model_esc_gain', default_value='0.0', description='esc の見積もりの傾き (0 = 既定 10.5、sim の車と同じにするなら 12.0)'),
         DeclareLaunchArgument('use_camera', default_value='false',
                               description='カメラを積んでいる (既定は積んでいない)。false で camera_node と画像の検出器を起動しない'),
         DeclareLaunchArgument('scan_match', default_value='true',
@@ -160,6 +163,9 @@ def generate_launch_description():
         DeclareLaunchArgument('speed_kp_brake', default_value=''),
         DeclareLaunchArgument('speed_ki', default_value=''),
         DeclareLaunchArgument('map_wall_tol_m', default_value='0.12'),
+        DeclareLaunchArgument('obs_match_gain', default_value='0.3', description='照合の前後の補正を速さへ返す率 (11/8: 0 = 位置だけ直す)'),
+        DeclareLaunchArgument('match_along_min_gain', default_value='0.0', description='照合で前後が決まらない (通路) とみて横だけ直すコストの増えの下限 [m²] (0 = 使わない)'),
+        DeclareLaunchArgument('match_front_far_m', default_value='0.0', description='照合で正面 ±12 度のこれより遠い点を落とす (LiDAR の前下がりで床を壁と取り違える対策、0 = 使わない)'),
         DeclareLaunchArgument('scan_latency_s', default_value='0.0'),
         DeclareLaunchArgument('use_keepout_areas', default_value='true'),
         DeclareLaunchArgument('record', default_value='true',
@@ -177,6 +183,8 @@ def generate_launch_description():
                                      'use_camera': LaunchConfiguration('use_camera'),
                                      'rpm_model': LaunchConfiguration('rpm_model'),
                                      'rpm_model_kind': LaunchConfiguration('rpm_model_kind'),
+                                     'rpm_model_esc_gain': LaunchConfiguration('rpm_model_esc_gain'),
+                                     'rpm_model_fwd_offset': LaunchConfiguration('rpm_model_fwd_offset'),
                                      # ✎ 2026-10-29: v_max:=1.0 で起動してもスロットル上限が 0.38 (3 m/s 相当) のままで、融合の速度が
                                      # 0.1 に落ちた L2 で速度制御が 0.30 まで開け、実速度 2.2 m/s で壁へ。上限を v_max から出す
                                      # (見積もりの式で v_max の 1.3 倍、hw_params の rpm_model_fwd_gain 9.0・offset 0.045)。
@@ -218,12 +226,18 @@ def generate_launch_description():
                  'use_accel_speed': LaunchConfiguration('use_accel_speed'),
                  'use_magnetometer': LaunchConfiguration('use_mag'),
                  'map_wall_tol_m': LaunchConfiguration('map_wall_tol_m'),
+                 'match_front_far_m': LaunchConfiguration('match_front_far_m'),
+                 'match_along_min_gain': LaunchConfiguration('match_along_min_gain'),
+                 'obs_match_gain': LaunchConfiguration('obs_match_gain'),
                  'scan_latency_s': LaunchConfiguration('scan_latency_s'),
                  'use_keepout_areas': LaunchConfiguration('use_keepout_areas'),
                  'reloc_enable': LaunchConfiguration('reloc_enable'),
                  'zero_wheel_stop_s': PythonExpression(["'1.0' if '", LaunchConfiguration('rpm_model'), "' == 'true' else '0.0'"]),
                  'stall_check': 'false',             # ★ 2026-10-10 無効化: 待機中に立った「止められている」が直線で解除されず、車輪速 0 のまま急加速した
-                 'wheel_speed_window_s': '0.3',      # 実機の RPM は 1 パルス 3 cm と粗い
+                 # ✎ 2026-11-07 夜 (なぜ 5 回): 0.3 s の移動平均は RPM センサ (1 パルス 3 cm) 用。10/10 にセンサを外して車輪速は
+                 #   スロットルからの見積もり (なめらか) になったのに窓が残り、融合の速度が 0.10〜0.20 s 遅れていた (sim 段 3 で
+                 #   強制ブレーキ・角の手前の減速の遅れ)。rpm_model (センサなし) なら窓を使わない
+                 'wheel_speed_window_s': PythonExpression(["'0.0' if '", LaunchConfiguration('rpm_model'), "' == 'true' else '0.3'"]),
                  'profile': LaunchConfiguration('profile')},
                 condition=IfCondition(use_fusion)),
 

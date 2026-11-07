@@ -44,6 +44,9 @@ def generate_launch_description():
                               description='false で ④滑り板などの進入禁止の仮想の壁を置かない (板の上を通る経路 outer_plate 用)'),
         DeclareLaunchArgument('scan_latency_s', default_value='0.0',
                               description='スキャンが姿勢より古いぶん [s] (地図の壁の印だけ補正。実機 0.11)'),
+        DeclareLaunchArgument('match_front_far_m', default_value='0.0'),
+        DeclareLaunchArgument('match_along_min_gain', default_value='0.0'),
+        DeclareLaunchArgument('obs_match_gain', default_value='0.3'),
         DeclareLaunchArgument('map_wall_tol_m', default_value='0.12',
                               description='地図の壁からこの距離までの点は壁とみなす (障害物の候補にしない)。'
                                           '速いと壁が進行方向へずれて見える (1.8 m/s で約 0.2 m) ので実機は広げる'),
@@ -66,6 +69,12 @@ def generate_launch_description():
                               LaunchConfiguration('use_keepout_areas'), value_type=bool),
                           'scan_latency_s': ParameterValue(
                               LaunchConfiguration('scan_latency_s'), value_type=float),
+                          'obs_match_gain': ParameterValue(
+                              LaunchConfiguration('obs_match_gain'), value_type=float),
+                          'match_along_min_gain': ParameterValue(
+                              LaunchConfiguration('match_along_min_gain'), value_type=float),
+                          'match_front_far_m': ParameterValue(
+                              LaunchConfiguration('match_front_far_m'), value_type=float),
                           'map_wall_tol_m': ParameterValue(
                               LaunchConfiguration('map_wall_tol_m'), value_type=float),
                           'reloc_enable': ParameterValue(

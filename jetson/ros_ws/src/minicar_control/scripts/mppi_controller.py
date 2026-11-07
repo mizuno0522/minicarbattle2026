@@ -61,7 +61,7 @@ class MppiController(ControllerBase):
                     'w_wall_hard', 'wall_hard_m',
                     'arc_step2_m', 'n_steps1', 'cost_decay',   # 二段の刻み・距離減衰 (G0 ③)
                     'rollout_a_accel', 'rollout_a_decel',  # 予測内の加減速上限 (高速前提ではプラントに合わせる)
-                    'disc_radius_m', 'wall_floor_m',       # 車体の幾何 (シャシを替えるとき。既定は M-05)
+                    'disc_radius_m', 'wall_floor_m', 'wall_inf_m',   # 車体の幾何 (シャシを替えるとき。既定は M-05)
                     'v_out_steps')                          # 速度指令に平均する先頭の手数 (2026-10-15)
 
 
@@ -412,6 +412,8 @@ class MppiController(ControllerBase):
             'steer_realization': lambda v: self.core_params.__setitem__('steer_realization', v),
             'steer_realization_right': lambda v: self.core_params.__setitem__('steer_realization_right', v),
             'w_head': lambda v: self.core_params.__setitem__('w_head', v),
+            # ✎ 2026-11-07 夜: 壁コストが立ち上がる余裕 (位置の不確かさの分だけ外へずらす A/B 用)
+            'wall_inf_m': lambda v: self.core_params.__setitem__('wall_inf_m', v),
             'w_dsteer': lambda v: self.core_params.__setitem__('w_dsteer', v),
             'v_out_steps': lambda v: self.core_params.__setitem__('v_out_steps', int(max(1, v))),
             'v_cmd_rate_up': lambda v: setattr(self, 'v_rate_up', max(0.0, v)),
