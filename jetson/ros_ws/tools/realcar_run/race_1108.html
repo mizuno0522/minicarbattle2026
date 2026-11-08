@@ -1,0 +1,186 @@
+<title>予選 11/8 手順と判断表</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=BIZ+UDPGothic:wght@400;700&family=IBM+Plex+Mono:wght@500&display=swap">
+<style>
+/* layout: 1 本の縦の流れ。前に → 手順 → 段の選び方 → 起きうること → 戻し方。ピットの紙のように上から順に読む */
+:root{
+  --bg:#f5f6f4; --panel:#ffffff; --fg:#1d2224; --muted:#5b6569; --line:#d6dbd8;
+  --accent:#d27a00; --accent-ink:#7a4500; --go:#2f7d4f; --warn:#b3261e; --code:#eceeeb;
+  --f-body:"BIZ UDPGothic","Hiragino Sans","Noto Sans JP",system-ui,sans-serif;
+  --f-mono:"IBM Plex Mono",ui-monospace,"SFMono-Regular",Menlo,monospace;
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  --bg:#151a1b; --panel:#1d2325; --fg:#e7ebe9; --muted:#9aa5a8; --line:#323b3e;
+  --accent:#f0a33a; --accent-ink:#f6c27a; --go:#5cc28a; --warn:#ff8a80; --code:#252c2e; color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#151a1b; --panel:#1d2325; --fg:#e7ebe9; --muted:#9aa5a8; --line:#323b3e;
+  --accent:#f0a33a; --accent-ink:#f6c27a; --go:#5cc28a; --warn:#ff8a80; --code:#252c2e; color-scheme:dark}
+body{background:var(--bg);color:var(--fg);font-family:var(--f-body);font-size:15px;line-height:1.7}
+.wrap{max-width:46rem;margin:0 auto;padding-block:28px 56px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:flex;flex-direction:column;gap:28px}
+header{display:flex;flex-direction:column;gap:6px;border-bottom:3px solid var(--accent);padding-bottom:14px}
+.eyebrow{font-family:var(--f-mono);font-size:12px;letter-spacing:.08em;color:var(--muted)}
+h1{font-size:1.7rem;line-height:1.3;margin:0;text-wrap:balance}
+h2{font-size:1.15rem;margin:0 0 10px;text-wrap:balance}
+p{margin:0}
+.meta{color:var(--muted);font-size:13px}
+section{display:flex;flex-direction:column;gap:10px;min-width:0}
+.alert{background:var(--panel);border:2px solid var(--warn);border-radius:6px;padding:14px 16px;display:flex;flex-direction:column;gap:6px}
+.alert strong{color:var(--warn)}
+ol.steps{margin:0;padding:0;list-style:none;counter-reset:s;display:flex;flex-direction:column;gap:12px}
+ol.steps>li{counter-increment:s;display:grid;grid-template-columns:2rem 1fr;gap:10px;align-items:start}
+ol.steps>li::before{content:counter(s);font-family:var(--f-mono);font-weight:500;width:2rem;height:2rem;border-radius:50%;background:var(--accent);color:#fff;display:grid;place-items:center}
+ol.steps>li>div{display:flex;flex-direction:column;gap:6px;min-width:0}
+.cmd{display:flex;gap:8px;align-items:center;background:var(--code);border:1px solid var(--line);border-radius:5px;padding:6px 8px;min-width:0}
+.cmd code{font-family:var(--f-mono);font-size:13.5px;overflow-x:auto;white-space:pre;flex:1;min-width:0}
+.cmd button{font:inherit;font-size:12px;border:1px solid var(--line);background:var(--panel);color:var(--fg);border-radius:4px;padding:2px 8px;cursor:pointer;flex:none}
+.cmd button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.ok{font-family:var(--f-mono);font-size:12.5px;color:var(--go);background:var(--panel);border-left:3px solid var(--go);padding:6px 10px;overflow-x:auto;white-space:pre-wrap;word-break:break-all}
+.note{color:var(--muted);font-size:13.5px}
+.tbl{overflow-x:auto;border:1px solid var(--line);border-radius:6px;background:var(--panel)}
+table{border-collapse:collapse;width:100%;min-width:34rem;font-size:14px}
+th,td{text-align:left;vertical-align:top;padding:9px 12px;border-bottom:1px solid var(--line)}
+th{font-size:12.5px;color:var(--muted);font-weight:700;letter-spacing:.03em;background:var(--code)}
+tr:last-child td{border-bottom:none}
+td.num{font-variant-numeric:tabular-nums;font-family:var(--f-mono);font-size:13px;white-space:nowrap}
+.pill{display:inline-block;font-size:12px;font-weight:700;border-radius:999px;padding:1px 9px;white-space:nowrap}
+.p-go{color:var(--go);border:1px solid var(--go)}
+.p-warn{color:var(--warn);border:1px solid var(--warn)}
+.p-wait{color:var(--accent-ink);border:1px solid var(--accent)}
+.rec{background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--accent);border-radius:6px;padding:12px 14px;display:flex;flex-direction:column;gap:6px}
+ul{margin:0;padding-left:1.2em;display:flex;flex-direction:column;gap:4px}
+footer{color:var(--muted);font-size:12.5px;border-top:1px solid var(--line);padding-top:12px}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+
+<div class="wrap">
+<header>
+  <span class="eyebrow">MINICAR BATTLE 2026 · 予選 16:20 · M-05 · 経路 outer_u2 · P1</span>
+  <h1>予選 11/8 手順と判断表</h1>
+  <p class="meta">構成 01e517f + 14:1x の見積もりの傾き 11.5。新しい構成は実機では未走行で、静止の起動確認 (14:1x) だけ済んでいます。</p>
+</header>
+
+<section>
+  <h2>前に</h2>
+  <div class="alert">
+    <p><strong>走行用の電池は満充電のものにする。</strong></p>
+    <p>今朝 10:04〜10:07 の「止まっているのに駆動している」3 本は、スロットルの指令 (PWM 1570〜1652) が出ているのに車が動いていませんでした (振動 0.04 のまま、正面の距離が変わらない)。ESC の低電圧カットの疑いです (電圧は録画に無いので推定)。</p>
+  </div>
+  <p class="note">走行スタックは止めてあります。Jetson は外部電源です。</p>
+</section>
+
+<section>
+  <h2>手順</h2>
+  <ol class="steps">
+    <li><div>
+      <p>コースの外で起動する。</p>
+      <div class="cmd"><code>bash q.sh prep</code><button type="button" data-copy="bash q.sh prep">コピー</button></div>
+      <p class="note">出力にこの行が出れば、今日の直しが入っています。</p>
+      <div class="ok">見積もり: 式 esc、esc 傾き 11.5
+正面の壁の補正 front_along_gain=0.5・再位置決めの前後の許し reloc_jump_along_per_m=0.35 (11/8 昼の対策)</div>
+      <p class="note">途中の「スロットル → 速さ: 12.0×(thr−0.060)」は速度制御の見込みの表示で、12.0 のままで正しい。</p>
+    </div></li>
+    <li><div>
+      <p>車を P1 に置いて、静止確認をする (車は動かない)。</p>
+      <div class="cmd"><code>bash q.sh check</code><button type="button" data-copy="bash q.sh check">コピー</button></div>
+    </div></li>
+    <li><div>
+      <p>段を決めて走る (下の「段の選び方」)。止めるときは Ctrl-C か stop。</p>
+      <div class="cmd"><code>bash q.sh 3</code><button type="button" data-copy="bash q.sh 3">コピー</button></div>
+      <div class="cmd"><code>bash q.sh stop</code><button type="button" data-copy="bash q.sh stop">コピー</button></div>
+      <p class="note">結果は q_results.log に 1 本 1 行で残ります。いまの状態は <code>bash q.sh st</code>。</p>
+    </div></li>
+  </ol>
+</section>
+
+<section id="stage">
+  <h2>段の選び方</h2>
+  <div class="rec" id="rec">
+    <p><span class="pill p-go">段 3 で行ける</span></p>
+    <p>本番の構成 (見積もりの傾き 11.5) の sim では、v3 が 6/6 完走、v2 が 5/6 完走でした。失敗は v2 の「車が見積もりより 2 割速い」端の 1 本だけです。段 2 のほうが安全だという根拠は sim にはありません。</p>
+    <p>今朝の実機に近い条件 (車が見積もりより遅め〜ずれ無し) では、v3・v2 とも全本が無傷でした。</p>
+    <p><strong>最終確認 (14:10〜14:35、本番の構成、車の速さは今朝の実測に合わせた 10.9):</strong></p>
+    <div class="tbl"><table>
+      <thead><tr><th>段</th><th>本数</th><th>結果</th><th>3 周の合計</th><th>すき間の最小</th></tr></thead>
+      <tbody>
+        <tr><td>3 (<code>bash q.sh 3</code>)</td><td class="num">10</td><td><span class="pill p-go">10/10 無傷</span></td><td class="num">51.9〜53.7 s</td><td class="num">0.142〜0.160 m</td></tr>
+        <tr><td>3.5 (<code>bash q.sh 35</code>)</td><td class="num">5</td><td><span class="pill p-go">5/5 無傷</span></td><td class="num">51.4〜53.0 s</td><td class="num">0.143〜0.154 m</td></tr>
+      </tbody>
+    </table></div>
+    <p class="note">無傷 = 救済・壁・接触・強制ブレーキ・スタック検出がどれも 0。段 3.5 で縮むのは 3 周で平均約 0.7 秒です。段 3.5 はスロットル上限 0.42 を使い、実機での実績はありません。</p>
+  </div>
+  <p class="note">今朝の実測: 実際の速さは見積もり (傾き 12) の中央 0.91 倍 (中ほどの半分 0.65〜1.12)。見積もりが先へ行き、早く曲がる側でした。そのため見積もりの傾きを 12 → 11.5 にしました (速度制御の見込みは 12 のまま)。</p>
+  <div class="tbl"><table>
+    <thead><tr><th>見積もりの傾き</th><th>段</th><th>車が 15% 遅い</th><th>ずれ無し</th><th>車が 15% 速い</th></tr></thead>
+    <tbody>
+      <tr><td>12 (前の値)</td><td>v3</td><td><span class="pill p-warn">4 本中 2 失敗</span></td><td><span class="pill p-go">4/4</span></td><td><span class="pill p-go">4/4</span></td></tr>
+      <tr><td>12 (前の値)</td><td>v2</td><td><span class="pill p-warn">4 本中 1 失敗</span></td><td><span class="pill p-go">4/4</span></td><td><span class="pill p-go">4/4</span> 壁 2 が 1 本</td></tr>
+      <tr><td>11</td><td>v3・v2</td><td><span class="pill p-go">2/2</span></td><td><span class="pill p-go">2/2</span></td><td><span class="pill p-warn">2 本とも失敗</span></td></tr>
+      <tr><td><strong>11.5 (本番)</strong></td><td>v3</td><td><span class="pill p-go">2/2 無傷</span></td><td><span class="pill p-go">2/2 無傷</span></td><td><span class="pill p-wait">2/2 完走</span> 接触 1・かすり 1</td></tr>
+      <tr><td><strong>11.5 (本番)</strong></td><td>v2</td><td><span class="pill p-go">2/2 無傷</span></td><td><span class="pill p-go">2/2 無傷</span></td><td><span class="pill p-warn">2 本中 1 失敗</span></td></tr>
+    </tbody>
+  </table></div>
+  <p class="note">直す前と後の比較 (v3.0、見積もりの傾き 12、車の速さを ±15% ずらす)。</p>
+  <div class="tbl"><table>
+    <thead><tr><th>条件</th><th>直す前</th><th>直した後</th></tr></thead>
+    <tbody>
+      <tr><td>車が 15% 遅い</td><td><span class="pill p-warn">3/3 失敗</span> L2 西端で接触・スタック</td><td><span class="pill p-go">3/3 完走</span> 救済 1 (すき間 0.03 m)</td></tr>
+      <tr><td>車が 15% 速い</td><td><span class="pill p-warn">1/3 失敗</span> 残りも壁 1・強制ブレーキ 2</td><td><span class="pill p-go">3/3 完走</span> 壁 1</td></tr>
+      <tr><td>±15%、正面の壁の補正あり (本番の構成)</td><td>—</td><td><span class="pill p-go">6/6 完走</span> 救済 0・接触 0 (壁にかすり 1)</td></tr>
+      <tr><td>ずれ無し v1 / v2</td><td>—</td><td><span class="pill p-go">3/3 ずつ無傷</span></td></tr>
+      <tr><td>ずれ無し v3</td><td>—</td><td><span class="pill p-wait">2 本中 1 本で強制ブレーキ</span> 再位置決めなし、直しとは無関係</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section>
+  <h2>LiDAR</h2>
+  <p>本番前には調整しません (物理的にも、傾きフィルタの値も)。sim の結果は前下がり 0.7 度の前提です。輪ゴム留めの台は軸が連動するので、動かすと前提が崩れます。</p>
+  <p>スタート位置で <code>bash q.sh check</code> を流し、正面に床が写っていないことだけ確かめる。写っていたら台がずれているので、そのときだけ相談する。</p>
+</section>
+
+<section>
+  <h2>本番中に起きうること</h2>
+  <div class="tbl"><table>
+    <thead><tr><th>見えたこと</th><th>意味</th><th>すること</th></tr></thead>
+    <tbody>
+      <tr><td>「再位置決めで … 飛んだ → 0.5 s 止まる」、角の手前で一瞬止まって再発進</td><td>前後のずれを戻した。今日の直しが効いている</td><td><span class="pill p-go">そのまま</span></td></tr>
+      <tr><td>直線の終わりで、明らかに早く曲がって内側の壁へ寄る</td><td>正面の壁の補正の誤りの疑い</td><td>次の走行は <code>FA=0 bash q.sh prep</code> で起動し直す</td></tr>
+      <tr><td>スロットルが出ているのに動かない (run_watch が「止まっているのに駆動」)</td><td>電池か ESC</td><td><span class="pill p-warn">電池を替える</span></td></tr>
+      <tr><td>U ターン入口で前方がふさがって止まる (今朝の形)</td><td>前後のずれが戻りきらなかった</td><td>段を 1 つ下げる</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section>
+  <h2>戻し方</h2>
+  <ul>
+    <li>見積もりの傾きを前の 12 に戻す: <code>ESTG=12.0 bash q.sh prep</code></li>
+    <li>正面の壁の補正だけを切る: <code>FA=0 bash q.sh prep</code></li>
+    <li>再位置決めの直しも戻す: <code>sensor_fusion.py.bak_1108noon</code> を <code>~/ros_ws/src/minicar_fusion/scripts/sensor_fusion.py</code> へ戻す。戻すと、今朝の L2 西端の行き過ぎも戻ります。</li>
+  </ul>
+</section>
+
+<section>
+  <h2>今日の直しの中身</h2>
+  <ul>
+    <li>今朝 L2 西端で止まった 6 回は、融合の位置が実際より 1〜2 m 遅れていた (スキャンの総当たりで確認)。</li>
+    <li>再位置決めは正しい位置を見つけていたが、11/8 未明に足した飛びの制限が 13 回捨てていた。</li>
+    <li>制限を横と前後に分けた。横は今までどおり厳しく、前後は走った距離 × 0.35 m まで許す。</li>
+    <li>正面の壁までの実測と地図の差で前後を直す補正を足した (率 0.5)。</li>
+    <li>今朝の実測で車が見積もりより遅めだったので、見積もりの傾きを 11.5 にした。</li>
+  </ul>
+</section>
+
+<footer>作業フォルダ ~/ros_ws/scratchpad/realcar_run · 11/8 昼に作成</footer>
+</div>
+
+<script>
+document.querySelectorAll('button[data-copy]').forEach(function(b){
+  b.addEventListener('click',function(){
+    var t=b.getAttribute('data-copy');
+    function done(ok){b.textContent=ok?'コピーした':'選択した';setTimeout(function(){b.textContent='コピー'},1500)}
+    try{navigator.clipboard.writeText(t).then(function(){done(true)},function(){sel()})}catch(e){sel()}
+    function sel(){var c=b.parentNode.querySelector('code');var r=document.createRange();r.selectNodeContents(c);var s=getSelection();s.removeAllRanges();s.addRange(r);done(false)}
+  });
+});
+</script>

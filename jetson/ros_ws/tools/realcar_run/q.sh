@@ -23,9 +23,11 @@ ROUTE_Q=outer_u2   # ✎ 11/7 夜: 北東の角を R≈1 m (outer_u は車の舵
 #   TILT=0.7: 傾きフィルタ (会場の q.sh check で前下がりが違えば TILT=<度> bash q.sh prep で起動し直す) (ビームが壁の下端より低くなる距離より先の点を捨てる、11/7 実測の前下がり)
 #   match_along_min_gain: 通路で前後が決まらないときは横だけ直す (全設定で 0 = 無効だった)
 #   融合の窓の速さの植木算 (+3.3%) はコードで直した (起動の引数は要らない)
-QFIX="match_along_min_gain:=0.0005 obs_match_gain:=0.0 front_along_gain:=${FA:-0.5}"   # obs_match_gain: 照合の前後の補正を速さへ返さない (11/8 1:45、なぜ 5 回)
+QFIX="match_along_min_gain:=0.0005 obs_match_gain:=0.0 front_along_gain:=${FA:-0.5} rpm_model_esc_gain:=${ESTG:-11.5}"   # obs_match_gain: 照合の前後の補正を速さへ返さない (11/8 1:45、なぜ 5 回)
 # ✎ 11/8 昼 (試走の解析): front_along_gain = 正面の壁の実測と地図の差で前後を直す (FA=0 で無効)。あわせて sensor_fusion の既定で
 #   再位置決めの飛びの制限を横と前後に分けた (reloc_jump_along_per_m 0.35)。試走で L2 西端の正しい戻しを 13 回捨てていた
+# ✎ 11/8 14:1x: 速さの見積もりの傾きだけ 11.5 (ESTG で変更、速度制御の見込みは 12 のまま)。試走の実測は本当/見積もり 中央 0.91 で、
+#   見積もりが先へ行く側 (早曲がり) だった。sim (速さのずれ ±15%) で 12 → 11.5 で v3 4 本中 2 失敗 → 6/6 完走
 declare -A VSTEP=([1]=1.0 [1q]=1.0 [2]=2.0 [3]=3.0 [35]=3.5 [4]=4.0 [45]=4.5)
 declare -A PREV=([2]=1.0 [3]=2.0 [35]=3.0 [4]=3.5 [45]=4.0)
 declare -A HICAP=([35]='0.42 4.3' [4]='0.42 4.3' [45]='0.44 4.8')   # 段 3.5 以上: スロットル上限・見積もりの上限   # 1 つ下の段の v
@@ -61,7 +63,7 @@ prep)
   LV=$(launch_v)
   [ "$LV" = "1.0" ] || echo "（注意）起動の v_max の表示が 1.0 でない (race_run.log: '$LV')。段のコマンドが速度を入れ直すので続ける"
   if [ "${NOFIX:-0}" != 1 ]; then
-    grep -q "式 esc、esc 傾き 12.0" race_run.log || echo "（注意）ブリッジの見積もりの表示 (式 esc、esc 傾き 12.0) が見つからない。続ける"
+    grep -q "式 esc、esc 傾き ${ESTG:-11.5}" race_run.log || echo "（注意）ブリッジの見積もりの表示 (式 esc、esc 傾き ${ESTG:-11.5}) が見つからない。続ける"; echo "見積もり: $(grep -m1 -o "式 esc、esc 傾き [0-9.]*" race_run.log)"
     pgrep -f '[s]can_tilt_filter.py' >/dev/null || { echo "★ 傾きフィルタが動いていない (filter.log)。/scan が出ないので走らせない"; tail -3 filter.log; exit 1; }
     grep -q "壁ではありえない距離" filter.log || { echo "（注意）傾きフィルタのログに受信の行が無い (filter.log)。続ける"; tail -2 filter.log; }
     echo "傾きフィルタ: $(grep -m1 '壁ではありえない距離' filter.log | sed 's/.*]: //')"
