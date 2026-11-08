@@ -46,6 +46,10 @@ def generate_launch_description():
                               description='スキャンが姿勢より古いぶん [s] (地図の壁の印だけ補正。実機 0.11)'),
         DeclareLaunchArgument('match_front_far_m', default_value='0.0'),
         DeclareLaunchArgument('match_along_min_gain', default_value='0.0'),
+        DeclareLaunchArgument('front_along_gain', default_value='0.0',
+                              description='正面の壁の実測と地図の予測の差で前後を直す率 (11/8、0 = 使わない)'),
+        DeclareLaunchArgument('match_along_search_m', default_value='0.0',
+                              description='照合した姿勢を進行方向へ ±これだけずらしてコストの一意な谷を探す (速さの見積もりのずれで前後が 0.4 m を超えて遅れ・進みしたとき用、11/8)。0 = 使わない'),
         DeclareLaunchArgument('obs_match_gain', default_value='0.3'),
         DeclareLaunchArgument('map_wall_tol_m', default_value='0.12',
                               description='地図の壁からこの距離までの点は壁とみなす (障害物の候補にしない)。'
@@ -73,6 +77,10 @@ def generate_launch_description():
                               LaunchConfiguration('obs_match_gain'), value_type=float),
                           'match_along_min_gain': ParameterValue(
                               LaunchConfiguration('match_along_min_gain'), value_type=float),
+                          'front_along_gain': ParameterValue(
+                              LaunchConfiguration('front_along_gain'), value_type=float),
+                          'match_along_search_m': ParameterValue(
+                              LaunchConfiguration('match_along_search_m'), value_type=float),
                           'match_front_far_m': ParameterValue(
                               LaunchConfiguration('match_front_far_m'), value_type=float),
                           'map_wall_tol_m': ParameterValue(

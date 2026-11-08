@@ -291,6 +291,18 @@ class SensorFusion(Node):
         # 超えて戻れなかった (正面の壁・仕切りの端は LiDAR に数 cm で見えていた)。照合した姿勢を進行方向に ±これ [m] ずらして
         # コストを比べ、はっきり良い所があれば前後だけ寄せる。0 で無効
         d('match_along_search_m', 0.0)
+        # ✎ 2026-11-08 昼: 正面の壁で前後を直す。車輪速センサが無く速さはスロットルからの見積もりなので、通路の中で前後が
+        # ±0.6〜1.1 m ずれる (11/8 試走、U ターン入口の行き過ぎ・早曲がり)。照合のコストは横の壁の点が大半で、0.4 m を超えた前後の
+        # ずれには効かない。正面 ±cone の数本の距離 (実測) と、今の姿勢から地図で引いた距離 (予測) を 1 本ずつ比べ、そろって
+        # 同じだけ食い違っていれば (平らな地図の壁を見ている)、その差で前後だけ直す。2 回続けて同じ向きの差のときだけ採る。0 で無効
+        d('front_along_gain', 0.0)
+        d('front_along_cone_deg', 3.0)
+        d('front_along_rays', 5)
+        d('front_along_min_m', 0.4)
+        d('front_along_max_range_m', 3.8)
+        d('front_along_max_corr_m', 1.2)
+        d('front_along_spread_m', 0.08)
+        d('front_along_min_incid', 0.7)
         d('match_along_search_step_m', 0.1)
         d('match_along_search_min_m', 0.3)     # これ未満のずれは通常の照合に任せる
         d('match_along_search_ratio', 0.6)     # 最良のコストが今の位置のこれ倍未満のときだけ採る (通路で前後が決まらないときは採らない)
@@ -327,6 +339,10 @@ class SensorFusion(Node):
         #   仕切りに当たった。0 以下で使わない
         d('reloc_jump_base_m', 0.5)
         d('reloc_jump_per_m', 0.2)
+        # ✎ 2026-11-08 昼: 前後の飛びは別に許す。車輪速センサが無く速さはスロットルからの見積もりなので、通路の中で前後は
+        # 走った距離の 2〜3 割ずれる。横だけ直した照合 (通路) は前後を確かめていないので、前後まで決まった照合からの距離で測る。
+        # 11/8 試走で L2 西端の行き過ぎ (融合が 1〜2 m 遅れ) の正しい再位置決めを 13 回捨てていた。0 なら従来どおり (前後も横も同じ制限)
+        d('reloc_jump_along_per_m', 0.35)
         d('reloc_min_dyaw_rad', 0.14)      # 位置が近くても、向きがこれ以上ずれていれば直す (約 8 度)
         # 向きの大きなずれ用の探し方 (✎ 2026-09-28)。強い衝突の後に向きが 33 度ずれたまま 130 s 戻らなかった
         # (3 台の sim)。上の探し方 (±20 度) では向き 25〜50 度のずれを 52 回中 16 回しか直せず、1 回は誤った
@@ -461,6 +477,17 @@ class SensorFusion(Node):
         self._match_log = open(os.environ['MINICAR_MATCH_LOG'], 'w', buffering=1) if os.environ.get('MINICAR_MATCH_LOG') else None
         self.match_inlier_tol = float(p('match_inlier_tol_m').value)
         self.match_along_min_gain = float(p('match_along_min_gain').value)
+        self.fa_gain = float(p('front_along_gain').value)
+        self.fa_cone = math.radians(float(p('front_along_cone_deg').value))
+        self.fa_rays = max(3, int(p('front_along_rays').value))
+        self.fa_min = float(p('front_along_min_m').value)
+        self.fa_max_rng = float(p('front_along_max_range_m').value)
+        self.fa_max = float(p('front_along_max_corr_m').value)
+        self.fa_spread = float(p('front_along_spread_m').value)
+        self.fa_incid = float(p('front_along_min_incid').value)
+        self.fa_prev = None          # 前回の差の、直したぶんを引いた残りの見込み
+        self.n_front_along = 0
+        self._walls_arr = None
         self.as_range = float(p('match_along_search_m').value)
         self.as_step = float(p('match_along_search_step_m').value)
         self.as_min = float(p('match_along_search_min_m').value)
@@ -502,6 +529,8 @@ class SensorFusion(Node):
         self.reloc_min_fit = float(p('reloc_min_fit').value)
         self.reloc_jump_base = float(p('reloc_jump_base_m').value)
         self.reloc_jump_per = float(p('reloc_jump_per_m').value)
+        self.reloc_jump_along_per = float(p('reloc_jump_along_per_m').value)
+        self._dist_full = 0.0          # 最後に前後まで決まった照合が当たったときの走行距離
         self._dist_good = 0.0          # 最後に通常の照合が当たったときの走行距離
         self.reloc_margin = float(p('reloc_fit_margin').value)
         self.reloc_min_jump = float(p('reloc_min_jump_m').value)
@@ -533,6 +562,7 @@ class SensorFusion(Node):
                 ex = [float(v) for v in p('match_extra_walls').value]
                 extra = [tuple(ex[i:i + 4]) for i in range(0, len(ex) - 3, 4)]
                 self.matcher = ScanMatcher(DistanceField(list(WALLS_M) + extra, res=0.02))
+                self._walls_arr = np.asarray(list(WALLS_M) + extra, float)
                 self.get_logger().info(
                     f"スキャンマッチ有効 (壁 {len(WALLS_M)} 枚の地図" + (f" + 足した壁 {len(extra)} 枚)" if extra else ")"))
             except Exception as e:      # noqa: BLE001
@@ -797,6 +827,7 @@ class SensorFusion(Node):
         if msg.data:
             self.distance = 0.0
             self._dist_good = 0.0
+            self._dist_full = 0.0
             # スタート位置へ置き直してからの発進: 待機中に運ばれて流れた位置を捨て、
             # odometry_node がリセットを済ませた後の /odom から取り直す (実機 2026-10-10。
             # 置いてすぐ発進できるよう、スタックは置く前から起動しておく)
@@ -1270,10 +1301,15 @@ class SensorFusion(Node):
             self.n_match_ng += 1
             self.match_ng_run += 1
             self.match_ok_run = 0
+            # 前後が大きくずれると正面の点が合わず照合ごと落ちる。そのときも正面の壁で前後を見る (向きは前回までの照合の値)
+            if self.fa_gain > 0.0 and self._walls_arr is not None and self.match_ng_run <= 10:
+                self._front_along(angles, np.asarray(s.ranges, float), age)
             return
         self.match_ng_run = 0
         self.match_ok_run += 1
         self._dist_good = self.distance
+        if not lat_only:
+            self._dist_full = self.distance
         a = self.match_alpha
         self.x += a * dx
         self.y += a * dy
@@ -1285,6 +1321,62 @@ class SensorFusion(Node):
         dyaw = wrap_pi(pose[2] - pose0[2])
         self.ekf.yaw = wrap_pi(self.ekf.yaw + a * dyaw)
         self.n_match_ok += 1
+        if self.fa_gain > 0.0 and self._walls_arr is not None:
+            self._front_along(angles, np.asarray(s.ranges, float), age)
+
+    def _ray_wall(self, px, py, th):
+        """地図の壁への光線の距離と、当たった壁の単位法線。当たらなければ (inf, None)。"""
+        W = self._walls_arr; dx, dy = math.cos(th), math.sin(th)
+        a = W[:, :2]; b = W[:, 2:] - a
+        den = dx * b[:, 1] - dy * b[:, 0]; ok = np.abs(den) > 1e-9; den = np.where(ok, den, 1.0)
+        qx = a[:, 0] - px; qy = a[:, 1] - py
+        t = (qx * b[:, 1] - qy * b[:, 0]) / den; u = (qx * dy - qy * dx) / den
+        v = ok & (t > 0) & (u >= 0) & (u <= 1)
+        if not v.any():
+            return math.inf, None
+        i = int(np.argmin(np.where(v, t, np.inf))); L = math.hypot(b[i, 0], b[i, 1])
+        return float(t[i]), (-b[i, 1] / L, b[i, 0] / L)
+
+    def _front_along(self, angles, rng, age):
+        """正面の壁の実測と地図の予測の食い違いで前後を直す (front_along_gain)。"""
+        yaw = self.ekf.yaw
+        px = self.x - self.speed * math.cos(yaw) * age; py = self.y - self.speed * math.sin(yaw) * age
+        c, s_ = math.cos(yaw), math.sin(yaw)
+        ox = px + c * self.lidar_mx - s_ * self.lidar_my; oy = py + s_ * self.lidar_mx + c * self.lidar_my
+        inc = angles[1] - angles[0] if len(angles) > 1 else 1.0
+        D = []
+        for k in np.linspace(-self.fa_cone, self.fa_cone, self.fa_rays):
+            j = int(round((k - self.lidar_myaw - angles[0]) / inc))
+            if j < 1 or j >= len(rng) - 1:
+                return
+            m = rng[j - 1:j + 2]; m = m[np.isfinite(m) & (m > 0.05)]
+            if len(m) == 0:
+                return
+            meas = float(np.median(m))
+            pred, n = self._ray_wall(ox, oy, yaw + k)
+            if n is None or not (self.fa_min <= meas <= self.fa_max_rng and self.fa_min <= pred <= self.fa_max_rng):
+                return
+            if abs(n[0] * c + n[1] * s_) < self.fa_incid:
+                return
+            D.append(pred - meas)
+        D = np.asarray(D); d = float(np.median(D))
+        if float(np.max(np.abs(D - d))) > self.fa_spread or abs(d) > self.fa_max:
+            self.fa_prev = None
+            return
+        if abs(d) < 0.03:
+            self.fa_prev = None
+            return
+        prev = self.fa_prev
+        self.fa_prev = d
+        if prev is None or abs(d - prev) > 0.2 or d * prev <= 0:
+            return            # 1 回だけの食い違い (地図に無い物など) は採らない。次に同じ差が出たら採る
+        g = self.fa_gain * d
+        self.x += g * c; self.y += g * s_
+        self.fa_prev = d - g
+        self.n_front_along += 1
+        if abs(d) > 0.3:
+            self.get_logger().info(f'正面の壁で前後を直す: 差 {d:+.2f} m → {g:+.2f} m ({self.x:.2f},{self.y:.2f})',
+                                   throttle_duration_sec=0.5)
 
     # -----------------------------------------------------------------
     def _pose_doubtful(self, now):
@@ -1370,11 +1462,20 @@ class SensorFusion(Node):
             return                      # 今の推定で合っている
         if self.reloc_jump_base > 0.0 and self._now() >= self._shock_until and self.distance > 0.5:   # 置いた直後 (走る前) は大きく直せる
             allow = self.reloc_jump_base + self.reloc_jump_per * max(0.0, self.distance - self._dist_good)
-            if jump > allow:
+            if self.reloc_jump_along_per > 0.0:
+                # 前後 (今の向き) と横に分ける。横は側壁でよく決まるので従来の制限、前後は前後まで決まった照合からの距離で
+                c0, s0 = math.cos(pose0[2]), math.sin(pose0[2])
+                j_al = abs(dx * c0 + dy * s0); j_lat = abs(-dx * s0 + dy * c0)
+                allow_al = self.reloc_jump_base + self.reloc_jump_along_per * max(0.0, self.distance - self._dist_full)
+                bad = j_lat > allow or j_al > max(allow, allow_al)
+                why = (f"横 {j_lat:.2f} m (許す {allow:.2f})・前後 {j_al:.2f} m (許す {max(allow, allow_al):.2f}、"
+                       f"前後が決まってから {self.distance - self._dist_full:.1f} m)")
+            else:
+                bad = jump > allow
+                why = f"{jump:.2f} m の飛びは、照合が当たってから {self.distance - self._dist_good:.1f} m で起こりうるずれ {allow:.2f} m を超える"
+            if bad:
                 self._reloc_fail += 1
-                self.get_logger().warn(
-                    f"再位置決めを捨てた: {jump:.2f} m の飛びは、照合が当たってから {self.distance - self._dist_good:.1f} m で"
-                    f"起こりうるずれ {allow:.2f} m を超える (適合度 {bfit:.2f}・2 番目 {fit2:.2f})")
+                self.get_logger().warn(f"再位置決めを捨てた: {why} (適合度 {bfit:.2f}・2 番目 {fit2:.2f})")
                 return
         self._reloc_fail = 0
         self.get_logger().warn(

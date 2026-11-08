@@ -23,7 +23,9 @@ ROUTE_Q=outer_u2   # ✎ 11/7 夜: 北東の角を R≈1 m (outer_u は車の舵
 #   TILT=0.7: 傾きフィルタ (会場の q.sh check で前下がりが違えば TILT=<度> bash q.sh prep で起動し直す) (ビームが壁の下端より低くなる距離より先の点を捨てる、11/7 実測の前下がり)
 #   match_along_min_gain: 通路で前後が決まらないときは横だけ直す (全設定で 0 = 無効だった)
 #   融合の窓の速さの植木算 (+3.3%) はコードで直した (起動の引数は要らない)
-QFIX="match_along_min_gain:=0.0005 obs_match_gain:=0.0"   # obs_match_gain: 照合の前後の補正を速さへ返さない (11/8 1:45、なぜ 5 回)
+QFIX="match_along_min_gain:=0.0005 obs_match_gain:=0.0 front_along_gain:=${FA:-0.5}"   # obs_match_gain: 照合の前後の補正を速さへ返さない (11/8 1:45、なぜ 5 回)
+# ✎ 11/8 昼 (試走の解析): front_along_gain = 正面の壁の実測と地図の差で前後を直す (FA=0 で無効)。あわせて sensor_fusion の既定で
+#   再位置決めの飛びの制限を横と前後に分けた (reloc_jump_along_per_m 0.35)。試走で L2 西端の正しい戻しを 13 回捨てていた
 declare -A VSTEP=([1]=1.0 [1q]=1.0 [2]=2.0 [3]=3.0 [35]=3.5 [4]=4.0 [45]=4.5)
 declare -A PREV=([2]=1.0 [3]=2.0 [35]=3.0 [4]=3.5 [45]=4.0)
 declare -A HICAP=([35]='0.42 4.3' [4]='0.42 4.3' [45]='0.44 4.8')   # 段 3.5 以上: スロットル上限・見積もりの上限   # 1 つ下の段の v
@@ -63,6 +65,8 @@ prep)
     pgrep -f '[s]can_tilt_filter.py' >/dev/null || { echo "★ 傾きフィルタが動いていない (filter.log)。/scan が出ないので走らせない"; tail -3 filter.log; exit 1; }
     grep -q "壁ではありえない距離" filter.log || { echo "（注意）傾きフィルタのログに受信の行が無い (filter.log)。続ける"; tail -2 filter.log; }
     echo "傾きフィルタ: $(grep -m1 '壁ではありえない距離' filter.log | sed 's/.*]: //')"
+    FAV=$(timeout 8 ros2 param get /sensor_fusion front_along_gain 2>/dev/null | grep -o '[0-9.]*$'); RJV=$(timeout 8 ros2 param get /sensor_fusion reloc_jump_along_per_m 2>/dev/null | grep -o '[0-9.]*$')
+    echo "正面の壁の補正 front_along_gain=${FAV:-?}・再位置決めの前後の許し reloc_jump_along_per_m=${RJV:-?} (11/8 昼の対策)"
   fi
   echo "OK: 待機・起動の v_max 1.0・経路 $ROUTE_Q・P$P・$([ "${NOFIX:-0}" = 1 ] && echo 従来の構成 || echo '11/7 の対策入り')。次: 車を P$P に置いて bash q.sh check"
   ;;

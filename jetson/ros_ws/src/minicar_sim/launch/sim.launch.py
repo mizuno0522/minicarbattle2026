@@ -119,6 +119,8 @@ VEHICLE_ARGS = {
     'map_wall_tol_m': '',
     'match_front_far_m': '',
     'match_along_min_gain': '',
+    'match_along_search_m': '',
+    'front_along_gain': '',
     'obs_spin_max_s': '',
     'obs_min_ratio_nowheel': '',
     'obs_match_gain': '',
