@@ -23,6 +23,10 @@ namespace Minicar
         // Built-in は光の「色 × 強さ」を sRGB の値として読んでから Linear に直す (強さ 1.8 は 1.8^2.2 = 3.6 倍に効く)。
         // URP は強さを Linear の倍率としてそのまま使うので、同じ明るさになるよう 2.2 乗して入れる
         const float kGamma = 2.2f;
+        // 点光源の減り方も違う: Built-in は 1/(1+25(d/range)²)、URP は 1/d²。そのままだと、近い床が何倍も明るくなって白く飛ぶ (③ライトかく乱)
+        const float kPointScale = 0.11f;
+        static float LightPower(Light l) =>
+            Mathf.Pow(Mathf.Max(0f, l.intensity), kGamma) * (l.type == LightType.Directional ? 1f : Tune("point", kPointScale));
 
         static readonly Dictionary<Material, Material> s_Map = new Dictionary<Material, Material>();
         static readonly List<(Light light, float last)> s_Lights = new List<(Light, float)>();
@@ -59,7 +63,7 @@ namespace Minicar
             // ---- 光 (Gamma での見え方に合わせる)
             foreach (var l in UnityEngine.Object.FindObjectsByType<Light>(FindObjectsInactive.Include, FindObjectsSortMode.None))
             {
-                l.intensity = Mathf.Pow(Mathf.Max(0f, l.intensity), kGamma);
+                l.intensity = LightPower(l);
                 s_Lights.Add((l, l.intensity));
             }
 
@@ -190,7 +194,7 @@ namespace Minicar
             {
                 var (l, last) = s_Lights[i];
                 if (l == null || Mathf.Approximately(l.intensity, last)) continue;
-                l.intensity = Mathf.Pow(Mathf.Max(0f, l.intensity), kGamma);
+                l.intensity = LightPower(l);
                 s_Lights[i] = (l, l.intensity);
             }
         }
