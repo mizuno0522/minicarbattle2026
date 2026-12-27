@@ -67,7 +67,7 @@ namespace Minicar
         // 真上からの全景 (RvizLayout) で床と走行軌跡を隠すものは別レイヤにする
         static readonly HashSet<string> kOverhead = new HashSet<string>
         {
-            "TunnelBar", "TunnelPost",
+            "TunnelBar", "TunnelPost", "TunnelFrame",
             "LightBarNS", "LightLeg", "StageLight", "ArrowTopBar", "ArrowHanger",
         };
 
@@ -215,6 +215,8 @@ namespace Minicar
         // ①トンネルの暗幕の平面形 (規約 p.25 の上面図): 南・北の辺 195cm、東の角は 110cm の斜め、東の辺 105cm。
         // 西は出入口で開いている (幕なし)。上部は OPEN (p.21「上部はOPEN」)、高さ 133cm。
         const float kTunnelSide = 1.95f, kTunnelDiag = 1.10f, kTunnelEast = 1.05f;
+        // 内側の幕 (p.25 上面図): 西の入口から 55cm、幅 13cm。L1/L2 仕切り (y 1.90) を中心に包む。入口の骨組みの棒 95cm (正面図)
+        const float kTunnelInnerLen = 0.55f, kTunnelInnerW = 0.13f, kTunnelInnerY = 1.90f, kTunnelRafter = 0.95f;
 
         void BuildTunnel(AreaData t, Material velvet)
         {
@@ -241,6 +243,29 @@ namespace Minicar
             }
             foreach (var p in pts)
                 Box("TunnelPost", RosFrame.ToUnity(p.x, p.y, h * 0.5f), new Vector3(r, h, r), Quaternion.identity, sus);
+
+            // 内側の幕 (p.25 上面図の 55cm x 13cm と右下の写真): 西の入口から、L1/L2 仕切りの先を暗幕で包む。東の端は閉じる。高さは外側と同じ
+            float iy = kTunnelInnerY, ix1 = x0 + kTunnelInnerLen, iw = kTunnelInnerW * 0.5f;
+            foreach (var (ya, yb, xa, xb) in new[] { (iy - iw, iy - iw, x0, ix1), (iy + iw, iy + iw, x0, ix1), (iy - iw, iy + iw, ix1, ix1) })
+            {
+                Vector3 a = RosFrame.ToUnity(xa, ya, 0f), b = RosFrame.ToUnity(xb, yb, 0f);
+                float len = Vector3.Distance(a, b);
+                Box("CurtainInner", (a + b) * 0.5f + Vector3.up * (h * 0.5f), new Vector3(th, h, len), Quaternion.LookRotation((b - a) / len, Vector3.up), velvet);
+            }
+
+            // 西の入口の骨組み (p.25 正面図と左上の写真): 95cm の棒 2 本ずつの山形が 2 つ。谷は外側の幕の上端の高さ。上に幕は無い
+            float yS = pts[0].y, yN = pts[pts.Length - 1].y, half = (yN - yS) * 0.25f;
+            float rise = Mathf.Sqrt(Mathf.Max(0f, kTunnelRafter * kTunnelRafter - half * half));
+            for (int g = 0; g < 2; g++)
+            {
+                float ya = yS + g * 2f * half, yc = ya + half, yb = ya + 2f * half;
+                foreach (var (y1, z1, y2, z2) in new[] { (ya, h, yc, h + rise), (yc, h + rise, yb, h) })
+                {
+                    Vector3 a = RosFrame.ToUnity(x0, y1, z1), b = RosFrame.ToUnity(x0, y2, z2);
+                    float len = Vector3.Distance(a, b);
+                    Box("TunnelFrame", (a + b) * 0.5f, new Vector3(r, r, len), Quaternion.LookRotation((b - a) / len, Vector3.up), sus);
+                }
+            }
 
             // 中の床 (暗いカーペット)。カーペットの上に重ねる
             FloorRect("TunnelFloor", t.x0, t.y0, t.x1, t.y1, 0.0035f,
