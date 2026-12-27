@@ -324,6 +324,8 @@ def _tunable_nodes(context):
                 'use_accel_speed': flag('use_accel_speed', 'true'),
                 'reloc_enable': flag('reloc_enable', 'true'),
                 'stall_flag': rpm_model,
+                # RViz2 の車・点群・格子を LiDAR で直した位置に描く (odometry_node の積算だけだと走るほど壁とずれて見える)
+                'publish_tf': not flag('truth_topics', 'false'),
                 'zero_wheel_stop_s': 1.0 if rpm_model else 0.0}
     for arg in ('map_wall_tol_m', 'scan_latency_s', 'health_age_grace_s', 'wheel_speed_window_s', 'match_front_far_m', 'match_along_min_gain', 'match_along_search_m', 'front_along_gain', 'wheel_scale_learn_gain', 'obs_spin_max_s', 'obs_min_ratio_nowheel', 'obs_match_gain'):
         if cfg.get(arg, '').strip():
@@ -395,7 +397,8 @@ def _localization(context):
              name='imu_filter_node', output='screen', parameters=[loc_params]),
         Node(package='minicar_localization', executable='odometry_node.py',
              name='odometry_node', output='screen',
-             parameters=[loc_params, {'start_x': x, 'start_y': y, 'start_yaw': yaw}]),
+             parameters=[loc_params, {'start_x': x, 'start_y': y, 'start_yaw': yaw,
+                                      'publish_tf': cfg.get('fusion', 'true').strip().lower() not in ('true', '1', 'yes')}]),
     ]
 
 

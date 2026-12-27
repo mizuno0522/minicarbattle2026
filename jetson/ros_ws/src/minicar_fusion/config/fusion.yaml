@@ -13,7 +13,7 @@ sensor_fusion:
     gyro_process_noise: 0.004
     bias_process_noise: 2.0e-6
     mag_sigma_deg: 17.0           # 地磁気方位の 1σ。会場が汚いので大きめ
-    publish_tf: false             # TF は odometry_node が出す
+    publish_tf: false             # 既定の TF は odometry_node が出す。sim は起動時に true にして直した位置で出す
 
     # --- ローカル占有格子 ---
     grid_x_min: -0.30

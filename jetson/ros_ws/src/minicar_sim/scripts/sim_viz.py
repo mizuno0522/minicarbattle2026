@@ -271,7 +271,9 @@ class SimViz(Node):
     def _base(self, ns, mid, mtype, frame=None):
         m = Marker()
         m.header.frame_id = frame or self.get_parameter('car_frame').value
-        m.header.stamp = self.get_clock().now().to_msg()
+        if m.header.frame_id == 'odom':
+            m.header.stamp = self.get_clock().now().to_msg()
+        # 車に付く物は時刻 0 = 届いている最新の位置で描く (今の時刻だと、TF がまだ来ていない間 RViz2 が描かずに消える)
         m.ns = ns
         m.id = mid
         m.type = mtype
@@ -467,7 +469,8 @@ class SimViz(Node):
         board.scale.x = 0.03
         board.scale.y = float(2.0 * bw)
         board.scale.z = float(bz1 - bz0)
-        board.color = rgba(0.12, 0.12, 0.14, 0.95)
+        # 不透明度は必ず 1.0 (1 未満だと RViz2 が半透明として描き、奥の壁の線が板の上に透ける)。背景の濃い灰色とも見分けられる黒
+        board.color = rgba(0.01, 0.01, 0.01)
         arr.append(board)
         # 走行軌跡の色 = 速度 の凡例。コースの左外側に縦のカラーバーで置く。
         # 文字だけの凡例だと「どの色が何 m/s か」が読み取れないため。
