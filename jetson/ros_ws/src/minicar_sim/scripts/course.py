@@ -441,6 +441,12 @@ _SLOPE_W, _SLOPE_E = 6.41, 7.46
 _SLOPE_CX = (sum(float(_v) for _v in os.environ['MINICAR_SLOPE_GAP'].split(',')) / 2
              if os.environ.get('MINICAR_SLOPE_GAP', '') else (_SLOPE_W + _SLOPE_E) / 2)
 _RW, _RW_Y0 = 10.30, 1.42                          # 右壁 / 右壁の下端
+# 右のくさびの先 (L2/L3 仕切りの東の端)。★2026-12-28 規約との総点検 #12 (ユーザー指示「図面の値に直す」):
+#   p.24 の下辺の寸法 250+180+180+140+50+(145) = 945 の線は、くさびの先の支柱まで引かれている → x 9.45。
+#   (145) は ( ) つき = 参考値だが、ほかに数字がないのでこれを使う。前の 9.812 は 90cm 板 2 枚 (芯々 0.95) で右壁と閉じる値で、
+#   坂道の東端 7.46 からの仕切りが 2.352 m (180cm 板 1 枚より 0.49 m 長い) になっていた。9.45 では 1.99 m (0.13 m 長い)、
+#   くさびの斜め板は 1.178 m (90cm 板より 0.23 m 長い)。どちらも板の継ぎ目で吸収する (= 成り行き)
+_WEDGE_X = 9.45
 # 右上の斜め板 2 枚の継ぎ目: 上辺の東端 (8.684, 6.10) と右壁の上端から 0.95 m ずつ、外側へ張り出す点
 _ax, _ay = 8.684, _YT
 _bx, _by = _RW, _RW_Y0 + 3.72
@@ -470,9 +476,9 @@ WALLS_M = [
     # --- 内壁: 左の縦仕切り (28) ---
     (_XD, _YDB, _XD, _Y3 - 0.475),
     # --- 内壁: L2 / L3 の仕切り (29-31)。切れ目 _SLOPE_W〜_SLOPE_E が ②坂道 ---
-    (5.46, _Y2, 3.60, _Y2), (_SLOPE_W, _Y2, 5.46, _Y2), (9.812, _Y2, _SLOPE_E, _Y2),
+    (5.46, _Y2, 3.60, _Y2), (_SLOPE_W, _Y2, 5.46, _Y2), (_WEDGE_X, _Y2, _SLOPE_E, _Y2),
     # --- 内壁: 右のくさび (32-33) ---
-    (_RW, _Y2 - 0.815, 9.812, _Y2), (_RW, _Y2 + 0.815, 9.812, _Y2),
+    (_RW, _Y2 - 0.815, _WEDGE_X, _Y2), (_RW, _Y2 + 0.815, _WEDGE_X, _Y2),
     # --- 内壁: L3 / L4 の仕切り (34-37) ---
     (_XD, _Y3 - 0.475, _XD + 0.823, _Y3), (_XD + 0.823 + 1.86, _Y3, _XD + 0.823, _Y3),
     (_XD + 0.823 + 3.72, _Y3, _XD + 0.823 + 1.86, _Y3), (_TIP, _Y3, _XD + 0.823 + 3.72, _Y3),
@@ -554,7 +560,7 @@ if os.environ.get('MINICAR_PLATE_DXY', ''):          # 感度確認用: 滑り�
 if os.environ.get('MINICAR_SLOPE_GAP', ''):
     _g0, _g1 = (float(v) for v in os.environ['MINICAR_SLOPE_GAP'].split(','))
     WALLS_M = type(WALLS_M)((_g0, y0, x1, y1) if (x0, x1) == (_SLOPE_W, 5.46) and y0 == y1 == _Y2
-                            else (x0, y0, _g1, y1) if (x0, x1) == (9.812, _SLOPE_E) and y0 == y1 == _Y2
+                            else (x0, y0, _g1, y1) if (x0, x1) == (_WEDGE_X, _SLOPE_E) and y0 == y1 == _Y2
                             else (x0, y0, x1, y1) for x0, y0, x1, y1 in WALLS_M)
     GIMMICK_AREAS = tuple((n, _g0, y0, _g1, y1) if n == 'SLOPE' else (n, x0, y0, x1, y1)
                           for n, x0, y0, x1, y1 in GIMMICK_AREAS)
