@@ -61,6 +61,45 @@ ros2 launch minicar_sim sim.launch.py use_lidar:=true use_camera:=true camera_ba
   プレイヤーを起動せず、Unity Hub からプロジェクトを開いて `Assets/Scenes/Minicar.unity` を Play。
 - プレイヤーのログ: `~/.ros/log/minicar_unity_player.log`
 
+## 立体の会場・車・音 (✎ 2026-12-27、jetracer_sim から移植)
+
+どれも**見た目と音だけ**で、物理・壁との接触・LiDAR は変わらない。
+
+```bash
+ros2 launch minicar_sim sim.launch.py use_lidar:=true use_camera:=true camera_backend:=unity \
+     venue:=$HOME/venue.ply car:=b787 rival_car:=ae86 rival2_car:=rx7
+UNITY_ARGS="-gsply $HOME/venue.ply -owncar b787" ./unity/race3.sh      # レースのスクリプトでは UNITY_ARGS で渡す
+```
+
+| launch 引数 | Unity の引数 | 内容 |
+|---|---|---|
+| `venue:=<絶対パス>` | `-gsply` | 写真と図面から作った立体の会場 (.ply、約 130 MB)。空 (既定) なら従来の見た目。ファイルはリポジトリに入れていない |
+| `venue_chase:=1` | `-gschase 1` | 追従視点にも立体の会場を描く (重い) |
+| `car` / `rival_car` / `rival2_car` | `-owncar` / `-rivalcar` / `-rival2car` | `b787`・`nd`・`rx7`・`ae86` |
+| `sound:=off` | `-sound off` | 787B を選ぶと鳴るエンジン音を消す。画面では [M] |
+
+- 787B の音は、実機の Jetson 用に作った音 (`engine_synth.py` の `b787_live`、ブランチ `engine-sound-787b`) を写したもの (`EngineSynth787B.cs`)
+- 立体の会場では、カメラ画像の色を JetRacer のカメラの実画像に合わせてある。**M-05 のカメラの色ではない** (M-05 は実画像が無い)。
+  変えるときは `unity_realism.yaml` に `highlight_max` (0 より大きく)・`tint`・`tint_edge`・`veil`・`saturation`・`shutter_s` を書く
+- カメラ画像の色が変わるので、`camera_lane:=drive` や画像の学習は、同じ設定どうしで比べる
+- 描画の部品は `unity/gaussian-splatting` (UnityGaussianSplatting、MIT)。URP・HDRP 版での立体の会場は試していない
+- ROS を使わない動画の書き出し: `-demorender <フォルダ>` (`DemoPlayer.cs`)。決勝の速さの走りは `minicar_sim/scripts/race_pace.py` で作る
+
+### 規約の図面に合わせて直したもの (✎ 2026-12-27)
+
+| 物 | 前 | 今 |
+|---|---|---|
+| ②坂道の切れ目 (仕切りの東西) | 5.95〜7.05 m | 6.41〜7.46 m (会場の値で走るなら `MINICAR_SLOPE_GAP="5.95,7.05"`) |
+| L1/L2 の仕切りの先端 / ⑤の仕切りの西端 | 8.35 / 2.55 m | 8.103 / 3.104 m |
+| 信号の門 | 高さ 155 cm・LED の下端 65 cm | 高さ 65 cm・幅 155 cm・LED の下端 40.5 cm、黒い板 30 cm |
+| 信号の色 | シアン・マゼンタ・黄 | 青 (左)・紫 (右)・緑 (直進) |
+| スタートライン | 2.56 / 4.36 / 6.16 m | 2.50 / 4.30 / 6.10 m (`start_offset_m` は 0.187 / 1.987 / 3.787) |
+
+- `arrow_detector.py` も新しい色に合わせ、標識のまわりが黒い板であることを条件に足した。Unity のカメラ画像 1 周ぶん (3 方向 × 会場あり・なし) で、
+  信号の手前 2 m の正解は 70〜92 %、取り違えは 0 枚。以前の検出器は新しい色の左右を読めない (正解 0 枚)
+- `opponent_lap_s: 8.57` で、sim が出す相手は決勝の優勝車の速さで走る (`0` で以前の一定の速さ)
+- 参照線 `route.yaml` は直した壁で引き直した。**実機もこの線と地図を使う**
+
 ## 描いているもの / 近似
 
 - **実カメラ風の見た目** (2026-09-27〜、jetracer_sim から移植): `config/unity_realism.yaml` → course.json の `realism`。
@@ -322,7 +361,7 @@ jetracer_sim (同じ PC の ~/jetracer/jetracer_sim) と同じ仕様。**3 版�
 
 - `-venue` は無い (従来の会場 plain・カプセルの観戦者・背景の幕は無くした、水野 2026-10-06)
 - 画質 `-quality low|medium|high|auto` は 3 版とも同じに当たる (`RenderQuality`)。配信するセンサ画像は段階によらず同じ
-- 車体 `-owncar` / `-rivalcar` / `-rival2car`: `b787` | `nd` | `rx7` (787B・ロードスター ND・RX-7。TT-02 の寸法の 1/10 相当、`CarModel.Shell.cs`)。
+- 車体 `-owncar` / `-rivalcar` / `-rival2car`: `b787` | `nd` | `rx7` | `ae86` (787B・ロードスター ND・RX-7・ハチロク。TT-02 の寸法の 1/10 相当、`CarModel.Shell.cs`)。
   見た目だけで物理は変わらない。省略で従来の車体。ミニカーの会場では車の屋根のセンサマストを付けない
 - 版を変えるとセンサ画像の背景が変わる (Built-in = 空と地平線、URP・HDRP = 部屋)。矢印の検出は 3 版で確かめた (下の結果)
 

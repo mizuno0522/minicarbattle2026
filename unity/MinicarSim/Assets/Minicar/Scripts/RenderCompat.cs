@@ -93,6 +93,7 @@ namespace Minicar
                 vignette = 0f, vignetteSmooth = 0.45f,
                 shadowDistance = circuit ? (q == QualityTier.High ? 600f : q == QualityTier.Medium ? 300f : 150f) : 8f,
             };
+            if (!circuit && GsVenue.Requested) k.post = false;   // 立体の会場は深度を持たず、写真の明るさのまま描くので後処理を掛けない
             if (!circuit)
             {
                 // ミニカーの会場 (部屋): 小さな車を近くから撮った写真らしく。床や板への映り込み、物の際の陰り、遠くのぼけ、周辺の落ち込み
@@ -167,7 +168,7 @@ namespace Minicar
             }
             s_Env.Apply(true);
             RenderSettings.defaultReflectionMode = DefaultReflectionMode.Custom;
-            RenderSettings.customReflectionTexture = s_Env;
+            RenderSettings.customReflectionTexture = GsVenue.Env != null ? GsVenue.Env : s_Env;
         }
 #endif
 

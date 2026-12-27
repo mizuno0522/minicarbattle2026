@@ -73,9 +73,15 @@ namespace Minicar
         public float motion_px_per_rad_s = 2.0f; // ヨーレート比例の横ブラー
         public float exposure_target = 110f;     // 自動露出の目標平均輝度 [0-255]
         public float exposure_tau_s = 0.4f;
+        public float highlight_max = 0f;         // 明るい側 5% の輝度をこの値以下に抑える (白い板の白飛び防止。0 = 使わない)
+        public float shutter_s = 0f;             // シャッターの開いている時間 [s]。車の速さと旋回から床・背景の流れを描く (0 = 従来の横ぶれだけ)
+        public float saturation = 1f;            // 色の鮮やかさ (1 = そのまま)
         public float gamma = 1.0f;
         public float noise = 0.012f;
-        public float post_dark = 0.15f;
+        public float post_dark = 0.15f;          // 柱の明るさ [0-1]。出力画像での値
+        // カメラの色のくせ (RGB の倍率、直線の明るさで)。空 = 使わない。立体の会場では実車の画像から求めた値が既定
+        public float[] tint = new float[0], tint_edge = new float[0];   // 画面の中央 / 端 (中心から半画面の所)
+        public float[] veil = new float[0];                             // 黒の浮き (RGB)
         public float[] posts = { 0.24f, 0.26f, 0.93f, 0.54f, 0.56f, 0.93f };   // 柱 (x0, x1, y0) × n、正規化
         public float background_gray = 110f;
         // 環境光の倍率。影側を向いた壁の板 (白・赤) も明るく見えるように (実画像の白壁 ≈ 195、床 ≈ 110)

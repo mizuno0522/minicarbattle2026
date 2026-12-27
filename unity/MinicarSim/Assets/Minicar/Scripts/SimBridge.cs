@@ -44,9 +44,13 @@ namespace Minicar
         float m_Exposure = 1f;
         double m_LastYaw = double.NaN, m_LastStamp = double.NaN;
         float m_YawRateAbs;
+        float m_YawRate, m_OppV;
+        Vector3 m_OppLast;
         RenderTexture SensorOutput => m_PostRt != null ? m_PostRt : m_Rt;
         CarModel m_OwnCar, m_Opponent, m_Rival, m_Rival2;
         double[] m_RivalState, m_Rival2State;
+        EngineAudio m_Engine;            // 787B のエンジン音 (-sound on|off|auto。jetracer_sim から移植)
+        int m_EngineCar;                 // 音を出す車 (0 = 自車、1・2 = 相手)
         string m_OwnLabel, m_RivalLabel, m_Rival2Label;
         int m_Follow;                    // 0 = 自車, 1 = 相手, 2 = 俯瞰
         RvizLayout m_Rviz;               // RViz と同じ表示 (左カメラ / 右コース全景＋速度色)
@@ -134,9 +138,13 @@ namespace Minicar
         bool m_StateDirty;
         int m_ArrowDirShown = -1;
         float m_NextCapture;
-        bool m_ReadbackBusy;
+        const int kMaxInFlight = 3;      // 読み戻しを待たずに次を撮る枚数。1 だと待ち時間で 30 Hz に届かない
+        int m_InFlight;
         int m_CropRows;
-        byte[] m_Out;
+        byte[] m_Out;                    // 送信は別スレッドで直列化されるので、複数を順に使い回す
+        readonly byte[][] m_OutRing = new byte[8][];
+        int m_OutNext;
+        readonly int[] m_Hist = new int[256];
         int m_Published;
         float m_RateT0;
         float m_PubRate;
@@ -162,11 +170,20 @@ namespace Minicar
         {
             var cam = m_Course.Data.camera;
             m_CropRows = Mathf.RoundToInt(cam.height * Mathf.Clamp(cam.crop_top_frac, 0f, 0.6f));
-            m_Out = new byte[(cam.height - m_CropRows) * cam.width * 3];
+            for (int i = 0; i < m_OutRing.Length; i++) m_OutRing[i] = new byte[(cam.height - m_CropRows) * cam.width * 3];
+            m_Out = m_OutRing[0];
 
             BuildCars();
             BuildSensorCamera(cam);
             BuildViewCamera();
+            // エンジン音: 787B を選んだ車だけ鳴らす (自車でも相手でもよい)。-sound off で消す。-volume 0〜1、-soundvmax [m/s]
+            m_EngineCar = EngineAudio.Find787B(m_OwnCar, m_Rival, m_Rival2);
+            if (m_EngineCar >= 0 && Arg("-sound", "auto") != "off" && Arg("-demorender", "") == "")
+            {
+                m_Engine = EngineAudio.Create(gameObject, CarStyle.B787, float.Parse(Arg("-volume", "0.6"), System.Globalization.CultureInfo.InvariantCulture),
+                    float.Parse(Arg("-soundvmax", "3.0"), System.Globalization.CultureInfo.InvariantCulture));
+                m_Engine.GrowVMax = m_EngineCar != 0;
+            }
             // -layout aic (既定) | rviz | chase、-route shortcut (既定) | long (周回・ミニマップに使う中心線)
             m_Rviz = new RvizLayout(m_Course.Data);
             // -laps N: N 周でゴール (結果画面を出す)。既定 3 = 予選 (3 周の合計タイム)。0 = 出さない
@@ -186,6 +203,16 @@ namespace Minicar
             // 版 (Built-in / URP / HDRP) ごとの材質・光・空・霞・後処理に置き換える。絵の仕様は 3 版で同じで、違いはパソコンへの
             // 負荷だけ (✎ 2026-10-06、HDRP を正として jetracer_sim と合わせた。docs/unity_sim.md「リアルな表示」)
             RenderCompat.AfterBuild(m_Course, new[] { m_SensorCam, m_RivalCam }, false);
+            // -gsply <file.ply>: コースと会場を、会場の写真と図面から作った立体 (3DGS) で描く。信号機と車は従来の部品を重ねる
+            GsVenue.Attach(Arg("-gsply", ""), Arg("-gschase", "0") != "0" ? new List<Camera>(m_Aic.ChaseCameras) { m_SensorCam, m_ViewCam }.ToArray() : new[] { m_SensorCam, m_ViewCam });
+            GsVenue.AddShadow(m_OwnCar.Root, kOwnCarLayer); GsVenue.AddShadow(m_Opponent.Root, 0);
+            GsVenue.AddShadow(m_Rival.Root, kRivalLayer); GsVenue.AddShadow(m_Rival2.Root, kRival2Layer);
+            if (Arg("-demorender", "") != "")      // デモ動画の書き出し (ROS につながない。DemoPlayer.cs)
+            {
+                m_Aic.Enabled = m_Rviz.Enabled = false; enabled = false;
+                DemoPlayer.Begin(Arg("-demorender", ""), m_Course, new[] { m_OwnCar, m_Rival, m_Rival2 }, m_ViewCam);
+                return;
+            }
 
             // -shotdir <dir> [-shotinterval 秒]: 画面 (追従視点 + センサ画像) を一定間隔で PNG で保存 (見た目の確認用)
             // -record <file.mp4> [-recordfps 30] [-recordwidth 1280]: 画面をそのまま ffmpeg で録画 (ScreenRecorder)
@@ -279,7 +306,7 @@ namespace Minicar
 
         Camera MakeSensorCamera(CameraData c, string name, out RenderTexture rt, int selfLayer, int hiddenLayer, int ss = 1)
         {
-            rt = new RenderTexture(c.width * ss, c.height * ss, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB)
+            rt = new RenderTexture(c.width * ss, c.height * ss, 24, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear)   // LED は 1 を超える明るさで描く
             { name = name + "RT", antiAliasing = 1 };
             var go = new GameObject(name);
             var cam = go.AddComponent<Camera>();
@@ -352,14 +379,23 @@ namespace Minicar
             }
             else m_PostMat.SetFloat("_Distort", 0f);
             m_PostMat.SetFloat("_Vignette", r.vignette);
+            m_PostMat.SetFloat("_Sat", r.saturation);
+            float tx = Mathf.Tan(c.fov_deg * 0.5f * Mathf.Deg2Rad), ty = tx * c.height / c.width;
+            m_PostMat.SetVector("_TanR", c.HasIntrinsics ? new Vector4(c.render_tan_x0, c.render_tan_x1, c.render_tan_y0, c.render_tan_y1) : new Vector4(-tx, tx, -ty, ty));
             m_PostMat.SetFloat("_BlurPx", r.blur_px * ss);
             m_PostMat.SetFloat("_Gamma", r.gamma);
             m_PostMat.SetFloat("_Noise", r.noise);
-            m_PostMat.SetFloat("_PostDark", r.post_dark);
+            // 後処理は直線の明るさで計算するので、出力画像での値から直す (直さないと柱が明るい灰色になる)
+            m_PostMat.SetFloat("_PostDark", QualitySettings.activeColorSpace == ColorSpace.Linear ? Mathf.GammaToLinearSpace(r.post_dark) : r.post_dark);
+            m_PostMat.SetVector("_Tint", Rgb(r.tint, 1f));
+            m_PostMat.SetVector("_TintEdge", Rgb(r.tint_edge != null && r.tint_edge.Length >= 3 ? r.tint_edge : r.tint, 1f));
+            m_PostMat.SetVector("_Veil", Rgb(r.veil, 0f));
             var p = r.posts ?? new float[0];
             m_PostMat.SetVector("_Post0", p.Length >= 3 ? new Vector4(p[0], p[1], p[2], 0.006f) : new Vector4(-1, -1, 2, 0.001f));
             m_PostMat.SetVector("_Post1", p.Length >= 6 ? new Vector4(p[3], p[4], p[5], 0.006f) : new Vector4(-1, -1, 2, 0.001f));
         }
+
+        static Vector4 Rgb(float[] v, float none) => v != null && v.Length >= 3 ? new Vector4(v[0], v[1], v[2], 0f) : new Vector4(none, none, none, 0f);
 
         void BuildViewCamera()
         {
@@ -429,7 +465,7 @@ namespace Minicar
 
             var cam = m_Course.Data.camera;
             float period = 1f / Mathf.Max(1f, cam.rate_hz);
-            if (Time.unscaledTime >= m_NextCapture && !m_ReadbackBusy)
+            if (Time.unscaledTime >= m_NextCapture && m_InFlight < kMaxInFlight)
             {
                 // 予定時刻を period ずつ進める (「今 + period」だとフレームの端数ぶん
                 // 毎回遅れて、30 Hz 指定が 20 Hz に落ちていた)
@@ -451,6 +487,16 @@ namespace Minicar
             m_Smooth[0].Get(out double sx, out double sy, out double syaw);
             m_OwnCar.Root.SetPositionAndRotation(RosFrame.ToUnity(sx, sy, 0.0), RosFrame.Yaw(syaw));
             m_OwnCar.Apply((float)S(F.V), (float)S(F.Steer), (float)S(F.ALat), dt);
+            if (m_Engine != null)
+            {
+                var er = m_EngineCar == 1 ? m_RivalState : m_Rival2State;
+                if (m_EngineCar == 0) m_Engine.SetState((float)S(F.V), (float)S(F.ALat), dt);
+                else if (er != null)
+                {
+                    m_Engine.Near = EngineAudio.NearOf(Vector3.Distance(m_OwnCar.Root.position, (m_EngineCar == 1 ? m_Rival : m_Rival2).Root.position));
+                    m_Engine.SetState((float)er[(int)F.V], (float)er[(int)F.ALat], dt);
+                }
+            }
             m_Rviz.AddSample(0, S(F.X), S(F.Y), S(F.V), S(F.Distance));
             if (m_RivalState != null)
                 m_Rviz.AddSample(1, m_RivalState[(int)F.X], m_RivalState[(int)F.Y], m_RivalState[(int)F.V], m_RivalState[(int)F.Distance]);
@@ -477,7 +523,15 @@ namespace Minicar
                 m_Rival2.Root.SetPositionAndRotation(RosFrame.ToUnity(gx2, gy2, 0.0), RosFrame.Yaw(gyaw2));
                 m_Rival2.Apply((float)r2[(int)F.V], (float)r2[(int)F.Steer], (float)r2[(int)F.ALat], dt);
             }
-            if (m_Opponent.Root.gameObject.activeSelf) m_Opponent.Apply(0.6f, 0f, 0f, dt);
+            if (m_Opponent.Root.gameObject.activeSelf)
+            {
+                // 相手の速さは位置の変化から (タイヤの回転の見た目)
+                var op = m_Opponent.Root.position;
+                float ov = dt > 1e-4f ? (op - m_OppLast).magnitude / dt : 0f;
+                m_OppLast = op;
+                m_OppV = Mathf.Lerp(m_OppV, Mathf.Min(ov, 8f), 0.2f);
+                m_Opponent.Apply(m_OppV, 0f, 0f, dt);
+            }
             if (m_RivalState != null)
             {
                 double[] r = m_RivalState;
@@ -528,6 +582,7 @@ namespace Minicar
                 }
                 if (Input.GetKeyDown(KeyCode.Escape) && m_Layout == Layout.Aic && m_Aic.ShowingResult) Application.Quit();
                 if (Input.GetKeyDown(KeyCode.L)) SetLayout((Layout)(((int)m_Layout + 1) % 3));
+                if (Input.GetKeyDown(KeyCode.M) && m_Engine != null) m_Engine.Muted = !m_Engine.Muted;
             }
             catch (InvalidOperationException)
             {
@@ -545,7 +600,8 @@ namespace Minicar
                 double dy = yaw - m_LastYaw;
                 while (dy > Math.PI) dy -= 2 * Math.PI;
                 while (dy < -Math.PI) dy += 2 * Math.PI;
-                m_YawRateAbs = (float)Math.Abs(dy / (stamp - m_LastStamp));
+                m_YawRate = (float)(dy / (stamp - m_LastStamp));
+                m_YawRateAbs = Math.Abs(m_YawRate);
             }
             m_LastYaw = yaw; m_LastStamp = stamp;
 
@@ -593,6 +649,10 @@ namespace Minicar
         {
             // この画像はこの姿勢 (= この stamp の状態) から描いたもの
             var stamp = new TimeMsg((int)S(F.StampSec), (uint)S(F.StampNsec));
+            if (!GsVenue.Ready) return;      // 立体の読み込みが終わるまでは配信しない
+            // 信号の LED は自分で光るので、露出を絞っても暗くならない (実車の映像の「中」は緑の最大値 220 前後)
+            float led = m_PostMat != null ? Mathf.Clamp(1.35f / Mathf.Max(0.05f, m_Exposure), 1f, 4f) : 1f;   // 1.35: ドットの粒のすき間の分
+            m_Course.ArrowFrontMaterial.color = new Color(led, led, led, 1f);
             m_SensorCam.Render();
             if (m_RivalState != null && m_RvizMode)
             {
@@ -608,17 +668,21 @@ namespace Minicar
                 int ss = Mathf.Max(1, m_Real.supersample);
                 m_PostMat.SetFloat("_Exposure", m_Exposure);
                 m_PostMat.SetFloat("_Seed", (float)(Time.unscaledTimeAsDouble % 97.0));
+                m_PostMat.SetVector("_Move", new Vector4((float)S(F.V) * m_Real.shutter_s, m_YawRate * m_Real.shutter_s,
+                    m_Course.Data.camera.mount_height_m, m_Course.Data.camera.pitch_deg * Mathf.Deg2Rad));
                 m_PostMat.SetFloat("_MotionPx", m_Real.motion_px_per_rad_s * m_YawRateAbs * ss);
                 Graphics.Blit(m_Rt, m_PostRt, m_PostMat);
             }
-            m_ReadbackBusy = true;
+            m_InFlight++;
             AsyncGPUReadback.Request(SensorOutput, 0, TextureFormat.RGB24, req => OnReadback(req, stamp));
         }
 
         void OnReadback(AsyncGPUReadbackRequest req, TimeMsg stamp)
         {
-            m_ReadbackBusy = false;
+            m_InFlight--;
             if (req.hasError) return;
+            m_Out = m_OutRing[m_OutNext];
+            m_OutNext = (m_OutNext + 1) % m_OutRing.Length;
             var src = req.GetData<byte>();
             var c = m_Course.Data.camera;
             int w = c.width, h = c.height, outH = h - m_CropRows;
@@ -638,9 +702,20 @@ namespace Minicar
             {
                 // 自動露出の模擬: 平均輝度が目標に近づくよう一次遅れでゲインを動かす (暗幕付近で全体が持ち上がる)
                 long sum = 0; int n = outH * w * 3;
-                for (int i = 0; i < n; i += 9) sum += m_Out[i];
+                Array.Clear(m_Hist, 0, 256);
+                for (int i = 0; i < n; i += 9)
+                {
+                    sum += m_Out[i];
+                    m_Hist[(m_Out[i] * 29 + m_Out[i + 1] * 150 + m_Out[i + 2] * 77) >> 8]++;
+                }
                 float mean = sum / (float)(n / 9);
                 float want = m_Exposure * m_Real.exposure_target / Mathf.Max(8f, mean);
+                if (m_Real.highlight_max > 0f)
+                {
+                    int left = n / 9 / 20, top = 255;
+                    while (top > 1 && (left -= m_Hist[top]) > 0) top--;
+                    want = Mathf.Min(want, m_Exposure * m_Real.highlight_max / top);
+                }
                 float a = Mathf.Clamp01((1f / Mathf.Max(1f, c.rate_hz)) / Mathf.Max(0.05f, m_Real.exposure_tau_s));
                 m_Exposure = Mathf.Clamp(m_Exposure + (want - m_Exposure) * a, 0.4f, 3.0f);
             }
