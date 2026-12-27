@@ -1,6 +1,6 @@
 // ⑥矢印信号の LED 掲示板 (96x16 ドット) のテクスチャ。
-// 図柄と色は vehicle_sim._arrow_texture と同じ (parking-signal.pdf の点灯パターン)。
-//   1 = 左 (シアン) / 2 = 右 (マゼンタ) / それ以外 = 中・直進 (イエロー)
+// 図柄と色はコース・レギュレーション △3 p.30 の写真に合わせる。
+//   1 = 左 (青) / 2 = 右 (紫) / それ以外 = 中・直進 (緑。予選はこれだけ)
 using UnityEngine;
 
 namespace Minicar
@@ -15,22 +15,21 @@ namespace Minicar
             Color32 col;
             if (dir == 1)
             {
-                col = new Color32(0, 255, 255, 255);
-                Fill(grid, new[] { (0.04f, 1.00f), (0.21f, 0.00f), (0.21f, 1.00f) });
-                Fill(grid, new[] { (0.21f, 0.42f), (0.96f, 0.42f), (0.96f, 1.00f), (0.21f, 1.00f) });
+                col = new Color32(41, 128, 242, 255);
+                Fill(grid, new[] { (0.08f, 0.95f), (0.23f, 0.06f), (0.23f, 0.95f) });
+                Fill(grid, new[] { (0.23f, 0.36f), (0.93f, 0.36f), (0.93f, 0.95f), (0.23f, 0.95f) });
             }
             else if (dir == 2)
             {
-                col = new Color32(255, 0, 255, 255);
-                Fill(grid, new[] { (0.96f, 1.00f), (0.79f, 0.00f), (0.79f, 1.00f) });
-                Fill(grid, new[] { (0.04f, 0.42f), (0.79f, 0.42f), (0.79f, 1.00f), (0.04f, 1.00f) });
+                col = new Color32(107, 41, 242, 255);
+                Fill(grid, new[] { (0.92f, 0.95f), (0.77f, 0.06f), (0.77f, 0.95f) });
+                Fill(grid, new[] { (0.07f, 0.36f), (0.77f, 0.36f), (0.77f, 0.95f), (0.07f, 0.95f) });
             }
             else
             {
-                col = new Color32(255, 255, 0, 255);
-                Fill(grid, new[] { (0.55f, 0.00f), (0.30f, 0.62f), (0.80f, 0.62f) });
-                Fill(grid, new[] { (0.03f, 0.62f), (0.97f, 0.62f), (0.97f, 0.72f), (0.03f, 0.72f) });
-                Fill(grid, new[] { (0.42f, 0.62f), (0.68f, 0.62f), (0.68f, 1.00f), (0.42f, 1.00f) });
+                col = new Color32(107, 250, 115, 255);
+                Fill(grid, new[] { (0.50f, 0.03f), (0.07f, 0.70f), (0.93f, 0.70f) });
+                Fill(grid, new[] { (0.30f, 0.70f), (0.70f, 0.70f), (0.70f, 0.97f), (0.30f, 0.97f) });
             }
 
             int tw = Cols * Cell, th = Rows * Cell;

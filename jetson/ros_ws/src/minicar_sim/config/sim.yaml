@@ -67,6 +67,7 @@ vehicle_sim:
     # 仮想他車 (決勝の追い越し検証)。spawn_opponent:=true で有効化
     spawn_opponent: false
     opponent_speed_mps: 0.6   # 前を走る相手の速度 (自車より遅く設定)
+    opponent_lap_s: 8.57     # 決勝の優勝車と同じ速さ (3 分 21 周) で走る。0 にすると opponent_speed_mps の一定の速さ
     opponent_lead_m: 0.8      # 初期の車間
     opponent_lateral_m: 0.0   # コリドー中心からの横位置
     publish_opponent_info: false  # 真値ベースの /opponent_info は実機に無いので出さない (2026-09-28)。他車は LiDAR の塊で見る

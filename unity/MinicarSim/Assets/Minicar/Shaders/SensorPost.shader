@@ -17,7 +17,13 @@ Shader "Minicar/SensorPost"
         _BlurPx ("Blur radius [src px]", Float) = 1.0
         _MotionPx ("Horizontal motion blur [src px]", Float) = 0.0
         _Exposure ("Exposure gain", Float) = 1.0
+        _Sat ("Saturation", Float) = 1.0
+        _Move ("Motion during exposure", Vector) = (0,0,0,0)
+        _TanR ("Rendered tangent range", Vector) = (-1,1,-1,1)
         _Gamma ("Gamma", Float) = 1.0
+        _Tint ("Colour gain at the centre", Vector) = (1,1,1,0)
+        _TintEdge ("Colour gain at the edge", Vector) = (1,1,1,0)
+        _Veil ("Black lift (linear)", Vector) = (0,0,0,0)
         _Noise ("Noise sigma [0-1]", Float) = 0.012
         _Seed ("Noise seed", Float) = 0.0
         _PostDark ("Post darkness", Float) = 0.15
@@ -38,8 +44,9 @@ Shader "Minicar/SensorPost"
             float4 _MainTex_TexelSize;
             float _Distort;
             float4 _Intr, _Dist, _Tan, _OutSize;
-            float _Vignette, _BlurPx, _MotionPx, _Exposure, _Gamma, _Noise, _Seed, _PostDark;
-            float4 _Post0, _Post1;
+            float4 _TanR, _Move;   // 描いた画像の範囲 (x0,x1,y0,y1) / 露光中の動き (前進 m, 旋回 rad, カメラ高さ m, 下向き rad)
+            float _Sat, _Vignette, _BlurPx, _MotionPx, _Exposure, _Gamma, _Noise, _Seed, _PostDark;
+            float4 _Post0, _Post1, _Tint, _TintEdge, _Veil;
 
             float hash(float2 p)
             {
@@ -78,7 +85,7 @@ Shader "Minicar/SensorPost"
                 float r2 = dot(c, c);
                 float inside = step(0.0, uv.x) * step(uv.x, 1.0) * step(0.0, uv.y) * step(uv.y, 1.0);
 
-                // --- ぼかし (5 タップ) + 横方向のモーションブラー (3 タップ) ---
+                // --- ぼかし (5 タップ) + 横方向のモーションブラー (17 点) ---
                 float2 t = _MainTex_TexelSize.xy;
                 float b = _BlurPx;
                 float3 col = tex2D(_MainTex, uv).rgb * 0.4;
@@ -86,18 +93,39 @@ Shader "Minicar/SensorPost"
                 col += tex2D(_MainTex, uv + float2(-b, 0) * t).rgb * 0.15;
                 col += tex2D(_MainTex, uv + float2(0,  b) * t).rgb * 0.15;
                 col += tex2D(_MainTex, uv + float2(0, -b) * t).rgb * 0.15;
-                if (_MotionPx > 0.01)
+                if (abs(_Move.x) + abs(_Move.y) > 1e-5)
                 {
-                    float3 m = tex2D(_MainTex, uv + float2(_MotionPx, 0) * t).rgb
-                             + tex2D(_MainTex, uv - float2(_MotionPx, 0) * t).rgb
-                             + tex2D(_MainTex, uv + float2(_MotionPx * 0.5, 0) * t).rgb
-                             + tex2D(_MainTex, uv - float2(_MotionPx * 0.5, 0) * t).rgb;
-                    col = (col + m) / 5.0;
+                    // 露光中にカメラが動いた分だけ、各点が画面上を動く線に沿って平均する。床はカメラの高さから、それ以外は約 3 m 先とみなす
+                    float2 n = float2(lerp(_TanR.x, _TanR.y, uv.x), lerp(_TanR.w, _TanR.z, uv.y));   // x 右・y 下
+                    float sp = sin(_Move.w), cp = cos(_Move.w);
+                    float down = n.y * cp + sp;
+                    float t0 = min(down > 0.01 ? _Move.z / down : 1e3, 3.0 / max(0.2, cp - n.y * sp));
+                    float3 P = float3(n, 1.0) * t0;
+                    float3 mv = -_Move.x * float3(0, -sp, cp) - _Move.y * cross(float3(0, -cp, -sp), P);
+                    float3 acc = 0;
+                    [unroll] for (int k = 0; k < 17; k++)
+                    {
+                        float3 q = P + mv * (k / 16.0 - 0.5);
+                        float2 m = q.xy / max(q.z, 0.02);
+                        acc += tex2Dlod(_MainTex, float4(saturate(float2((m.x - _TanR.x) / (_TanR.y - _TanR.x), (_TanR.w - m.y) / (_TanR.w - _TanR.z))), 0, 0)).rgb;
+                    }
+                    col = lerp(col, acc / 17.0, 0.85);
+                }
+                else if (_MotionPx > 0.01)
+                {
+                    // ±_MotionPx を 17 点で平均する (5 点だと、速く曲がるとき輪郭が何重にも割れて見えた)
+                    float3 m = 0;
+                    [unroll] for (int k = -8; k <= 8; k++) m += tex2Dlod(_MainTex, float4(uv + float2(_MotionPx * k / 8.0, 0) * t, 0, 0)).rgb;
+                    col = lerp(col, m / 17.0, 0.8);
                 }
 
                 // --- 周辺減光 (cos^4 風) と露出 ---
+                col = lerp(dot(col, float3(0.299, 0.587, 0.114)).xxx, col, _Sat);
                 float vig = 1.0 - _Vignette * saturate(r2);
-                col = pow(saturate(col * vig * _Exposure), _Gamma);
+                // カメラの色のくせ: 中央と端で色の倍率が違う。黒はレンズ内の散乱で少し浮く
+                float3 gain = max(lerp(_Tint.rgb, _TintEdge.rgb, min(r2, 1.4)), 0.05);
+                col = pow(saturate(col * vig * _Exposure * gain), _Gamma);
+                col = col * (1.0 - _Veil.rgb) + _Veil.rgb;
 
                 // --- センサノイズ ---
                 float n = hash(i.uv * 977.0 + _Seed) - 0.5;

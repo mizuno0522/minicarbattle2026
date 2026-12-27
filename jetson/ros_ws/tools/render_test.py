@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """合成カメラの投影＋矢印ボード描画をオフライン確認し、detectorに通す。"""
-import sys, math
-sys.path.insert(0, '/home/jetson/ros_ws/src/minicar_sim/scripts')
-sys.path.insert(0, '/home/jetson/ros_ws/src/minicar_perception/scripts')
+import os, sys, math
+ROOT = os.path.join(os.path.dirname(os.path.realpath(__file__)), '..')
+sys.path.insert(0, os.path.join(ROOT, 'src', 'minicar_sim', 'scripts'))
+sys.path.insert(0, os.path.join(ROOT, 'src', 'minicar_perception', 'scripts'))
 import numpy as np, cv2
 from course import default_course
 from arrow_detector import classify_arrow_color, _DIR_NAME
@@ -17,7 +18,7 @@ gate = None
 for name, lo, hi in course.gimmicks:
     if name == 'ARROW_GATE':
         s=(lo+hi)/2*course.total_length; idx=min(int(np.searchsorted(course.cum_len,s)),len(course.center)-1)
-        gate=np.array([course.center[idx][0], course.center[idx][1], 0.65])
+        gate=np.array([course.center[idx][0], course.center[idx][1], 0.50])   # LED の中心の高さ (規約 p.30)
 print("gate xyz:", gate)
 
 def basis(x,y,yaw):
@@ -31,7 +32,7 @@ def project(pts,x,y,yaw):
 
 def arrow_tex(d):
     tw,th=186,38; b=np.full((th,tw,3),12,np.uint8)
-    col=(255,255,0) if d==1 else (255,0,255)
+    col=(242,128,41) if d==1 else (242,41,107)   # 青 / 紫 (規約 p.30)
     if d==1: cv2.fillPoly(b,[np.array([[16,19],[60,3],[60,35]])],col); cv2.rectangle(b,(56,13),(tw-8,25),col,-1)
     else: cv2.fillPoly(b,[np.array([[tw-16,19],[tw-60,3],[tw-60,35]])],col); cv2.rectangle(b,(8,13),(tw-56,25),col,-1)
     return b
@@ -75,10 +76,11 @@ def detect(img):
     d,conf,_=classify_arrow_color(roi[y:y+bh,x:x+bw],sm)
     return f"{_DIR_NAME[d]} conf={conf:.2f} bbox=({bw}x{bh})"
 
-for d,dn in [(1,'LEFT/cyan'),(2,'RIGHT/magenta')]:
+for d,dn in [(1,'LEFT/blue'),(2,'RIGHT/purple')]:
     for dist in [2.2,1.5,0.9]:
         x=gate[0]+dist; y=gate[1]; yaw=math.pi  # gateの東, 西向き
         img=render(x,y,yaw,d)
-        cv2.imwrite(f'/home/jetson/ros_ws/scratchpad/cam_{dn.split("/")[0]}_{dist}.png',img)
+        os.makedirs(os.path.join(ROOT, 'scratchpad'), exist_ok=True)
+        cv2.imwrite(f'{ROOT}/scratchpad/cam_{dn.split("/")[0]}_{dist}.png',img)
         print(f"arrow={dn:14s} dist={dist}m -> detect: {detect(img)}")
 PY = None

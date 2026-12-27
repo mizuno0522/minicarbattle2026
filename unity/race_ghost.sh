@@ -28,9 +28,9 @@ kill_tree() { local c; for c in $(pgrep -P "$1" 2>/dev/null); do kill_tree "$c";
 trap 'cleanup; exit 0' INT TERM
 echo "青 (MPPI) の sim を PC で起動: ドメイン $D。相手はゴースト ($(basename $GHOST_CSV))"
 # Jetson の青スタックは自車位置を推定するので、初期位置 (sim_host と同じ start_offset_m) を Jetson 側でも渡す
-echo "  Jetson 側の引数: start_offset_m:=${BLUE_AHEAD_M:-2.047} start_lateral_m:=0.0 (sim_host と同じ値)"
+echo "  Jetson 側の引数: start_offset_m:=${BLUE_AHEAD_M:-1.987} start_lateral_m:=0.0 (sim_host と同じ値)"
 ROS_DOMAIN_ID=$D ros2 launch minicar_sim sim_host.launch.py race_physics:=true rviz:=false use_lidar:=true narrow_divider:=true arrow_dir:=center \
-  unity_player:=none use_camera:=true camera_backend:=unity start_offset_m:=${BLUE_AHEAD_M:-2.047} range_sensors:=${BLUE_RANGE:-all} rear_diag_tof:=${REAR_DIAG_TOF:-false} ${CAR_SIM_ARGS//+/ } > "$LOG/race2_blue.log" 2>&1 &
+  unity_player:=none use_camera:=true camera_backend:=unity start_offset_m:=${BLUE_AHEAD_M:-1.987} range_sensors:=${BLUE_RANGE:-all} rear_diag_tof:=${REAR_DIAG_TOF:-false} ${CAR_SIM_ARGS//+/ } > "$LOG/race2_blue.log" 2>&1 &
 PIDS+=($!)
 ROS_DOMAIN_ID=$D ros2 run minicar_sim ghost_replay.py "$GHOST_CSV" > "$LOG/race2_ghost.log" 2>&1 &
 PIDS+=($!)

@@ -25,12 +25,14 @@ namespace Minicar
 
         class Shell
         {
-            public const int K = 6;                 // 1 区間の分割
+            public const int K = 12;                // 1 区間の分割
             public const int Segs = 7;              // 2 次ベジェの本数 (制御点 9 個)
             public const int NU = Segs * K + 1;     // 半断面の点の数
             public float Scale;                     // 実車 m → 模型
             public float[] Axles;                   // 車軸の z [m]
             public float ArchR, ArchY, WellX;       // アーチの半径・中心の高さ (= タイヤの半径)・ホイールハウスの内壁
+            /// 制御点ごとの角の鋭さ (1 = なめらかな曲線、小さいほど制御点の近くだけで曲がり、間は平ら)。null = すべて 1
+            public float[] Sharp;
             public float WidthGain = 1f;            // 幅の合わせ (曲線は制御点の内側を通るので、実車の全幅になるよう少し広げる)
             readonly float[][] m_S;                 // 断面
             readonly float[][] m_T;                 // 補間の傾き
@@ -115,6 +117,7 @@ namespace Minicar
                 Vector2 L = Vector2.Lerp(a, b, Mathf.Clamp01((ya - a.y) / Mathf.Max(1e-5f, b.y - a.y)));
                 // 縁の点の番号はアーチの中で一定 (Lip) にする。輪ごとに変わると縁がぎざぎざになる
                 // 縁から肩まで: 元の曲線を長さで取り直す
+                var m_Up = new Vector2[NU]; var m_Well = new Vector2[5];      // 並列に呼ばれるので、そのつど作る
                 int nUp = 0;
                 m_Up[nUp++] = L;
                 for (int i = i1; i <= 5 * K; i++) m_Up[nUp++] = p[i];
@@ -144,11 +147,9 @@ namespace Minicar
                     dst[i] = Vector2.Lerp(src[seg], src[seg + 1], len < 1e-6f ? 0f : Mathf.Clamp01((d - acc) / len));
                 }
             }
-            readonly Vector2[] m_Up = new Vector2[NU];
-            readonly Vector2[] m_Well = new Vector2[5];
 
             /// 制御点 → 半断面の点 (NU 個)
-            public static void Profile(Vector2[] c, Vector2[] p)
+            public void Profile(Vector2[] c, Vector2[] p)
             {
                 for (int s = 0; s < Segs; s++)
                 {
@@ -157,8 +158,17 @@ namespace Minicar
                     Vector2 e = s == Segs - 1 ? c[8] : (c[s + 1] + c[s + 2]) * 0.5f;
                     for (int i = 0; i < K; i++)
                     {
-                        float t = i / (float)K, q = 1f - t;
-                        p[s * K + i] = q * q * a + 2f * q * t * b + t * t * e;
+                        float t = i / (float)K, sh = Sharp == null ? 1f : Sharp[s];
+                        Vector2 a1 = Vector2.Lerp(b, a, sh), e1 = Vector2.Lerp(b, e, sh);
+                        if (sh < 0.999f)
+                        {
+                            // 前 1/3 は平ら、中の 1/3 で曲がり、後ろの 1/3 は平ら
+                            if (t < 1f / 3f) { p[s * K + i] = Vector2.Lerp(a, a1, t * 3f); continue; }
+                            if (t > 2f / 3f) { p[s * K + i] = Vector2.Lerp(e1, e, t * 3f - 2f); continue; }
+                            t = t * 3f - 1f;
+                        }
+                        float q = 1f - t;
+                        p[s * K + i] = q * q * a1 + 2f * q * t * b + t * t * e1;
                     }
                 }
                 p[NU - 1] = c[8];
@@ -244,30 +254,41 @@ namespace Minicar
             public void BuildTextures(ShellPaint paint, int w, int h, out Texture2D albedo, out Texture2D gloss)
             {
                 var ca = new Color32[w * h]; var cg = new Color32[w * h];
-                var c = new Vector2[9]; var p = new Vector2[NU];
-                int j = 0, nr = RingZ.Count;
-                for (int ix = 0; ix < w; ix++)
+                int nr = RingZ.Count;
+                // 1 点を 2×2 に分けて塗り、平均する (文字や塗り分けの縁をなめらかに)。列ごとに並列
+                System.Threading.Tasks.Parallel.For(0, w, ix =>
                 {
-                    float U = (ix + 0.5f) / w;
-                    while (j < nr - 2 && U > RingU[j + 1]) j++;
-                    float t = Mathf.Clamp01((U - RingU[j]) / Mathf.Max(1e-6f, RingU[j + 1] - RingU[j]));
-                    float f = Mathf.Lerp(RingF[j], RingF[j + 1], t), pos = Mathf.Lerp(RingPos[j], RingPos[j + 1], t);
-                    // アーチの端 (断面が不連続) をまたぐ所は近い方の輪で評価する
-                    float ze = Mathf.Abs(RingZ[j + 1] - RingZ[j]) < 0.003f ? (t < 0.5f ? RingZ[j] : RingZ[j + 1]) : Mathf.Lerp(RingZ[j], RingZ[j + 1], t);
-                    Section(ze, f, c, p, out int lip);
+                    var c = new Vector2[9]; var p = new Vector2[NU];
+                    var acc = new float[h * 6];
+                    for (int sx = 0; sx < 2; sx++)
+                    {
+                        float U = (ix + 0.25f + 0.5f * sx) / w;
+                        int j = 0; while (j < nr - 2 && U > RingU[j + 1]) j++;
+                        float t = Mathf.Clamp01((U - RingU[j]) / Mathf.Max(1e-6f, RingU[j + 1] - RingU[j]));
+                        float f = Mathf.Lerp(RingF[j], RingF[j + 1], t), pos = Mathf.Lerp(RingPos[j], RingPos[j + 1], t);
+                        // アーチの端 (断面が不連続) をまたぐ所は近い方の輪で評価する
+                        float ze = Mathf.Abs(RingZ[j + 1] - RingZ[j]) < 0.003f ? (t < 0.5f ? RingZ[j] : RingZ[j + 1]) : Mathf.Lerp(RingZ[j], RingZ[j + 1], t);
+                        Section(ze, f, c, p, out int lip);
+                        for (int iy = 0; iy < h; iy++)
+                            for (int sy = 0; sy < 2; sy++)
+                            {
+                                float vv = Mathf.Clamp01((iy - 0.25f + 0.5f * sy) / (h - 1)), sgn = vv <= 0.5f ? 1f : -1f;       // 絵の下半分 = 右 (x > 0)、上半分 = 左
+                                float v = (vv <= 0.5f ? vv : 1f - vv) * 2f * (NU - 1);
+                                int i0 = Mathf.Min(NU - 2, (int)v);
+                                Vector2 q = Vector2.Lerp(p[i0], p[i0 + 1], v - i0);
+                                Color32 col; float metal, smooth;
+                                if (v < lip - 0.6f) { col = new Color32(9, 9, 9, 255); metal = 0f; smooth = 0.1f; }     // ホイールハウスの中
+                                else paint(pos, sgn * q.x, q.y, v / K, out col, out metal, out smooth);
+                                int o = iy * 6; acc[o] += col.r; acc[o + 1] += col.g; acc[o + 2] += col.b; acc[o + 3] += metal; acc[o + 4] += smooth;
+                            }
+                    }
                     for (int iy = 0; iy < h; iy++)
                     {
-                        float vv = iy / (float)(h - 1), sgn = vv <= 0.5f ? 1f : -1f;       // 絵の下半分 = 右 (x > 0)、上半分 = 左
-                        float v = (vv <= 0.5f ? vv : 1f - vv) * 2f * (NU - 1);
-                        int i0 = Mathf.Min(NU - 2, (int)v);
-                        Vector2 q = Vector2.Lerp(p[i0], p[i0 + 1], v - i0);
-                        Color32 col; float metal, smooth;
-                        if (v < lip - 0.6f) { col = new Color32(9, 9, 9, 255); metal = 0f; smooth = 0.1f; }     // ホイールハウスの中
-                        else paint(pos, sgn * q.x, q.y, v / K, out col, out metal, out smooth);
-                        ca[iy * w + ix] = col;
-                        cg[iy * w + ix] = new Color32((byte)(metal * 255f), 255, 0, (byte)(smooth * 255f));    // G = 255: HDRP のマスクでは AO (遮りなし)
+                        int o = iy * 6;
+                        ca[iy * w + ix] = new Color32((byte)(acc[o] / 4f), (byte)(acc[o + 1] / 4f), (byte)(acc[o + 2] / 4f), 255);
+                        cg[iy * w + ix] = new Color32((byte)(acc[o + 3] / 4f * 255f), 255, 0, (byte)(acc[o + 4] / 4f * 255f));    // G = 255: HDRP のマスクでは AO (遮りなし)
                     }
-                }
+                });
                 albedo = new Texture2D(w, h, TextureFormat.RGBA32, true) { wrapMode = TextureWrapMode.Clamp, anisoLevel = 8 };
                 albedo.SetPixels32(ca); albedo.Apply(true);
                 gloss = new Texture2D(w, h, TextureFormat.RGBA32, true, true) { wrapMode = TextureWrapMode.Clamp, anisoLevel = 8 };
@@ -385,6 +406,7 @@ namespace Minicar
             {
                 case CarStyle.Roadster: k = kNdScale; tireR = 0.300f; tireW = 0.205f; side = 0.865f; break;     // 195/50R16
                 case CarStyle.B787: k = kB787Scale; tireR = 0.335f; tireW = 0.320f; side = 0.990f; break;       // 前後の平均
+                case CarStyle.Ae86: k = kAe86Scale; tireR = 0.292f; tireW = 0.195f; side = 0.812f; break;       // 185/60R14
                 default: k = kRx7Scale; tireR = 0.315f; tireW = 0.245f; side = 0.875f; break;                    // 225/50R16
             }
         }
@@ -395,153 +417,124 @@ namespace Minicar
         static readonly float[][] kRx7Sections =
         {
             //   z      yb     wb     w2     y2     w3     y3     w4     y4     w5     y5     w6     y6     y7
-            St(-1.000f,  0.360f,  0.360f,  0.440f,  0.420f,  0.480f,  0.580f,  0.460f,  0.730f,  0.400f,  0.785f,  0.220f,  0.800f,  0.805f),   // 尾端
-            St(-0.940f,  0.292f,  0.467f,  0.581f,  0.361f,  0.614f,  0.580f,  0.590f,  0.769f,  0.493f,  0.834f,  0.266f,  0.854f,  0.859f),
-            St(-0.770f,  0.230f,  0.617f,  0.727f,  0.310f,  0.749f,  0.560f,  0.719f,  0.830f,  0.608f,  0.890f,  0.353f,  0.900f,  0.900f),
-            St(-0.440f,  0.160f,  0.697f,  0.810f,  0.260f,  0.829f,  0.540f,  0.801f,  0.865f,  0.659f,  0.915f,  0.408f,  0.923f,  0.923f),   // ハッチのガラスの下端
-            St( 0.000f,  0.150f,  0.736f,  0.865f,  0.250f,  0.880f,  0.540f,  0.845f,  0.880f,  0.686f,  0.935f,  0.499f,  1.089f,  1.107f),   // 後軸 (後フェンダーの張り)
-            St( 0.350f,  0.140f,  0.736f,  0.855f,  0.240f,  0.865f,  0.520f,  0.820f,  0.875f,  0.696f,  0.915f,  0.538f,  1.178f,  1.198f),   // 屋根の後端
-            St( 0.750f,  0.140f,  0.756f,  0.832f,  0.240f,  0.838f,  0.500f,  0.792f,  0.860f,  0.715f,  0.895f,  0.556f,  1.214f,  1.239f),   // 屋根の頂点
-            St( 1.150f,  0.140f,  0.760f,  0.832f,  0.240f,  0.838f,  0.500f,  0.791f,  0.850f,  0.724f,  0.886f,  0.548f,  1.202f,  1.224f),   // 屋根の前端
-            St( 1.350f,  0.140f,  0.769f,  0.842f,  0.240f,  0.847f,  0.500f,  0.802f,  0.847f,  0.735f,  0.880f,  0.582f,  1.124f,  1.145f),
-            St( 1.550f,  0.140f,  0.777f,  0.851f,  0.240f,  0.856f,  0.500f,  0.815f,  0.845f,  0.747f,  0.874f,  0.612f,  1.018f,  1.037f),   // 前窓の中ほど
-            St( 1.750f,  0.140f,  0.782f,  0.861f,  0.240f,  0.866f,  0.500f,  0.828f,  0.842f,  0.758f,  0.867f,  0.512f,  0.912f,  0.920f),
-            St( 1.900f,  0.140f,  0.778f,  0.864f,  0.240f,  0.869f,  0.500f,  0.833f,  0.839f,  0.756f,  0.857f,  0.457f,  0.847f,  0.847f),   // カウル
-            St( 2.150f,  0.140f,  0.752f,  0.869f,  0.240f,  0.878f,  0.499f,  0.843f,  0.818f,  0.673f,  0.800f,  0.428f,  0.766f,  0.761f),
-            St( 2.425f,  0.140f,  0.746f,  0.866f,  0.240f,  0.882f,  0.512f,  0.841f,  0.810f,  0.645f,  0.775f,  0.403f,  0.730f,  0.725f),   // 前軸 (フェンダーの峰がボンネットより高い)
-            St( 2.800f,  0.159f,  0.709f,  0.828f,  0.259f,  0.842f,  0.478f,  0.798f,  0.725f,  0.630f,  0.704f,  0.375f,  0.678f,  0.678f),
-            St( 2.980f,  0.169f,  0.675f,  0.776f,  0.269f,  0.786f,  0.455f,  0.742f,  0.648f,  0.579f,  0.642f,  0.330f,  0.631f,  0.631f),
-            St( 3.120f,  0.187f,  0.568f,  0.659f,  0.279f,  0.673f,  0.423f,  0.628f,  0.560f,  0.487f,  0.559f,  0.274f,  0.554f,  0.554f),
-            St( 3.225f,  0.230f,  0.380f,  0.450f,  0.300f,  0.470f,  0.400f,  0.430f,  0.485f,  0.330f,  0.490f,  0.180f,  0.490f,  0.490f),   // ノーズ
+            St(-0.990f, 0.360f, 0.450f, 0.560f, 0.420f, 0.600f, 0.580f, 0.575f, 0.750f, 0.500f, 0.835f, 0.280f, 0.852f, 0.855f),
+            St(-0.940f, 0.292f, 0.520f, 0.650f, 0.361f, 0.682f, 0.580f, 0.655f, 0.800f, 0.560f, 0.868f, 0.300f, 0.880f, 0.884f),
+            St(-0.770f, 0.230f, 0.640f, 0.755f, 0.310f, 0.778f, 0.560f, 0.748f, 0.848f, 0.640f, 0.902f, 0.360f, 0.908f, 0.910f),
+            St(-0.440f, 0.160f, 0.700f, 0.825f, 0.260f, 0.845f, 0.540f, 0.815f, 0.878f, 0.670f, 0.930f, 0.430f, 0.945f, 0.950f),
+            St(0.000f, 0.150f, 0.736f, 0.865f, 0.250f, 0.880f, 0.540f, 0.848f, 0.885f, 0.690f, 0.940f, 0.520f, 1.080f, 1.105f),
+            St(0.350f, 0.140f, 0.736f, 0.858f, 0.240f, 0.868f, 0.520f, 0.825f, 0.875f, 0.700f, 0.915f, 0.550f, 1.175f, 1.200f),
+            St(0.750f, 0.140f, 0.756f, 0.836f, 0.240f, 0.842f, 0.500f, 0.800f, 0.860f, 0.715f, 0.893f, 0.560f, 1.206f, 1.230f),
+            St(1.150f, 0.140f, 0.760f, 0.834f, 0.240f, 0.840f, 0.500f, 0.797f, 0.850f, 0.724f, 0.884f, 0.552f, 1.190f, 1.215f),
+            St(1.350f, 0.140f, 0.769f, 0.842f, 0.240f, 0.847f, 0.500f, 0.804f, 0.847f, 0.735f, 0.878f, 0.584f, 1.115f, 1.140f),
+            St(1.550f, 0.140f, 0.777f, 0.851f, 0.240f, 0.856f, 0.500f, 0.816f, 0.845f, 0.747f, 0.873f, 0.612f, 1.012f, 1.035f),
+            St(1.750f, 0.140f, 0.782f, 0.861f, 0.240f, 0.866f, 0.500f, 0.829f, 0.843f, 0.755f, 0.870f, 0.560f, 0.910f, 0.922f),
+            St(1.900f, 0.140f, 0.778f, 0.864f, 0.240f, 0.870f, 0.500f, 0.834f, 0.841f, 0.740f, 0.866f, 0.470f, 0.842f, 0.850f),
+            St(2.150f, 0.140f, 0.752f, 0.869f, 0.240f, 0.878f, 0.499f, 0.842f, 0.825f, 0.710f, 0.852f, 0.430f, 0.768f, 0.785f),
+            St(2.425f, 0.140f, 0.746f, 0.866f, 0.240f, 0.882f, 0.512f, 0.840f, 0.800f, 0.695f, 0.828f, 0.420f, 0.722f, 0.742f),
+            St(2.800f, 0.159f, 0.709f, 0.828f, 0.259f, 0.842f, 0.478f, 0.796f, 0.708f, 0.650f, 0.738f, 0.390f, 0.655f, 0.668f),
+            St(2.980f, 0.169f, 0.675f, 0.776f, 0.269f, 0.786f, 0.455f, 0.738f, 0.635f, 0.590f, 0.658f, 0.340f, 0.606f, 0.612f),
+            St(3.120f, 0.187f, 0.568f, 0.659f, 0.279f, 0.673f, 0.423f, 0.628f, 0.555f, 0.490f, 0.568f, 0.274f, 0.546f, 0.548f),
+            St(3.215f, 0.230f, 0.380f, 0.450f, 0.300f, 0.470f, 0.400f, 0.430f, 0.485f, 0.330f, 0.490f, 0.180f, 0.490f, 0.490f),
         };
 
         static bool In(float v, float a, float b) => v >= a && v <= b;
 
-        /// RX-7 の塗り分け (実車の m。x は右が正、u は断面上の位置 0〜7: 5.5〜6.4 が側面の窓、6.6〜7 が上面)
-        // 断面を 4 面図に合わせて前後へ動かしたので、塗り分けの z は「動かす前の位置」に直してから判定する
-        // (窓・ライト・合わせ目の数値は動かす前のまま使える)。CarModel の部品の位置と tools/preview_circuit.py も同じ写し替え
-        static readonly float[] kRx7ZNew = { -1.000f, 0f, 0.75f, 1.15f, 1.90f, 2.25f, 2.425f, 3.225f };
-        static readonly float[] kRx7ZOld = { -0.907f, 0f, 0.75f, 1.03f, 1.78f, 2.20f, 2.425f, 3.302f };
-        static float Rx7PaintZ(float z)
-        {
-            int n = kRx7ZNew.Length;
-            if (z <= kRx7ZNew[0]) return kRx7ZOld[0] + (z - kRx7ZNew[0]);
-            for (int i = 1; i < n; i++)
-                if (z <= kRx7ZNew[i])
-                    return Mathf.Lerp(kRx7ZOld[i - 1], kRx7ZOld[i], (z - kRx7ZNew[i - 1]) / (kRx7ZNew[i] - kRx7ZNew[i - 1]));
-            return kRx7ZOld[n - 1] + (z - kRx7ZNew[n - 1]);
-        }
+        /// 角の丸い四角 (スーパー楕円) の中心からの遠さ。1 = 縁
+        static float Oval(float dx, float dy, float a, float b, float n) =>
+            Mathf.Pow(Mathf.Pow(Mathf.Abs(dx / a), n) + Mathf.Pow(Mathf.Abs(dy / b), n), 1f / n);
 
+        /// RX-7 の塗り分け (実車の m。z は後軸が 0、u は断面上の位置 0〜7)。形と色の位置は実車の写真から
         static void PaintRx7(float z, float x, float y, float u, out Color32 col, out float metal, out float smooth)
         {
-            float zn = z;            // いまの位置 (横の窓とピラーは 4 面図の側面の形をそのまま使う)
-            z = Rx7PaintZ(z);
-            x = Mathf.Abs(x);        // 左右対称
-            var yellow = new Color32(250, 196, 10, 255);
-            var black = new Color32(12, 12, 13, 255);
-            var glass = new Color32(10, 13, 18, 255);
-            var seam = new Color32(70, 52, 6, 255);
-            col = yellow; metal = 0.25f; smooth = 0.80f;
-            bool top = u > 6.55f, side = In(u, 2.6f, 5.4f);
+            x = Mathf.Abs(x);
+            var black = new Color32(12, 12, 13, 255); var dark = new Color32(5, 5, 6, 255); var glass = new Color32(26, 33, 40, 255);
+            var amber = new Color32(240, 112, 14, 255); var seam = new Color32(92, 70, 6, 255);
+            col = new Color32(255, 203, 4, 255); metal = 0f; smooth = 0.86f;
+            bool side = In(u, 2.2f, 5.4f);
 
-            // ---- 窓 (ガラスと黒い縁)
-            // 横の窓とピラー: 4 面図の側面を目盛りつきで読んだ形を、横から見た位置 (zn = 前後、y = 高さ) でそのまま塗る。
-            //   ドアの窓: 下の縁はベルトライン (後ろ 0.868 → 前 0.843)、上の縁は 1.14 (その上に車体色の屋根の縁が残る)。
-            //             前の縁は A ピラーと平行に後ろへ倒れ (下の角 zn 1.313 → 上の角 1.06)、前窓との間は車体色の A ピラー。
-            //             後ろの縁は下 0.42 → 上 0.585 へ前に流れる
-            //   B ピラー: 窓の後ろ下の角にはまる黒い三角の飾り板 (zn 0.52 より後ろ・高さ 1.05 まで)
-            //   その後ろは車体色の太い C ピラー。ハッチのガラスは屋根から横へ回り込み、前の縁は (0.30, 1.17) → (0.02, 0.935) の斜めの線
-            bool flank = In(u, 5.2f, 6.50f);
-            float belt = 0.868f - (zn - 0.42f) * 0.028f;
-            float rearEdge = y < 1.064f ? 0.42f + (y - 0.882f) * 0.516f : 0.514f + (y - 1.064f) * 0.934f;
-            float frontEdge = 1.313f - (y - 0.843f) * 0.891f;
-            bool gSide = flank && In(y, belt, 1.14f) && In(zn, rearEdge, frontEdge);
-            bool bPillar = gSide && zn < 0.52f && y < 1.05f;
-            float sideIn = gSide ? Mathf.Min(Mathf.Min(y - belt, 1.14f - y), Mathf.Min(zn - rearEdge, frontEdge - zn)) : 0f;     // 縁からの距離
-            bool gHatchSide = In(u, 5.6f, 6.50f) && In(zn, -0.47f, 0.02f + (y - 0.935f) * 1.19f) && y > 0.925f + (zn + 0.47f) * 0.02f;
-            // 前窓: 下の縁 (カウル) は中央が前へ張り出す弧。ハッチのガラス: 角の丸い大きな 1 枚が、後ろ寄りでは横 (屋根の縁の下) まで回り込む
-            float cowl = 1.75f - 0.09f * (x / 0.60f) * (x / 0.60f);
-            bool gFront = u > 6.50f && In(z, 1.06f, cowl);
-            float hz = (z + 0.04f) / 0.38f, hx = x / 0.62f;
-            bool gRear = (u > 6.50f && hz * hz * hz * hz + hx * hx * hx * hx < 1f) || gHatchSide;
-            if (gSide || gFront || gRear)
+            // ---- 横の窓: 前は窓柱に沿ってまっすぐ、上と後ろは丸く閉じる。後ろの端は黒い飾り板
+            float belt = 0.872f - (z - 0.42f) * 0.022f, front = 1.42f - (y - 0.85f) * 0.95f;
+            if (In(u, 5.2f, 6.62f) && y > belt && z < front && In(z, 0.30f, 1.45f))
             {
-                float he = Mathf.Pow(hz * hz * hz * hz + hx * hx * hx * hx, 0.25f);
-                bool edge = gSide ? (bPillar || sideIn < 0.014f)
-                          : gFront ? (u < 6.515f || z < 1.075f || z > cowl - 0.015f)
-                          : (u > 6.50f ? he > 0.94f : false);
-                // ガラスは少し青みのある濃い色 (真っ黒にすると、黒い B ピラーや窓の縁と見分けがつかない)
-                col = edge ? black : new Color32(30, 40, 52, 255); metal = 0f; smooth = edge ? (bPillar ? 0.20f : 0.45f) : 0.96f;
-                // B ピラーの飾り板とドアの窓の間に、窓の縁の細い線 (ゴム) が 1 本見える
-                if (gSide && !bPillar && zn < 0.532f && y < 1.05f) { col = new Color32(70, 72, 76, 255); smooth = 0.5f; }
-                return;
-            }
-
-            // ---- 黒い樹脂: 前のリップ・後ろの下まわり
-            if ((z > 2.60f && y < 0.20f) || (z < -0.55f && y < 0.27f && x < 0.66f) || (In(z, 0.40f, 2.05f) && y < 0.165f))
-            { col = black; metal = 0f; smooth = 0.35f; return; }
-
-            // ---- ボンネット: 黒いカーボン (排熱口つき)。前の角に固定式の細いライト (スモークのカバー)
-            float bz = (z - 2.435f) / 0.645f, bx = x / 0.665f;
-            if (u > 5.0f && bz * bz * bz * bz + bx * bx * bx * bx < 1f)
-            {
-                bool lamp = In(z, 2.86f, 3.07f) && In(x, 0.36f, 0.645f);
-                bool vent = (In(z, 2.20f, 2.42f) && In(x, 0.14f, 0.44f)) || (In(z, 2.52f, 2.66f) && In(x, 0.20f, 0.46f));
-                col = lamp ? new Color32(40, 43, 46, 255) : vent ? new Color32(4, 4, 5, 255) : new Color32(13, 13, 14, 255);
-                metal = lamp ? 0.2f : 0f; smooth = lamp ? 0.96f : vent ? 0.15f : 0.55f;      // カーボンは空を強く映さない程度のつや
-                if (lamp && In(z, 2.93f, 3.01f) && (In(x, 0.42f, 0.49f) || In(x, 0.52f, 0.59f))) col = new Color32(200, 204, 205, 255);     // 中の丸いランプ 2 つ
-                return;
-            }
-            // ---- バンパー: 中央の大きな開口・両脇のダクト・オレンジのウインカー
-            if (z > 3.15f)
-            {
-                if ((x < 0.36f && In(y, 0.215f, 0.335f)) || (In(x, 0.44f, 0.56f) && In(y, 0.235f, 0.32f)))
-                { col = black; metal = 0f; smooth = 0.25f; return; }
-            }
-            if (z > 3.15f && In(x, 0.36f, 0.52f) && In(y, 0.385f, 0.42f)) { col = new Color32(240, 120, 20, 255); metal = 0f; smooth = 0.9f; return; }
-            // ---- 尾端: スモークの帯と丸 3 灯 (外 2 つが赤、内がバック灯)
-            if (z < -0.84f && In(y, 0.625f, 0.765f) && x < 0.70f)
-            {
-                col = new Color32(22, 8, 8, 255); metal = 0f; smooth = 0.92f;
-                for (int k = 0; k < 3; k++)
+                float e = z < 0.86f ? Oval(0.86f - z, y - belt, 0.50f, 1.135f - belt, 2.3f) : (y - belt) / (1.135f - belt);
+                if (e < 1f)
                 {
-                    float dx = x - (0.27f + 0.17f * k), dy = y - 0.695f, r = Mathf.Sqrt(dx * dx + dy * dy);
-                    if (r < 0.062f) col = k == 0 ? new Color32(225, 220, 210, 255) : (r < 0.030f ? new Color32(120, 6, 8, 255) : new Color32(205, 12, 14, 255));
+                    bool rim = e > 0.93f || y - belt < 0.014f || front - z < 0.018f, plate = z < 0.50f;
+                    col = rim || plate ? black : glass; smooth = rim ? 0.4f : plate ? 0.55f : 0.97f; return;
                 }
-                return;
             }
-
-            // ---- パネルの合わせ目 (幅 8 mm の濃い線)
-            const float lw = 0.004f;
-            bool s = false;
-            if (side && In(y, 0.17f, 0.90f) && (Mathf.Abs(z - 1.63f) < lw || Mathf.Abs(z - 0.50f) < lw)) s = true;       // ドアの前後
-            if (side && In(z, 0.50f, 1.63f) && Mathf.Abs(y - 0.185f) < lw) s = true;                                       // ドアの下
-            if (side && In(y, 0.17f, 0.50f) && (Mathf.Abs(z - 2.92f) < lw || Mathf.Abs(z + 0.52f) < lw)) s = true;       // 前後バンパーの継ぎ目
-            if (u > 5.0f && z > 1.80f)
+            // ---- 前の窓・後ろの大きな丸いガラス
+            float cowl = 1.86f - 0.10f * (x / 0.6f) * (x / 0.6f);
+            if (u > 6.50f && In(z, 1.165f, cowl))
             {
-                if (In(x, 0.33f, 0.60f) && In(z, 2.80f, 3.02f) && (Mathf.Abs(x - 0.33f) < lw || Mathf.Abs(x - 0.60f) < lw || Mathf.Abs(z - 2.80f) < lw || Mathf.Abs(z - 3.02f) < lw)) s = true;   // リトラクタブルライトのふた
+                bool rim = u < 6.53f || z < 1.185f || z > cowl - 0.022f; col = rim ? black : glass; smooth = rim ? 0.4f : 0.97f; return;
             }
-            if (top && z < -0.42f && (Mathf.Abs(z + 0.62f) < lw && x < 0.70f)) s = true;                                   // ハッチの下端
-            if (side && In(z, 0.60f, 0.74f) && In(y, 0.795f, 0.825f)) { col = black; metal = 0f; smooth = 0.5f; return; } // ドアハンドル
-            if (side && In(z, 2.02f, 2.10f) && In(y, 0.60f, 0.635f)) { col = new Color32(240, 140, 20, 255); metal = 0f; smooth = 0.9f; return; }   // サイドマーカー
-            if (s) { col = seam; metal = 0f; smooth = 0.4f; }
+            float h = Oval(z + 0.06f, x, 0.43f, 0.60f + 0.12f * z, 2.8f);
+            if (u > 5.9f && h < 1f) { bool rim = h > 0.93f; col = rim ? black : glass; smooth = rim ? 0.5f : 0.97f; return; }
+
+            // ---- 黒い樹脂: 前のリップ・車体の下・後ろの下まわり
+            if ((z > 2.62f && y < 0.215f) || (z < -0.60f && y < 0.30f && x < 0.60f) || (In(z, 0.40f, 2.05f) && y < 0.165f)) { col = black; smooth = 0.35f; return; }
+
+            // ---- 前の面: 横長の口、両脇の小さな口、丸い橙の灯り
+            if (z > 2.95f)
+            {
+                if (Oval(x, y - 0.315f, 0.37f, 0.062f, 3.5f) < 1f || (z > 3.0f && Oval(x - 0.515f, y - 0.290f, 0.085f, 0.030f, 3f) < 1f)) { col = dark; smooth = 0.2f; return; }
+                float l = Oval(x - 0.475f, y - 0.425f, 0.115f, 0.036f, 2.4f);
+                if (l < 1f) { col = l > 0.86f ? black : amber; smooth = 0.95f; return; }
+            }
+            if (side && z > 2.80f && x > 0.62f && Oval(z - 2.90f, y - 0.430f, 0.075f, 0.026f, 2.4f) < 1f) { col = amber; smooth = 0.93f; return; }
+            if (side && Oval(z - 2.00f, y - 0.655f, 0.040f, 0.018f, 2.2f) < 1f) { col = amber; smooth = 0.93f; return; }
+            // ---- 後ろの面: 端の丸い黒い帯の中に丸い灯り。その下に番号板
+            if (z < -0.72f && y > 0.60f)
+            {
+                if (Oval(x, y - 0.715f, 0.700f, 0.082f, 4f) < 1f)
+                {
+                    col = new Color32(16, 8, 9, 255); smooth = 0.95f;
+                    for (int i = 0; i < 3; i++)
+                    {
+                        float r = Oval(x - (0.315f + 0.135f * i), y - 0.715f, 0.055f, 0.055f, 2f);
+                        if (r < 1f) col = i == 0 ? new Color32(214, 210, 200, 255) : r < 0.45f ? new Color32(110, 6, 8, 255) : new Color32(205, 12, 14, 255);
+                    }
+                    return;
+                }
+            }
+            if (z < -0.90f && x < 0.170f && In(y, 0.440f, 0.600f)) { bool e = x > 0.163f || y < 0.446f || y > 0.594f; col = e ? black : new Color32(236, 236, 230, 255); smooth = 0.5f; return; }
+            if (side && z < -0.55f && Oval(z + 0.68f, y - 0.500f, 0.065f, 0.020f, 2.4f) < 1f) { col = new Color32(180, 10, 12, 255); smooth = 0.93f; return; }
+
+            // ---- 前輪の後ろのくぼんだ通風口
+            if (side && Oval(z - (1.90f - (y - 0.40f) * 0.10f), y - 0.385f, 0.045f, 0.125f, 3f) < 1f) { col = new Color32(84, 64, 4, 255); smooth = 0.4f; return; }
+
+            // ---- 合わせ目: 扉 (後ろは丸く下りる)・ボンネット・格納式ライトのふた・ハッチ
+            const float lw = 0.0045f; bool s = false;
+            float dr = 0.36f + 0.30f * Mathf.Pow(Mathf.Clamp01((0.87f - y) / 0.69f), 2.2f);
+            if (side && In(y, 0.18f, 0.885f) && (Mathf.Abs(z - 1.70f) < lw || Mathf.Abs(z - dr) < lw * 1.3f)) s = true;
+            if (side && In(z, 0.66f, 1.70f) && Mathf.Abs(y - 0.182f) < lw) s = true;
+            if (u > 4.6f && In(z, 1.90f, 3.03f))
+            {
+                if (z < 2.66f && Mathf.Abs(x - 0.655f) < lw) s = true;
+                if (x < 0.31f && Mathf.Abs(z - 3.02f) < lw) s = true;
+                float o = Oval(x - 0.485f, z - 2.835f, 0.155f, 0.150f, 3.2f);
+                if (Mathf.Abs(o - 1f) < 0.028f) s = true;
+            }
+            if (u > 5.4f && z < -0.55f && Mathf.Abs(z + 0.80f) < lw) s = true;
+            if (side && In(z, 0.50f, 0.53f) && In(y, 0.80f, 0.86f)) { col = black; smooth = 0.5f; return; }      // 窓の後ろの縦の取っ手
+            if (s) { col = seam; smooth = 0.3f; }
         }
 
         void BuildRx7(Transform hull, bool withMast, MatFn Mat, Material black, Material glass,
                       Material lamp, Material tail, Material alu, Material lit)
         {
             float k = kRx7Scale;
-            var shell = new Shell(kRx7Sections, k, new[] { 0f, 2.425f }, 0.365f, TireRadius / k, 0.60f) { WidthGain = 1.760f / 1.752f };   // 全幅 1,760 mm
+            var shell = new Shell(kRx7Sections, k, new[] { 0f, 2.425f }, 0.365f, TireRadius / k, 0.60f) { WidthGain = 1.760f / 1.752f, Sharp = new[] { 1f, 0.8f, 1f, 1f, 0.8f, 0.62f, 0.62f } };   // 全幅 1,760 mm
             AddShell(hull, shell, PaintRx7, lit);
-            var yellow = Paint(Mat(new Color(0.97f, 0.745f, 0.055f), 0.80f, 0.25f));
-            // 前のリップ (黒い板が前へ張り出す)
-            Cube("FrontLip", hull, new Vector3(0f, 0.185f * k, 3.06f * k), new Vector3(1.30f * k, 0.03f * k, 0.32f * k), black);
-            // GT ウイング: 高い位置の黄色い翼と翼端板、黒い脚 2 本
-            Cube("WingPlate", hull, new Vector3(0f, 1.20f * k, -0.88f * k), new Vector3(1.50f * k, 0.03f * k, 0.25f * k), yellow, -6f);
+            var yellow = Paint(Mat(new Color(1f, 0.796f, 0.016f), 0.86f, 0f));
+            Cube("FrontLip", hull, new Vector3(0f, 0.180f * k, 3.03f * k), new Vector3(0.95f * k, 0.028f * k, 0.32f * k), black);
+            // 純正と同じ低い羽根: 中央は平ら、両端は下がって車体につながる
+            Cube("WingPlate", hull, new Vector3(0f, 1.015f * k, -0.90f * k), new Vector3(0.86f * k, 0.030f * k, 0.17f * k), yellow, -5f);
             foreach (float sx in new[] { -1f, 1f })
             {
-                Cube("WingEnd", hull, new Vector3(sx * 0.75f * k, 1.17f * k, -0.88f * k), new Vector3(0.02f * k, 0.16f * k, 0.30f * k), yellow);
-                Cube("WingStay", hull, new Vector3(sx * 0.44f * k, 1.04f * k, -0.82f * k), new Vector3(0.025f * k, 0.32f * k, 0.09f * k), black, -18f);
+                var we = Cube("WingEnd", hull, new Vector3(sx * 0.535f * k, 0.955f * k, -0.885f * k), new Vector3(0.265f * k, 0.030f * k, 0.165f * k), yellow);
+                we.localRotation = Quaternion.Euler(-5f, 0f, -sx * 27f);
                 // ドアミラー
                 var mir = Prim(PrimitiveType.Sphere, "Mirror", hull, yellow);
                 // 4 面図: ドアの前の端から後ろへ流れる、車体と同じ色の平たいミラー
@@ -711,120 +704,139 @@ namespace Minicar
         static readonly float[][] kB787Sections =
         {
             //   z      yb     wb     w2     y2     w3     y3     w4     y4     w5     y5     w6     y6     y7
-            St(-1.132f, 0.200f, 0.800f, 0.930f, 0.260f, 0.960f, 0.400f, 0.950f, 0.560f, 0.860f, 0.600f, 0.400f, 0.600f, 0.600f),   // 尾端
-            St(-1.000f, 0.10f, 0.86f, 0.96f, 0.16f, 0.985f, 0.38f, 0.975f, 0.600f, 0.88f, 0.660f, 0.40f, 0.660f, 0.660f),
-            St(-0.500f, 0.08f, 0.88f, 0.97f, 0.14f, 0.995f, 0.38f, 0.985f, 0.680f, 0.86f, 0.730f, 0.38f, 0.700f, 0.700f),
-            St( 0.000f, 0.07f, 0.88f, 0.975f, 0.13f, 0.997f, 0.38f, 0.985f, 0.720f, 0.82f, 0.760f, 0.36f, 0.720f, 0.740f), // 後軸 (後フェンダーの頂点)
-            St( 0.600f, 0.07f, 0.88f, 0.97f, 0.13f, 0.99f, 0.36f, 0.97f, 0.620f, 0.78f, 0.660f, 0.40f, 0.800f, 0.860f),   // エンジンカウル
-            St( 1.100f, 0.07f, 0.88f, 0.965f, 0.13f, 0.985f, 0.36f, 0.96f, 0.560f, 0.74f, 0.600f, 0.44f, 0.930f, 1.000f), // 操縦席の後ろ
-            St( 1.550f, 0.07f, 0.88f, 0.96f, 0.13f, 0.98f, 0.36f, 0.955f, 0.540f, 0.72f, 0.580f, 0.45f, 0.960f, 1.003f),  // 屋根の頂点
-            St( 1.950f, 0.07f, 0.88f, 0.96f, 0.13f, 0.98f, 0.36f, 0.955f, 0.540f, 0.72f, 0.580f, 0.46f, 0.800f, 0.840f),  // 前窓の中ほど
-            St( 2.300f, 0.07f, 0.88f, 0.965f, 0.13f, 0.985f, 0.36f, 0.965f, 0.580f, 0.80f, 0.620f, 0.40f, 0.600f, 0.600f), // カウル
-            St( 2.662f, 0.07f, 0.88f, 0.97f, 0.13f, 0.99f, 0.38f, 0.975f, 0.660f, 0.84f, 0.680f, 0.44f, 0.540f, 0.520f),  // 前軸 (前フェンダーがノーズより高い)
-            St( 3.100f, 0.07f, 0.86f, 0.95f, 0.13f, 0.97f, 0.32f, 0.95f, 0.500f, 0.82f, 0.520f, 0.44f, 0.420f, 0.400f),
-            St( 3.450f, 0.07f, 0.80f, 0.88f, 0.12f, 0.90f, 0.22f, 0.87f, 0.300f, 0.76f, 0.320f, 0.40f, 0.300f, 0.290f),
-            St( 3.572f, 0.080f, 0.700f, 0.760f, 0.110f, 0.770f, 0.160f, 0.740f, 0.200f, 0.640f, 0.210f, 0.340f, 0.210f, 0.210f),   // ノーズ
+            St(-0.600f, 0.200f, 0.860f, 0.945f, 0.260f, 0.965f, 0.420f, 0.955f, 0.590f, 0.880f, 0.640f, 0.420f, 0.625f, 0.620f),
+            St(-0.450f, 0.120f, 0.880f, 0.965f, 0.180f, 0.985f, 0.400f, 0.975f, 0.690f, 0.900f, 0.735f, 0.420f, 0.680f, 0.675f),
+            St(0.000f, 0.070f, 0.880f, 0.975f, 0.130f, 0.997f, 0.400f, 0.985f, 0.735f, 0.870f, 0.785f, 0.400f, 0.725f, 0.740f),
+            St(0.400f, 0.070f, 0.880f, 0.972f, 0.130f, 0.994f, 0.380f, 0.980f, 0.700f, 0.840f, 0.745f, 0.400f, 0.765f, 0.800f),
+            St(0.700f, 0.070f, 0.880f, 0.970f, 0.130f, 0.990f, 0.360f, 0.970f, 0.645f, 0.800f, 0.685f, 0.420f, 0.830f, 0.880f),
+            St(1.100f, 0.070f, 0.880f, 0.965f, 0.130f, 0.985f, 0.360f, 0.962f, 0.590f, 0.760f, 0.625f, 0.430f, 0.930f, 0.985f),
+            St(1.500f, 0.070f, 0.880f, 0.960f, 0.130f, 0.980f, 0.360f, 0.956f, 0.560f, 0.740f, 0.595f, 0.430f, 0.955f, 1.003f),
+            St(1.750f, 0.070f, 0.880f, 0.960f, 0.130f, 0.980f, 0.360f, 0.956f, 0.560f, 0.740f, 0.595f, 0.440f, 0.905f, 0.950f),
+            St(1.980f, 0.070f, 0.880f, 0.960f, 0.130f, 0.980f, 0.360f, 0.958f, 0.575f, 0.760f, 0.610f, 0.460f, 0.780f, 0.820f),
+            St(2.300f, 0.070f, 0.880f, 0.965f, 0.130f, 0.985f, 0.360f, 0.966f, 0.650f, 0.820f, 0.690f, 0.420f, 0.610f, 0.610f),
+            St(2.662f, 0.070f, 0.880f, 0.970f, 0.130f, 0.990f, 0.380f, 0.976f, 0.735f, 0.840f, 0.785f, 0.460f, 0.555f, 0.525f),
+            St(2.950f, 0.070f, 0.870f, 0.955f, 0.130f, 0.978f, 0.340f, 0.962f, 0.625f, 0.820f, 0.665f, 0.460f, 0.475f, 0.450f),
+            St(3.200f, 0.070f, 0.840f, 0.925f, 0.130f, 0.945f, 0.280f, 0.925f, 0.455f, 0.800f, 0.480f, 0.440f, 0.385f, 0.370f),
+            St(3.450f, 0.070f, 0.800f, 0.870f, 0.120f, 0.890f, 0.200f, 0.865f, 0.275f, 0.740f, 0.295f, 0.400f, 0.280f, 0.272f),
+            St(3.572f, 0.080f, 0.700f, 0.760f, 0.110f, 0.770f, 0.150f, 0.740f, 0.185f, 0.640f, 0.195f, 0.340f, 0.195f, 0.195f),
         };
 
         static bool Text(string t, float a, float b, float h) => DotFont.At(t, a, b, h);
 
-        /// 787B (1991 年ル・マン優勝車・ゼッケン 55) の塗り分け。x は右が正。
-        /// 上から見て X 字に色が入れ替わる: 左前と右後ろが緑、右前と左後ろがオレンジ。境目は白い破線 (縫い目)。
-        /// 屋根の中央は銀白、側面に白い帯と青い文字、ドアと鼻先に白い丸のゼッケン、床の縁は黄色
+        /// 文字と、その白い縁取り。a = 文字の中、戻り値 = 縁取りを含めた濃さ
+        static float Outlined(string n, float u, float v, float du, float dv, out float a)
+        {
+            a = Decal(n, u, v); float near = a;
+            for (int k = 0; k < 8; k++) { float g = k * Mathf.PI / 4f; near = Mathf.Max(near, Decal(n, u + du * Mathf.Cos(g), v + dv * Mathf.Sin(g))); }
+            return near;
+        }
+
+        /// 787B (1991 年ル・マン優勝車・ゼッケン 55) の塗り分け。x は右が正。形と色の位置は実車の写真 (前・横・後ろ) から。
+        /// 前: 鼻先から後ろへ広がるオレンジの V、その外が緑、前窓の手前は黒い V。横: オレンジ。操縦席のまわり: 緑。エンジンの上: 銀。境目は白い破線
         static void PaintB787(float z, float x, float y, float u, out Color32 col, out float metal, out float smooth)
         {
-            var orange = new Color32(240, 92, 22, 255);
-            var green = new Color32(14, 122, 62, 255);
-            var white = new Color32(240, 240, 235, 255);
-            var blue = new Color32(26, 52, 150, 255);
-            var black = new Color32(12, 12, 13, 255);
-            var glass = new Color32(10, 13, 18, 255);
-            float ax = Mathf.Abs(x), sgn = x >= 0f ? 1f : -1f;
-            metal = 0.10f; smooth = 0.82f;
-            // キャノピー (前窓と横の窓)
-            // 前窓は横の窓まで回り込む。A ピラーは細い黒い枠だけ (u 6.44〜6.47)
-            bool gSide = In(u, 5.68f, 6.44f) && In(z, 1.26f + (u - 5.68f) * 0.2f, 2.24f - (u - 5.68f) * 0.30f);
-            bool gFront = u > 6.47f && In(z, 1.72f, 2.26f);
-            if (In(u, 6.44f, 6.47f) && In(z, 1.72f, 2.03f)) { col = black; metal = 0f; smooth = 0.4f; return; }
-            if (gFront && z < 1.86f) { col = orange; return; }                                       // 前窓の上のオレンジの帯
-            if (gSide || gFront) { col = glass; metal = 0f; smooth = 0.96f; return; }
-            if (y < 0.10f) { col = black; metal = 0f; smooth = 0.3f; return; }
-            if (y < 0.16f && In(u, 2.0f, 5.0f)) { col = new Color32(245, 205, 20, 255); return; }                       // 床の縁の黄色
-            // ヘッドライト: 左右のフェンダーの前に、透明なカバーの中の丸 2 灯
-            if (z > 3.02f && In(ax, 0.50f, 0.88f) && In(y, 0.15f, 0.36f) && u < 5.6f)
+            var orange = new Color32(246, 78, 18, 255); var green = new Color32(0, 138, 62, 255); var white = new Color32(240, 240, 235, 255);
+            var blue = new Color32(26, 60, 165, 255); var black = new Color32(12, 12, 13, 255); var glass = new Color32(20, 25, 30, 255);
+            var navy = new Color32(20, 22, 48, 255);
+            float ax = Mathf.Abs(x); bool right = x >= 0f, side = In(u, 2.2f, 4.9f), top = u > 4.9f;
+            col = orange; metal = 0f; smooth = 0.86f;
+
+            // ---- 操縦席: 横の窓は後ろが丸い。前窓は 1 枚の大きな曲面、上の縁にオレンジの帯
+            if (In(u, 5.46f, 6.42f) && In(z, 1.10f, 2.24f))
             {
-                col = new Color32(26, 30, 34, 255); metal = 0.2f; smooth = 0.95f;
-                for (int k = 0; k < 2; k++)
+                float e = Oval(z - 1.62f, u - 5.94f, z < 1.62f ? 0.48f : 0.58f - (u - 5.46f) * 0.24f, 0.47f, 2.8f);
+                if (e < 1f) { bool r = e > 0.92f; col = r ? black : glass; smooth = r ? 0.4f : 0.97f; return; }
+            }
+            if (u > 6.42f && In(z, 1.70f, 2.28f - 0.10f * ax))
+            {
+                if (z < 1.84f) { col = Mix(orange, navy, Decal("mazda", (0.17f - x) / 0.34f, (1.815f - z) / 0.085f)); return; }
+                bool r = u < 6.46f || z > 2.25f - 0.10f * ax; col = r ? black : glass; smooth = r ? 0.4f : 0.97f; return;
+            }
+            // ---- 床の縁・前の口・後ろの開口
+            if (y < 0.10f) { col = black; smooth = 0.3f; return; }
+            if (y < 0.135f && In(z, 0.38f, 2.28f)) { col = new Color32(196, 158, 84, 255); smooth = 0.4f; return; }
+            if (z > 3.40f && y < 0.185f && (ax < 0.40f || In(ax, 0.50f, 0.74f))) { col = black; smooth = 0.25f; return; }
+            if (z < -0.56f)
+            {
+                if (ax < 0.60f && y < 0.56f) { col = black; smooth = 0.2f; return; }
+                if (In(ax, 0.68f, 0.90f) && In(y, 0.44f, 0.52f)) { col = new Color32(205, 12, 14, 255); smooth = 0.93f; return; }
+            }
+            // ---- 前の大きな透明カバー。中に丸いライト 2 つ
+            if (z > 2.96f && u > 3.2f && In(y, 0.255f, 0.545f))
+            {
+                float inner = 0.43f + (0.545f - y) * 0.10f, d = Mathf.Min(Mathf.Min(ax - inner, 0.885f - ax), Mathf.Min(y - 0.255f, 0.545f - y));
+                if (d > 0f)
                 {
-                    float lx = ax - (0.60f + 0.17f * k), ly = y - 0.25f;
-                    if (lx * lx + ly * ly < 0.07f * 0.07f) col = new Color32(250, 246, 225, 255);
+                    col = d < 0.012f ? new Color32(150, 154, 152, 255) : new Color32(34, 38, 41, 255); smooth = 0.97f;
+                    for (int i = 0; i < 2; i++)
+                    {
+                        float r = Oval(ax - (0.575f + 0.175f * i), y - 0.395f, 0.074f, 0.074f, 2f);
+                        if (r < 1f) col = r > 0.88f ? new Color32(120, 124, 126, 255) : r > 0.45f ? new Color32(226, 230, 230, 255) : new Color32(255, 252, 236, 255);
+                    }
+                    return;
                 }
-                return;
             }
-            if (z < -1.02f && In(ax, 0.55f, 0.92f) && In(y, 0.42f, 0.50f)) { col = new Color32(210, 14, 16, 255); metal = 0f; smooth = 0.9f; return; }
-            if (z < -1.05f && ax < 0.50f && In(y, 0.24f, 0.52f)) { col = black; metal = 0f; smooth = 0.2f; return; }
-            if (In(u, 2.6f, 5.0f) && In(z, 1.95f, 2.25f) && In(y, 0.20f, 0.50f)) { col = black; metal = 0f; smooth = 0.15f; return; }   // 前輪の後ろの排熱口
-            // 上から見た模様 (実車を真上から撮った写真に合わせた): 操縦席を囲む大きな緑のひし形、四隅はオレンジ、
-            // 後端の中央に緑の三角、鼻先は緑の帯。境目は白い破線
-            const float zc = 1.45f;
-            float d1 = Mathf.Abs(z - zc) / (z > zc ? 1.35f : 1.60f) + ax / 1.70f;          // 中央のひし形 (1 未満が中)
-            float d2 = Mathf.Abs(z + 1.17f) / 1.05f + ax / 1.05f;                            // 後端の三角
-            bool grn = d1 < 1f || d2 < 1f || z > 3.30f;
-            col = grn ? green : orange;
-            float e1 = Mathf.Abs(d1 - 1f) * 1.05f, e2 = Mathf.Abs(d2 - 1f) * 0.74f, e3 = Mathf.Abs(z - 3.30f);
-            float dash = Mathf.Repeat(z * 0.8f + ax * 0.6f, 0.16f);
-            if ((e1 < 0.022f || e2 < 0.022f) && dash < 0.10f) col = white;
-            if (e3 < 0.018f && Mathf.Repeat(ax, 0.16f) < 0.10f) col = white;
-            bool side = In(u, 2.6f, 5.2f), topS = u > 5.3f;
-            // 操縦席の後ろ (エンジンカウルの中央) は白いパネル。前窓の上にオレンジの帯
-            if (topS && In(z, 0.25f, 1.26f) && ax < 0.16f + (z - 0.25f) * 0.26f) { col = white; metal = 0.05f; }
-            if (u > 6.40f && In(z, 1.26f, 1.72f)) col = new Color32(22, 24, 27, 255);       // 屋根 (黒)
-            // 鼻先: 白い帯に青い RENOWN (前から読む向き)
-            if (topS && In(z, 2.96f, 3.24f) && In(x, -0.20f, 0.84f))
+
+            // ---- 地の色と、境目までの距離 e (白い破線)
+            float e0 = 1f;
+            void Edge(float d) { d = Mathf.Abs(d); if (d < e0) e0 = d; }
+            float v = z > 2.25f ? Mathf.Lerp(0.74f, 0.28f, (z - 2.25f) / 1.25f) : 0.74f + (2.25f - z) * 1.05f;        // オレンジの V の半幅
+            if (z > 1.95f && ax > v) { col = green; Edge((ax - v) * 0.93f); }
+            else
             {
-                col = white;
-                if (Text("RENOWN", 0.80f - x, 3.22f - z, 0.20f)) col = blue;
+                if (z > 1.95f) Edge((v - ax) * 0.93f);
+                float b = (2.76f - z) * 0.92f;                                          // 前窓の手前の黒い V
+                if (top && In(z, 2.20f, 2.80f) && ax < b + 0.03f) { if (ax < b) col = black; Edge((ax - b) * 0.74f); }
+                float g = z > 1.55f ? Mathf.Lerp(0.80f, 0.46f, (z - 1.55f) / 0.72f) : Mathf.Lerp(0.36f, 0.80f, (z - 0.62f) / 0.93f);   // 操縦席のまわりの緑
+                if (top && In(z, 0.62f, 2.27f) && ax < g + 0.03f) { if (ax < g) col = green; Edge((ax - g) * 0.9f); }
+                float c = z > -0.05f ? 0.20f + 0.24f * Mathf.Clamp01(z / 1.05f) : 0f;       // エンジンの上の銀
+                if (top && In(z, -0.05f, 1.14f) && ax < c + 0.03f) { if (ax < c) { col = new Color32(206, 208, 208, 255); metal = 0.35f; } Edge(ax - c); }
+                float t = (-0.08f - z) * 1.25f;                                         // 後ろの中央の緑
+                if (top && z < -0.05f && ax < t + 0.03f) { if (ax < t) col = green; Edge((ax - t) * 0.62f); }
+                float l = Mathf.Min(z - (0.98f + (y - 0.13f) * 0.5f), (1.98f - (y - 0.13f) * 0.9f) - z);      // 横の下の緑
+                if (side && y < 0.305f && l > -0.03f) { if (l > 0f) col = green; Edge(l * 0.8f); }
             }
-            // ゼッケン: 左前の角 (上面) と、左右の後輪の前 (側面) に白い四角と黒い 55
-            if (topS && In(z, 2.50f, 2.86f) && In(x, -0.88f, -0.40f))
+            if (e0 < 0.014f && Mathf.Repeat(z * 0.9f + ax * 0.7f + (side ? y : 0f), 0.13f) < 0.085f) { col = white; metal = 0f; }
+
+            // ---- 横: 空気の取り入れ口 (黒)、四角い 55、大きな RENOWN、下に CHARGE
+            if (side)
             {
-                col = white;
-                if (Text("55", -0.42f - x, 2.83f - z, 0.26f)) col = black;
+                if (In(z, 0.92f, 1.09f) && In(y, 0.20f, 0.585f)) { col = black; smooth = 0.15f; metal = 0f; return; }
+                if (In(z, 0.41f, 0.88f) && In(y, 0.215f, 0.575f)) col = Mix(white, black, Decal("n55", right ? (z - 0.41f) / 0.47f : (0.88f - z) / 0.47f, (y - 0.215f) / 0.36f));
+                if (In(z, 1.10f, 2.10f) && In(y, 0.31f, 0.58f))
+                {
+                    float o = Outlined("renown", right ? (z - 1.13f) / 0.94f : (2.07f - z) / 0.94f, (y - 0.325f) / 0.235f, 0.014f, 0.056f, out float a); col = Mix(Mix(col, white, o), blue, a);
+                }
+                if (In(z, 1.22f, 1.72f) && In(y, 0.17f, 0.285f)) col = Mix(col, navy, Decal("charge", right ? (z - 1.22f) / 0.50f : (1.72f - z) / 0.50f, (y - 0.17f) / 0.115f));
             }
-            if (side && In(z, 0.52f, 1.00f) && In(y, 0.20f, 0.50f))
+            // ---- 上: 鼻先の RENOWN と mazda、左前の 55、前フェンダーの CHARGE (前から読む向き)
+            if (top || z > 2.6f)
             {
-                col = white;
-                float a = sgn > 0f ? z - 0.57f : 0.95f - z;
-                if (Text("55", a, y - 0.24f, 0.22f)) col = black;
+                if (In(z, 2.90f, 3.16f) && ax < 0.45f) { float o = Outlined("renown", (0.40f - x) / 0.80f, (3.14f - z) / 0.215f, 0.014f, 0.056f, out float a); col = Mix(Mix(col, white, o), blue, a); }
+                if (In(z, 3.20f, 3.30f) && ax < 0.24f) col = Mix(col, navy, Decal("mazda", (0.23f - x) / 0.46f, (3.30f - z) / 0.10f));
+                if (In(z, 2.42f, 2.72f) && In(x, -0.70f, -0.31f)) col = Mix(white, black, Decal("n55", (-0.31f - x) / 0.39f, (2.72f - z) / 0.30f));
+                if (In(z, 2.76f, 2.86f) && In(ax, 0.55f, 0.92f)) col = Mix(col, black, Decal("charge", ((right ? 0.92f : -0.55f) - x) / 0.37f, (2.86f - z) / 0.10f));
             }
-            // 後フェンダーの上の空気取り入れ口 (黒い切り欠き)
-            if (topS && In(z, 0.10f, 0.42f) && In(ax, 0.58f, 0.70f)) { col = black; metal = 0f; smooth = 0.15f; }
         }
 
         static Material s_WingLabel;
         static Material WingLabel(Material lit)
         {
             if (s_WingLabel != null) return s_WingLabel;
-            const int w = 512, h = 128;
+            const int w = 1024, h = 256;
             var px = new Color32[w * h];
-            var orange = new Color32(240, 92, 22, 255); var navy = new Color32(20, 26, 70, 255); var white = new Color32(245, 245, 240, 255);
-            float th = 0.62f, tw = 6f * th * 6f / 7f;                 // 文字の高さと全体の幅 (絵の高さを 1 として)
+            var orange = new Color32(246, 69, 13, 255); var navy = new Color32(20, 26, 70, 255); var white = new Color32(245, 245, 240, 255);
             for (int y = 0; y < h; y++)
                 for (int x = 0; x < w; x++)
                 {
-                    float a = x / (float)h - (w / (float)h - tw) * 0.5f, b = y / (float)h - (1f - th) * 0.5f;
-                    bool ink = Text("CHARGE", a, b, th), near = false;
-                    for (int k = 0; k < 8 && !ink && !near; k++)
-                    {
-                        float ang = k * Mathf.PI / 4f;
-                        near = Text("CHARGE", a + 0.035f * Mathf.Cos(ang), b + 0.035f * Mathf.Sin(ang), th);
-                    }
-                    px[y * w + x] = ink ? navy : near ? white : orange;
+                    float a = (x + 0.5f) / w, b = (y + 0.5f) / h, near = 0f;
+                    for (int k = 0; k < 12; k++) { float g = k * Mathf.PI / 6f; near = Mathf.Max(near, Decal("charge", a + 0.012f * Mathf.Cos(g), b + 0.048f * Mathf.Sin(g))); }
+                    px[y * w + x] = Mix(Mix(orange, white, near), navy, Decal("charge", a, b));
                 }
             var t = new Texture2D(w, h, TextureFormat.RGBA32, true) { wrapMode = TextureWrapMode.Clamp, anisoLevel = 8 };
             t.SetPixels32(px); t.Apply(true);
             s_WingLabel = new Material(lit) { name = "WingLabel", color = Color.white, mainTexture = t };
-            s_WingLabel.SetFloat("_Glossiness", 0.7f);
+            s_WingLabel.SetFloat("_Glossiness", 0.25f);
             return s_WingLabel;
         }
 
@@ -832,25 +844,30 @@ namespace Minicar
                        Material lamp, Material tail, Material alu, Material lit)
         {
             float k = kB787Scale;
-            var shell = new Shell(kB787Sections, k, new[] { 0f, 2.662f }, 0.400f, TireRadius / k, 0.62f) { WidthGain = 1.994f / 1.984f };  // 全幅 1,994 mm
+            var shell = new Shell(kB787Sections, k, new[] { 0f, 2.662f }, 0.365f, TireRadius / k, 0.62f) { WidthGain = 1.994f / 1.984f, Sharp = new[] { 1f, 0.8f, 1f, 0.8f, 0.6f, 0.65f, 0.7f } };  // 全幅 1,994 mm
             AddShell(hull, shell, PaintB787, lit);
-            var green = Paint(Mat(new Color(0.94f, 0.36f, 0.09f), 0.82f, 0.10f));      // 翼・翼端板・鏡はオレンジ
-            // リアウイング: 後端の低い位置の大きな翼 (オレンジ)。左右の翼端板で車体につながる。鏡はフェンダーの上の高い柱
-            Cube("WingPlate", hull, new Vector3(0f, 0.86f * k, -1.22f * k), new Vector3(1.98f * k, 0.035f * k, 0.50f * k), green, -5f);
-            // 翼の上面の文字 (オレンジ地に、白で縁取った紺の CHARGE)。前から読む向き・C が車の右
+            var green = Mat(new Color(0.965f, 0.27f, 0.05f), 0.25f, 0f);      // 翼・翼端板・鏡はオレンジ
+            // リアウイング: 屋根に近い高さで、車体の後ろへ張り出す (全長 4,782 mm は翼の後ろの端まで)。中央の黒い柱 2 本で支える
+            Cube("WingPlate", hull, new Vector3(0f, 0.915f * k, -0.925f * k), new Vector3(1.88f * k, 0.032f * k, 0.44f * k), green, -6f);
             var label = Prim(PrimitiveType.Quad, "WingLabel", hull, WingLabel(lit));
-            label.localPosition = new Vector3(0f, 0.882f * k, -1.22f * k);
-            label.localRotation = Quaternion.Euler(90f - 5f, 180f, 0f);
-            label.localScale = new Vector3(1.90f * k, 0.44f * k, 1f);
+            label.localPosition = new Vector3(0f, 0.935f * k, -0.925f * k);
+            label.localRotation = Quaternion.Euler(90f - 6f, 180f, 0f);
+            label.localScale = new Vector3(1.70f * k, 0.38f * k, 1f);
+            // 床の前の板 (黒)
+            Cube("Splitter", hull, new Vector3(0f, 0.062f * k, 3.42f * k), new Vector3(1.56f * k, 0.022f * k, 0.30f * k), black);
             foreach (float sx in new[] { -1f, 1f })
             {
-                Cube("WingEnd", hull, new Vector3(sx * 0.995f * k, 0.74f * k, -1.20f * k), new Vector3(0.02f * k, 0.36f * k, 0.58f * k), green);
-                Cube("WingStay", hull, new Vector3(sx * 0.25f * k, 0.74f * k, -1.12f * k), new Vector3(0.03f * k, 0.22f * k, 0.20f * k), black);
+                Cube("WingEnd", hull, new Vector3(sx * 0.950f * k, 0.880f * k, -0.920f * k), new Vector3(0.022f * k, 0.20f * k, 0.50f * k), green, -6f);
+                Cube("WingStay", hull, new Vector3(sx * 0.20f * k, 0.760f * k, -0.720f * k), new Vector3(0.030f * k, 0.31f * k, 0.12f * k), black, -28f);
+                Cube("Diffuser", hull, new Vector3(sx * 0.56f * k, 0.190f * k, -0.700f * k), new Vector3(0.022f * k, 0.22f * k, 0.36f * k), black);
+                Cube("Scoop", hull, new Vector3(sx * 0.56f * k, 0.800f * k, 0.16f * k), new Vector3(0.13f * k, 0.10f * k, 0.17f * k), black, 10f);
+                // 鏡: 前フェンダーの上の細い柱の先
                 var mir = Prim(PrimitiveType.Sphere, "Mirror", hull, green);
-                mir.localPosition = new Vector3(sx * 0.80f * k, 0.86f * k, 2.42f * k);
-                mir.localScale = new Vector3(0.16f * k, 0.11f * k, 0.10f * k);
-                Cube("MirrorStay", hull, new Vector3(sx * 0.80f * k, 0.76f * k, 2.42f * k), new Vector3(0.03f * k, 0.18f * k, 0.04f * k), green);
+                mir.localPosition = new Vector3(sx * 0.74f * k, 0.945f * k, 2.34f * k);
+                mir.localScale = new Vector3(0.21f * k, 0.105f * k, 0.11f * k);
+                Cube("MirrorStay", hull, new Vector3(sx * 0.74f * k, 0.810f * k, 2.35f * k), new Vector3(0.028f * k, 0.24f * k, 0.05f * k), green);
             }
+            Cube("RearFloor", hull, new Vector3(0f, 0.290f * k, -0.690f * k), new Vector3(1.12f * k, 0.022f * k, 0.34f * k), black, 8f);
             if (withMast) Mast(hull, black, alu, 0.150f, 0.100f);
         }
     }

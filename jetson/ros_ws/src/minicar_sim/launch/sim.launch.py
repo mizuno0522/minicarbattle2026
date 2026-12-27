@@ -49,6 +49,8 @@ HOST_ARGS = {
     'use_shortcut': 'true',
     'camera_backend': 'opencv',
     'unity_ros_ip': '127.0.0.1',
+    # Unity の見た目と音だけ (物理・LiDAR は変わらない)。docs/unity_sim.md
+    'venue': '', 'venue_chase': '0', 'car': '', 'rival_car': '', 'rival2_car': '', 'sound': 'auto',
     'start_lateral_m': '0.0',
     'start_offset_m': '0.0',
     'truth_topics': 'false',

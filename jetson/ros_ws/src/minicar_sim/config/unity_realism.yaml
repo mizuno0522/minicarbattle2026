@@ -33,7 +33,7 @@ tape_angle_deg: 10
 tape_len_min_m: 0.6
 tape_len_max_m: 0.9
 start_line_prob: 0.0
-start_line_x: [2.56, 4.36, 6.16]
+start_line_x: [2.50, 4.30, 6.10]
 start_line_y0: 0.5
 start_line_y1: 1.9
 wall_white_r: 226

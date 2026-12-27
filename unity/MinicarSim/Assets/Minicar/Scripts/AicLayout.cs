@@ -207,6 +207,9 @@ namespace Minicar
         // 追従視点: 車の後ろ上から前方 (何が走っているかが分かる)。車体 (Root) に固定で、Root は
         // SimBridge が時刻ベースで滑らかに動かすので、視点と車の動きがずれない。
         // ロール・ピッチは Body 側だけに掛かるので、視点は揺れない
+        /// 追従視点のカメラ (立体の会場を描く対象にする)
+        public Camera[] ChaseCameras => m_Chase;
+
         static Camera MakeChaseCamera(string name, Transform car)
         {
             var cam = MakeCamera(name, car, ~(1 << RvizLayout.OverviewOnlyLayer));

@@ -309,7 +309,7 @@ namespace Minicar
             foreach (float py in new[] { s.post_y0, s.post_y1 })
             {
                 var post = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
-                Destroy(post.GetComponent<Collider>());
+                Destroy(post.GetComponent<Collider>()); post.name = "ArrowPost";
                 post.transform.SetParent(m_Root, false);
                 post.transform.position = RosFrame.ToUnity(s.x, py, s.post_h * 0.5f);
                 post.transform.localScale = new Vector3(s.post_r * 2f, s.post_h * 0.5f, s.post_r * 2f);
@@ -330,8 +330,9 @@ namespace Minicar
             ArrowFrontMaterial = new Material(m_Unlit);
             MeshObject("ArrowBoardFront", QuadMesh(tl, tr, br, bl, RosFrame.ToUnity(1f, 0f, 0f)), ArrowFrontMaterial);
             // 筐体 (背面は黒いプラダン)
-            Box("ArrowBoardBody", RosFrame.ToUnity(s.x - 0.01f, midY, (zt + zb) * 0.5f),
-                new Vector3(s.board_w + 0.02f, s.board_h + 0.02f, 0.02f), Quaternion.identity, Lit(new Color32(24, 24, 26, 255)));
+            // 黒い板: 門の幅いっぱい、門の上端から下へ 30cm (p.30)
+            Box("ArrowBoardBody", RosFrame.ToUnity(s.x - 0.01f, midY, s.post_h - 0.15f),
+                new Vector3(span - 0.04f, 0.30f, 0.02f), Quaternion.identity, Lit(new Color32(24, 24, 26, 255)));
         }
 
         void BuildLightRig()

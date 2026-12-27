@@ -11,7 +11,7 @@ using UnityEngine;
 namespace Minicar
 {
     /// ボディの種類。Default は従来の濃紺 FD 系 (M-05 寸法)
-    public enum CarStyle { Default, B787, Roadster, Rx7 }
+    public enum CarStyle { Default, B787, Roadster, Rx7, Ae86 }
 
     public partial class CarModel
     {
@@ -46,6 +46,7 @@ namespace Minicar
                 {
                     case CarStyle.B787: return 4.784f * kB787Scale;
                     case CarStyle.Roadster: return 3.915f * kNdScale;
+                    case CarStyle.Ae86: return 4.205f * kAe86Scale;
                     case CarStyle.Rx7: return 4.289f * kRx7Scale;      // 実車の全長 (丸めた端まで) × 縮尺
                     default: return 0.401f;
                 }
@@ -79,6 +80,7 @@ namespace Minicar
                 case "b787": case "787b": case "787": return CarStyle.B787;
                 case "nd": case "roadster": case "mx5": return CarStyle.Roadster;
                 case "rx7": case "rx-7": case "fd": return CarStyle.Rx7;
+                case "ae86": case "86": case "trueno": return CarStyle.Ae86;
                 default: return CarStyle.Default;
             }
         }
@@ -86,6 +88,7 @@ namespace Minicar
         public CarModel(string name, Color bodyColor, int layer, bool withMast, CarStyle style = CarStyle.Default)
         {
             Style = style;
+            LoadDecals();
             bool tt02 = style != CarStyle.Default;
             Wheelbase = tt02 ? 0.257f : 0.210f;     // TT-02 公称 / M-05 (sim.yaml wheelbase_m)
             HalfTrack = tt02 ? 0.084f : 0.082f;     // タイヤ外面がボディ側面と面一になる位置
@@ -130,6 +133,7 @@ namespace Minicar
             {
                 case CarStyle.B787: BuildB787(hull, withMast, Mat, black, glass, lamp, tail, alu, lit); break;
                 case CarStyle.Roadster: BuildRoadster(hull, withMast, Mat, black, glass, lamp, tail, alu, lit); break;
+                case CarStyle.Ae86: BuildAe86(hull, withMast, Mat, black, glass, lamp, tail, alu, lit); break;
                 case CarStyle.Rx7: BuildRx7(hull, withMast, Mat, black, glass, lamp, tail, alu, lit); break;
                 default: BuildDefault(hull, withMast, paint, black, glass, lamp, tail, alu); break;
             }
@@ -152,12 +156,20 @@ namespace Minicar
 
                     if (tt02)
                     {
-                        // 787B は白、RX-7 は金色の 6 本スポーク、ND はつやのある黒の 8 本、ほかは銀の 5 本
-                        var wrim = style == CarStyle.B787 ? Mat(new Color(0.93f, 0.93f, 0.91f), 0.6f, 0.1f)
-                                 : style == CarStyle.Rx7 ? Mat(new Color(0.78f, 0.60f, 0.24f), 0.72f, 0.9f)
-                                 : style == CarStyle.Roadster ? Mat(new Color(0.045f, 0.045f, 0.05f), 0.72f, 0.6f) : rim;
+                        // 787B は前が円盤の覆い・後ろが金色、RX-7 は白の 5 本スポーク、ND はつやのある黒の 8 本、ほかは銀の 5 本
+                        var wrim = style == CarStyle.B787 ? (z > 0 ? Mat(new Color(0.80f, 0.80f, 0.79f), 0.7f, 0.7f) : Mat(new Color(0.72f, 0.60f, 0.32f), 0.7f, 0.8f))
+                                 : style == CarStyle.Rx7 ? Mat(new Color(0.90f, 0.90f, 0.89f), 0.6f, 0.1f)
+                                 : style == CarStyle.Roadster ? Mat(new Color(0.045f, 0.045f, 0.05f), 0.72f, 0.6f) : style == CarStyle.Ae86 ? Mat(new Color(0.05f, 0.05f, 0.055f), 0.62f, 0.6f) : rim;
                         BuildWheel(spin, sx, tire, wrim, black, style == CarStyle.Roadster ? wrim : alu,
-                                   style == CarStyle.Rx7 ? 6 : style == CarStyle.Roadster ? 8 : 5);
+                                   style == CarStyle.Roadster || style == CarStyle.Ae86 ? 8 : 5);
+                        if (style == CarStyle.B787 && z > 0)
+                        {
+                            // 前輪は円盤の覆い付き (実車の写真)
+                            var cover = Prim(PrimitiveType.Cylinder, "WheelCover", spin, Mat(new Color(0.62f, 0.60f, 0.55f), 0.55f, 0.5f));
+                            cover.localRotation = Quaternion.Euler(0f, 0f, 90f);
+                            cover.localPosition = new Vector3(sx * (TireWidth * 0.5f - 0.0010f), 0f, 0f);
+                            cover.localScale = new Vector3(TireRadius * 1.12f, 0.0006f, TireRadius * 1.12f);
+                        }
                         continue;
                     }
                     var t = Prim(PrimitiveType.Cylinder, "Tire", spin, tire);
@@ -201,7 +213,7 @@ namespace Minicar
             coat.SetFloat("_Metallic", 0f);
             ProcTex.MakeTransparent(coat);
             // クリア層の周りの映り込みの強さ (Built-in。HDRP 版のクリアコートの見え方に合わせる口)
-            float occ = RenderCompat.Tune("coatocc", 0.35f);
+            float occ = RenderCompat.Tune("coatocc", GsVenue.Requested ? 0.9f : 0.35f);
             if (occ < 0.999f)
             {
                 var t = new Texture2D(1, 1, TextureFormat.RGBA32, false, true);
