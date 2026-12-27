@@ -391,23 +391,19 @@ class SimViz(Node):
             arr.append(lbl)
 
         # ③ライトかく乱のライト本体 (曲がり角中心、高さ40cm)。
-        # 実物は SUS 材 2 本を十字に渡し、その交点にライトを載せる。脚は
-        # 四方の壁の上なので、走路に立つ柱は無い (p.28)。
+        # 実物は 290cm の SUS 材 1 本を上下の仕切りの間に渡し、その真ん中に
+        # ライトを下げる。脚は両端だけで、走路に立つ柱は無い (p.28)。
         lx, ly, lz = LIGHT_POS
-        bar_z = LIGHT_RIG['bar_z']
-        for k, (dx, dy) in enumerate(((LIGHT_RIG['bar_ew'] / 2.0, 0.0),
-                                      (0.0, LIGHT_RIG['bar_ns'] / 2.0))):
-            bar = self._base('gimmick_area', 202 + k, Marker.LINE_LIST,
-                             frame='odom')
-            bar.scale.x = 0.02
-            bar.color = rgba(0.72, 0.74, 0.78, 0.85)
-            bar.points = [Point(x=float(lx - dx), y=float(ly - dy), z=bar_z),
-                          Point(x=float(lx + dx), y=float(ly + dy), z=bar_z)]
-            for sgn in (-1.0, 1.0):     # 端の脚 (壁の上に立つ)
-                ex, ey = lx + sgn * dx, ly + sgn * dy
-                bar.points += [Point(x=float(ex), y=float(ey), z=bar_z),
-                               Point(x=float(ex), y=float(ey), z=0.0)]
-            arr.append(bar)
+        bar_z, half = LIGHT_RIG['bar_z'], LIGHT_RIG['bar_ns'] / 2.0
+        bar = self._base('gimmick_area', 202, Marker.LINE_LIST, frame='odom')
+        bar.scale.x = 0.02
+        bar.color = rgba(0.72, 0.74, 0.78, 0.85)
+        ends = [(float(lx), float(ly - half)), (float(lx), float(ly + half))]
+        bar.points = [Point(x=ex, y=ey, z=bar_z) for ex, ey in ends]
+        leg = LIGHT_RIG['leg_span'] / 2.0
+        for ex, ey in ((float(lx), float(ly - leg)), (float(lx), float(ly + leg))):     # 仕切りの板に留めた脚
+            bar.points += [Point(x=ex, y=ey, z=bar_z), Point(x=ex, y=ey, z=0.0)]
+        arr.append(bar)
         lamp = self._base('gimmick_area', 200, Marker.SPHERE, frame='odom')
         lamp.pose.position.x = float(lx)
         lamp.pose.position.y = float(ly)
@@ -439,7 +435,9 @@ class SimViz(Node):
         frame.points = []
         for py in (py0, py1):           # 支柱
             frame.points += [Point(x=float(sx), y=float(py), z=0.0),
-                             Point(x=float(sx), y=float(py), z=ph)]
+                             Point(x=float(sx), y=float(py), z=ph),
+                             Point(x=float(sx - ARROW_SIGN['foot_len'] / 2.0), y=float(py), z=0.01),    # 足の棒
+                             Point(x=float(sx + ARROW_SIGN['foot_len'] / 2.0), y=float(py), z=0.01)]
         frame.points += [Point(x=float(sx), y=float(py0), z=ph),   # 上桟
                          Point(x=float(sx), y=float(py1), z=ph)]
         arr.append(frame)
@@ -459,7 +457,7 @@ class SimViz(Node):
         board_t.pose.position.z = float(ph + 0.12)
         board_t.scale.z = 0.12
         board_t.color = rgba(0.35, 0.75, 0.45, 0.95)
-        board_t.text = '⑥矢印信号(h65-84cm)'
+        board_t.text = '⑥矢印信号(h40-60cm)'
         arr.append(board_t)
 
         # 走行軌跡の色 = 速度 の凡例。コースの左外側に縦のカラーバーで置く。

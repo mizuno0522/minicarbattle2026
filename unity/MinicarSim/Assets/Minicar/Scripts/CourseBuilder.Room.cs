@@ -165,15 +165,22 @@ namespace Minicar
             Destroy(tex);
         }
 
-        // ③ライトかく乱 (room): ミラーボール型のステージライト (規約 解説③)。色の点が床に散ってゆっくり回る。
-        // 点は床に置いた薄い円の集まりで描く (光の模様を投影する方法は HDRP で点が出なかった)。色と明滅は今まで通り
-        // SimBridge が DisturbLight に入れる値 (7 色を 2 秒ごと) に合わせる。DisturbLight 自体は従来の点光源のままで、
-        // 車や壁を同じ色でうっすら照らす。plain では点は出さない
+        // ③ライトかく乱: ミラーボール型のステージライト (規約 解説③)。色の点が床に散ってゆっくり回る。
+        // 点は床に置いた薄い円の集まりで描く (光の模様を投影する方法は HDRP で点が出なかった)。点ごとに赤・緑・青のどれかで、
+        // 7 パターン (赤・緑・青の組み合わせ 7 通り) を 2 秒ごとに切り替える。壁板の陰になる点は消す。
+        // DisturbLight は点光源で、車や壁を同じ色でうっすら照らす。立体の会場 (-gsply) でも出す (GsVenue)
+        static readonly Color[] kTints =        // vehicle_sim の _scene_light と同じ順
+        {
+            new Color(1f, 1f, 1f), new Color(1f, 0.55f, 0.55f), new Color(0.55f, 1f, 0.55f),
+            new Color(0.55f, 0.55f, 1f), new Color(1f, 0.95f, 0.5f), new Color(0.5f, 0.95f, 1f),
+            new Color(1f, 0.55f, 0.95f),
+        };
+        static readonly Color[] kLed = { new Color(1f, 0.16f, 0.14f), new Color(0.15f, 1f, 0.30f), new Color(0.18f, 0.26f, 1f) };
         Transform m_MirrorDots;
         Mesh m_MirrorMesh;
         Color32[] m_MirrorCol;
-        float[] m_MirrorGain;
-        Color m_MirrorShown = Color.clear;
+        float[] m_MirrorGain;                   // 点ごとの明るさ
+        Vector3[] m_MirrorPos;                  // 点ごとの中心
         const int kDotSeg = 10;
 
         void MakeMirrorBall(GameObject ball)
@@ -186,28 +193,27 @@ namespace Minicar
 
             // 床の点: ライトの真下を中心に半径 1.35 m まで。外側ほど少し大きく、放射方向に伸びる
             var rng = new System.Random(61);
-            const int n = 170;
-            var v = new List<Vector3>(); var tri = new List<int>(); var gain = new List<float>();
+            const int n = 300;
+            var v = new List<Vector3>(); var tri = new List<int>(); var gain = new List<float>(); var pos = new List<Vector3>();
             for (int k = 0; k < n; k++)
             {
                 float r = 0.10f + 1.25f * Mathf.Sqrt((float)rng.NextDouble()), a = (float)(rng.NextDouble() * 2.0 * System.Math.PI);
-                float rad = (0.011f + 0.009f * (float)rng.NextDouble()) * (1f + 0.5f * r), stretch = 1f + 0.55f * r;
-                float g = 0.45f + 0.55f * (float)rng.NextDouble();
+                float rad = (0.009f + 0.009f * (float)rng.NextDouble()) * (1f + 0.5f * r), stretch = 1f + 0.55f * r;
+                float g = 0.65f + 0.35f * (float)rng.NextDouble();
                 Vector3 c = new Vector3(Mathf.Cos(a), 0f, Mathf.Sin(a)) * r, er = c.normalized, et = new Vector3(-er.z, 0f, er.x);
                 int b0 = v.Count;
-                v.Add(c); gain.Add(g);
+                v.Add(c); gain.Add(g); pos.Add(c);
                 for (int s = 0; s < kDotSeg; s++)
                 {
                     float t = 2f * Mathf.PI * s / kDotSeg;
                     v.Add(c + er * (Mathf.Cos(t) * rad * stretch) + et * (Mathf.Sin(t) * rad));
-                    gain.Add(0f);                                       // 縁は透明 (にじんだ点)
                     tri.Add(b0); tri.Add(b0 + 1 + (s + 1) % kDotSeg); tri.Add(b0 + 1 + s);
                 }
             }
             m_MirrorMesh = new Mesh { name = "MirrorDots" };
             m_MirrorMesh.SetVertices(v);
             m_MirrorMesh.SetTriangles(tri, 0);
-            m_MirrorGain = gain.ToArray();
+            m_MirrorGain = gain.ToArray(); m_MirrorPos = pos.ToArray();
             m_MirrorCol = new Color32[v.Count];
             m_MirrorMesh.RecalculateBounds();
             var go = MeshObject("MirrorDots", m_MirrorMesh, Resources.Load<Material>("Mat_VertexColor"));
@@ -218,25 +224,44 @@ namespace Minicar
             m_MirrorDots = go.transform;
         }
 
-        void Update()
+        /// ③ライトかく乱を時刻 t [s] (sim 時間) の状態にする: 7 パターンを 2 秒ごと・明滅・点の回転
+        public void SetLightTime(double t)
         {
-            if (m_MirrorDots == null || DisturbLight == null) return;
-            m_MirrorDots.Rotate(Vector3.up, 12f * Time.deltaTime, Space.World);
-            // 色と明るさは DisturbLight に合わせる (HDRP では強さが換算されるので、色 × 明滅の比だけを使う)
-            Color c = DisturbLight.color;
-            float flick = 0.75f + 0.25f * Mathf.Sin(Time.time * 6f);
-            c.a = flick;
-            if (Mathf.Abs(c.r - m_MirrorShown.r) + Mathf.Abs(c.g - m_MirrorShown.g) + Mathf.Abs(c.b - m_MirrorShown.b) + Mathf.Abs(c.a - m_MirrorShown.a) < 0.02f) return;
-            m_MirrorShown = c;
-            // 白っぽい色 (0.55 の成分) は点にすると薄いので、彩度を上げて光の点らしくする
-            float lo = Mathf.Min(c.r, Mathf.Min(c.g, c.b));
-            Color s = lo > 0.9f ? Color.white : new Color(Mathf.Clamp01((c.r - lo * 0.75f) * 1.7f), Mathf.Clamp01((c.g - lo * 0.75f) * 1.7f), Mathf.Clamp01((c.b - lo * 0.75f) * 1.7f));
-            for (int i = 0; i < m_MirrorCol.Length; i++)
+            if (DisturbLight == null) return;
+            t = System.Math.Max(0.0, t);
+            Color c = kTints[(int)(t / 2.0) % kTints.Length];
+            float wave = Mathf.Sin((float)(t * 6.0 % (2.0 * System.Math.PI)));
+            DisturbLight.intensity = 2.5f * (1f + 0.46f * wave);
+            DisturbLight.color = c;
+            if (m_MirrorDots == null) return;
+            m_MirrorDots.rotation = Quaternion.Euler(0f, (float)(t * 12.0 % 360.0), 0f);
+            float flick = 0.75f + 0.25f * wave;
+            for (int k = 0; k < m_MirrorPos.Length; k++)
             {
-                Color k = s; k.a = m_MirrorGain[i] * flick;
-                m_MirrorCol[i] = k;
+                int led = k % 3;
+                Vector3 p = m_MirrorDots.TransformPoint(m_MirrorPos[k]);        // RosFrame.ToUnity の逆: x = z, y = -x
+                bool on = c[led] > 0.75f && !BehindWall(p.z, -p.x);
+                Color s = kLed[led]; s.a = on ? m_MirrorGain[k] * flick : 0f;
+                Color32 center = s; s.a = 0f; Color32 edge = s;                 // 縁は透明 (にじんだ点)
+                int b0 = k * (kDotSeg + 1);
+                m_MirrorCol[b0] = center;
+                for (int i = 1; i <= kDotSeg; i++) m_MirrorCol[b0 + i] = edge;
             }
             m_MirrorMesh.colors32 = m_MirrorCol;
+        }
+
+        /// ライトから床の (x, y) へのあいだに壁板があるか (床に近い所だけなので、板の高さは見ない)
+        bool BehindWall(float x, float y)
+        {
+            float lx = Data.light.x, ly = Data.light.y, dx = x - lx, dy = y - ly;
+            foreach (var w in Data.walls)
+            {
+                float ex = w.x1 - w.x0, ey = w.y1 - w.y0, den = dx * ey - dy * ex;
+                if (Mathf.Abs(den) < 1e-6f) continue;
+                float s = ((w.x0 - lx) * ey - (w.y0 - ly) * ex) / den, u = ((w.x0 - lx) * dy - (w.y0 - ly) * dx) / den;
+                if (s > 0f && s < 1f && u > 0f && u < 1f) return true;
+            }
+            return false;
         }
 
         // 壁板の足 (規約「その他使用部材詳細」): 鉄板 150×150×4 mm に M20 のボルトを立て、塩ビ管 (VP25) で板を床から 30 mm 浮かせる

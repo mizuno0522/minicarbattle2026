@@ -72,9 +72,10 @@ def build(realism_file=None, route_file=None):
                         board_h=ARROW_SIGN['board_h'],
                         board_z0=ARROW_SIGN['board_z0'],
                         post_h=ARROW_SIGN['post_h'],
+                        foot_len=ARROW_SIGN['foot_len'],
                         post_r=ARROW_SIGN['post_r']),
         light=dict(x=LIGHT_POS[0], y=LIGHT_POS[1], z=LIGHT_POS[2],
-                   bar_ew=LIGHT_RIG['bar_ew'], bar_ns=LIGHT_RIG['bar_ns'],
+                   bar_ns=LIGHT_RIG['bar_ns'], leg_span=LIGHT_RIG['leg_span'],
                    bar_z=LIGHT_RIG['bar_z'], leg_r=LIGHT_RIG['leg_r']),
         tunnel_height_m=1.33,            # レギュレーション: 高さ 133cm・上部 OPEN
         camera=dict(width=int(p['cam_width']),
