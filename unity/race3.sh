@@ -13,7 +13,7 @@
 # スタートは規約のスタートライン 1 / 2 / 3 (p.21/24: 2.50 / 4.30 / 6.10 m) で、駐車枠は同じ番号の P1 / P2 / P3。
 # race_relay.py が各車の姿勢を他の 2 台へ /sim/rival_state・/sim/rival2_state として届け、車どうしの衝突と
 # LiDAR・超音波・ToF への映り込みを各車の sim が判定する。Unity は青のドメインで 3 台とも描く。
-# 環境変数: MODE (final|qualify)、LAPS (予選の周回)、ARROW (alternate|random|left|right|center)、
+# 環境変数: MODE (final|qualify)、LAPS (予選の周回)、ARROW (alternate|random|left|right|center)、LIDAR (ust|a1m8、unity/lidar_model.sh)、
 #   BLUE_PROFILE / YELLOW_PROFILE / GREEN_PROFILE (safe|attack)、YELLOW_MPPI / GREEN_MPPI (既定 false = PP)、
 #   BLUE_RANGE / YELLOW_RANGE (all|none|no_tof|no_sonar|rear_sonar_only|rear_only: 超音波・ToF を外す検証用)、FLAKY・DROP_P・GHOST_P (青と黄のセンサを不安定に: 例 FLAKY=sonar_rear DROP_P=0.2 GHOST_P=0.05)、CAR_SIM_ARGS (青と黄の sim に足す引数、+ で区切る: 例 lidar_black_area:=7.5,0.56,10.2,3.25+wheel_speed_scale:=1.1)、REAR_DIAG_TOF (true で後ろの左右の斜めの ToF、ハード案の検証用)、FINAL_S (決勝の走行時間 [s]、既定 180。短くすると駐車のフェーズを早く試せる)、RECORD (mp4)、PLAYER、UNITY_ARGS。Ctrl-C で全部止まる。ログは ~/.ros/log/race3_*.log
 MODE="${MODE:-final}"; LAPS="${LAPS:-3}"; ARROW="${ARROW:-alternate}"
@@ -32,6 +32,7 @@ COMMON="rviz:=false use_lidar:=true narrow_divider:=true arrow_dir:=$ARROW quali
 S1=0.187; S2=1.987; S3=3.787
 export RACE_POSE_LOG="${RACE_POSE_LOG:-$LOG/race3_pose}"
 PIDS=()
+source "$REPO/unity/lidar_model.sh"   # LIDAR=ust|a1m8
 cleanup() {
   trap - INT TERM
   echo "停止中..."
@@ -58,20 +59,23 @@ trap 'cleanup; exit 0' INT TERM
 echo "青 (MPPI・カメラ) を起動: ドメイン $D1、ライン 1 (P1)"
 ROS_DOMAIN_ID=$D1 ros2 launch minicar_sim sim.launch.py $COMMON profile:=${BLUE_PROFILE:-safe} \
   use_camera:=true camera_backend:=unity use_mppi:=true start_offset_m:=$S1 start_lane:=1 range_sensors:=${BLUE_RANGE:-all} range_flaky:=${FLAKY:-none} range_drop_p:=${DROP_P:-0.0} range_ghost_p:=${GHOST_P:-0.0} ${CAR_SIM_ARGS//+/ } \
-  > "$LOG/race3_blue.log" 2>&1 &
+  $LIDAR_SIM_ARGS $LIDAR_STACK_ARGS > "$LOG/race3_blue.log" 2>&1 &
 PIDS+=($!)
+start_deskew $D1 "$LOG/race3_deskew_blue.log"
 echo "黄 を起動: ドメイン $D2、ライン 2 (P2)"
 ROS_DOMAIN_ID=$D2 ros2 launch minicar_sim sim.launch.py $COMMON profile:=${YELLOW_PROFILE:-safe} \
   use_camera:=false camera_backend:=unity use_mppi:=${YELLOW_MPPI:-false} start_offset_m:=$S2 start_lane:=2 range_sensors:=${YELLOW_RANGE:-all} range_flaky:=${FLAKY:-none} range_drop_p:=${DROP_P:-0.0} range_ghost_p:=${GHOST_P:-0.0} ${CAR_SIM_ARGS//+/ } \
   arrow_follow:=true arrow_sign_from_sim:=true \
-  > "$LOG/race3_yellow.log" 2>&1 &
+  $LIDAR_SIM_ARGS $LIDAR_STACK_ARGS > "$LOG/race3_yellow.log" 2>&1 &
 PIDS+=($!)
+start_deskew $D2 "$LOG/race3_deskew_yellow.log"
 echo "緑 を起動: ドメイン $D3、ライン 3 (P3)"
 ROS_DOMAIN_ID=$D3 ros2 launch minicar_sim sim.launch.py $COMMON profile:=${GREEN_PROFILE:-safe} \
   use_camera:=false camera_backend:=unity use_mppi:=${GREEN_MPPI:-false} start_offset_m:=$S3 start_lane:=3 \
   arrow_follow:=true arrow_sign_from_sim:=true \
-  > "$LOG/race3_green.log" 2>&1 &
+  $LIDAR_SIM_ARGS $LIDAR_STACK_ARGS > "$LOG/race3_green.log" 2>&1 &
 PIDS+=($!)
+start_deskew $D3 "$LOG/race3_deskew_green.log"
 
 RELAY="$REPO/jetson/ros_ws/src/minicar_sim/scripts/race_relay.py"
 relay() {   # relay <src> <dst> <ログ名> [追加の引数]

@@ -1,6 +1,7 @@
 #!/bin/bash
 # 青 (MPPI・Jetson) 対 ゴースト (記録した黄の走りの再生) の 2 台レース。PC 側。
 #   ./unity/race_ghost.sh [周回数]            # 既定のゴースト: unity/ghosts/yellow_mppi_safe_line3_solo.csv
+#   LIDAR=a1m8 ./unity/race_ghost.sh 3     # 今の車 (A1M8・超音波 ToF なし) の構成。unity/lidar_model.sh
 #   GHOST_CSV=<race2_pose_82.csv など> RECORD=~/Videos/x.mp4 ./unity/race_ghost.sh 3
 # ゴースト = race2.sh が記録した相手の走り (race2_pose_<ドメイン>.csv の自車列) を /sim/rival_state として再生する。
 # 毎回同じ相手なので、MPPI の修正を同じ条件で比べられる。相手の走行スタックは動かさない。
@@ -11,6 +12,7 @@ export RACE_POSE_LOG="${RACE_POSE_LOG:-$LOG/race2_pose}"
 source /opt/ros/humble/setup.bash; source "$REPO/jetson/ros_ws/install/setup.bash"; source "$HOME/ros2_unity_ws/install/setup.bash"
 GHOST_CSV="${GHOST_CSV:-$REPO/unity/ghosts/yellow_mppi_safe_line3_solo.csv}"
 PIDS=()
+source "$REPO/unity/lidar_model.sh"   # LIDAR=ust|a1m8
 cleanup() {
   trap - INT TERM
   ROS_DOMAIN_ID=$D timeout 5 ros2 topic pub -1 /run std_msgs/Bool "data: false" >/dev/null 2>&1
@@ -30,8 +32,9 @@ echo "青 (MPPI) の sim を PC で起動: ドメイン $D。相手はゴース�
 # Jetson の青スタックは自車位置を推定するので、初期位置 (sim_host と同じ start_offset_m) を Jetson 側でも渡す
 echo "  Jetson 側の引数: start_offset_m:=${BLUE_AHEAD_M:-1.987} start_lateral_m:=0.0 (sim_host と同じ値)"
 ROS_DOMAIN_ID=$D ros2 launch minicar_sim sim_host.launch.py race_physics:=true rviz:=false use_lidar:=true narrow_divider:=true arrow_dir:=center \
-  unity_player:=none use_camera:=true camera_backend:=unity start_offset_m:=${BLUE_AHEAD_M:-1.987} range_sensors:=${BLUE_RANGE:-all} rear_diag_tof:=${REAR_DIAG_TOF:-false} ${CAR_SIM_ARGS//+/ } > "$LOG/race2_blue.log" 2>&1 &
+  unity_player:=none use_camera:=true camera_backend:=unity start_offset_m:=${BLUE_AHEAD_M:-1.987} range_sensors:=${BLUE_RANGE:-all} rear_diag_tof:=${REAR_DIAG_TOF:-false} ${CAR_SIM_ARGS//+/ } $LIDAR_SIM_ARGS > "$LOG/race2_blue.log" 2>&1 &
 PIDS+=($!)
+start_deskew $D "$LOG/race2_deskew_blue.log"
 ROS_DOMAIN_ID=$D ros2 run minicar_sim ghost_replay.py "$GHOST_CSV" > "$LOG/race2_ghost.log" 2>&1 &
 PIDS+=($!)
 # 2 台目のゴースト (GHOST2_CSV、/sim/rival2_state。止まった車をもう 1 台置く回帰の場面用)

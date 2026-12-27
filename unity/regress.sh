@@ -14,11 +14,13 @@
 #         nec   2 周目、右上の角の出口に止まった車 (7 s で消える。見通しの悪い角の先の詰まりに追突しないか)
 #         nec2  右上の角の入口に 2 台が固まって止まる (2 台が 1 つの大きな塊に見えても気づくか)
 #         nbb   nb に加えて、入り直しで下がる先 (斜め後ろ) にもう 1 台止まった車 (後ろの見え方・後退の判断の検証)
+#   LIDAR=a1m8 で今の車 (A1M8・超音波 ToF なし) の構成 (unity/lidar_model.sh)
 #   STACK_CAM='use_camera:=true opponent_cam:=true' でカメラの他車検出も起動 (/camera_debug/opponent_info、検証用)
 #   結果: $OUT (既定 ~/.ros/log/regress/<日時>/) の summary.txt。1 本 1〜2 分。
 #   ✎ 2026-09-29: scratchpad の lrun.sh / batch_*.sh を固定のツールにした。
 #   指標: 3 周のタイム (単独との差 = 1 回のやり取りあたりの損失)、自動復帰・接触の回数、真値の周回との一致、逆走
 REPO=$(cd "$(dirname "$0")/.." && pwd)
+source "$REPO/unity/lidar_model.sh"   # LIDAR=ust|a1m8 (race_ghost.sh にも引き継ぐ。車側の引数 LIDAR_STACK_ARGS はここで渡す)
 PROFILES=${1:-both}; shift
 [ "$PROFILES" = both ] && PROFILES="attack safe"
 SCNS=${*:-solo slow static gB gB12 nb}
@@ -43,7 +45,7 @@ one() {  # one <名前> <profile> <ゴースト> <倍率>
   until grep -q "Jetson の車両スタック" "$O/host.log" 2>/dev/null || [ $((SECONDS-S)) -gt 60 ]; do sleep 2; done
   ( source /opt/ros/humble/setup.bash; source "$REPO/jetson/ros_ws/install/setup.bash"; export ROS_DOMAIN_ID=81
     exec setsid ros2 launch minicar_sim vehicle_stack.launch.py ${STACK_CAM:-use_camera:=false} use_mppi:=true profile:=$P \
-      start_offset_m:=3.787 start_lateral_m:=0.0 ) > "$O/stack.log" 2>&1 &
+      start_offset_m:=3.787 start_lateral_m:=0.0 $LIDAR_STACK_ARGS ) > "$O/stack.log" 2>&1 &
   local SPID=$!; S=$SECONDS
   until grep -q "=== 結果 ===" "$O/host.log" || grep -q "予選終了" "$O/stack.log" || [ $((SECONDS-S)) -gt 900 ]; do sleep 3; done; sleep 2
   cp ~/.ros/log/race2_blue.log ~/.ros/log/race2_pose_81.csv "$O/" 2>/dev/null

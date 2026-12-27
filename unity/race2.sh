@@ -44,6 +44,7 @@ YELLOW_AHEAD_M="${YELLOW_AHEAD_M:-3.787}"
 # 2 台の位置と距離を CSV に (~/.ros/log/race2_pose_81.csv / _82.csv)
 export RACE_POSE_LOG="${RACE_POSE_LOG:-$LOG/race2_pose}"
 PIDS=()
+source "$REPO/unity/lidar_model.sh"   # LIDAR=ust|a1m8
 cleanup() {
   trap - INT TERM
   echo "停止中..."
@@ -76,21 +77,23 @@ if [ "$BLUE_HOST" = jetson ]; then
   echo "  Jetson 側の引数: start_offset_m:=$BLUE_AHEAD_M start_lateral_m:=0.0 (sim_host と同じ値)"
   ROS_DOMAIN_ID=$BLUE_DOMAIN ros2 launch minicar_sim sim_host.launch.py \
     rviz:=false use_lidar:=true narrow_divider:=true arrow_dir:=center unity_player:=none race_physics:=true \
-    use_camera:=true camera_backend:=unity start_offset_m:=$BLUE_AHEAD_M \
+    use_camera:=true camera_backend:=unity start_offset_m:=$BLUE_AHEAD_M $LIDAR_SIM_ARGS \
     > "$LOG/race2_blue.log" 2>&1 &
 else
   echo "青 (MPPI) を起動: ドメイン $BLUE_DOMAIN"
   ROS_DOMAIN_ID=$BLUE_DOMAIN ros2 launch minicar_sim sim.launch.py $COMMON profile:=${BLUE_PROFILE:-safe} \
-    use_camera:=true camera_backend:=unity use_mppi:=true start_offset_m:=$BLUE_AHEAD_M \
+    use_camera:=true camera_backend:=unity use_mppi:=true start_offset_m:=$BLUE_AHEAD_M $LIDAR_SIM_ARGS $LIDAR_STACK_ARGS \
     > "$LOG/race2_blue.log" 2>&1 &
 fi
 PIDS+=($!)
+start_deskew $BLUE_DOMAIN "$LOG/race2_deskew_blue.log"
 
 echo "黄 (Pure Pursuit) を起動: ドメイン $YELLOW_DOMAIN"
 ROS_DOMAIN_ID=$YELLOW_DOMAIN ros2 launch minicar_sim sim.launch.py $COMMON \
-  profile:=${YELLOW_PROFILE:-safe} use_camera:=false camera_backend:=unity use_mppi:=false start_offset_m:=$YELLOW_AHEAD_M \
+  profile:=${YELLOW_PROFILE:-safe} use_camera:=false camera_backend:=unity use_mppi:=false start_offset_m:=$YELLOW_AHEAD_M $LIDAR_SIM_ARGS $LIDAR_STACK_ARGS \
   > "$LOG/race2_yellow.log" 2>&1 &
 PIDS+=($!)
+start_deskew $YELLOW_DOMAIN "$LOG/race2_deskew_yellow.log"
 
 python3 "$REPO/jetson/ros_ws/src/minicar_sim/scripts/race_relay.py" \
   --src-domain $YELLOW_DOMAIN --dst-domain $BLUE_DOMAIN > "$LOG/race2_relay.log" 2>&1 &

@@ -798,9 +798,16 @@ class VehicleSim(Node):
         self.get_logger().info(
             f"VehicleSim started. コース全長 {self.course.total_length:.2f}m, "
             f"矢印={_ARROW_DIR_NAMES[self.arrow_dir]}, "
-            f"測距={'LiDAR(UST-20LX相当)' if self.use_lidar else '固定ToF'}"
+            f"測距={self._lidar_desc() if self.use_lidar else '固定ToF'}, "
+            f"超音波・ToF={'なし' if set(self._range_off) >= {'sonar', 'tof'} else ('一部なし ' + '・'.join(self._range_off)) if self._range_off else 'あり'}"
             f"{', 合成カメラON' if self.use_camera else ''}"
         )
+
+    def _lidar_desc(self):
+        """起動ログ用: 実際の LiDAR の設定 (✎ 2026-12-28 前は固定の文字「UST-20LX相当」だった)。"""
+        return (f"LiDAR({self.lidar_rate:g} Hz・画角 {math.degrees(self.lidar_fov):.0f} 度・{math.degrees(self.lidar_res):.2f} 度刻み・"
+                f"{'1 周のあいだの動きでゆがむ' if self.lidar_rolling else 'ゆがみなし'}・"
+                f"距離のノイズ {self.lidar_noise_ratio * 100:g} %・{self.get_parameter('scan_topic').value})")
 
     # -----------------------------------------------------------------
     def cb_cmd(self, msg: DriveCommand):
