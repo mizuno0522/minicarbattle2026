@@ -458,6 +458,7 @@ class VehicleSim(Node):
         self.cog_h = float(p('cog_height_m').value)
         self.veh_len = float(p('vehicle_length_m').value)
         self._a_x_prev = 0.0
+        self._ds_wheel_pending = 0.0     # 前回の配信からの車輪の走行距離 [m]
         self.slide_damp = float(p('slide_damp_ratio').value)
         self.slide_share = float(p('slide_share').value)
         self.rough_drag = float(p('rough_drag_per_s').value)
@@ -1324,7 +1325,7 @@ class VehicleSim(Node):
         self.distance += abs(ds_ground)
         if self.rpm_model:
             ds_wheel = self._model_v * dt          # パルスは無い。スロットルからの見積もりだけ
-        self._ds_wheel_pending = ds_wheel
+        self._ds_wheel_pending += ds_wheel       # 配信までの全ステップを足す
         self._gimmick = gim
         self._slip = slip
 
@@ -1614,12 +1615,15 @@ class VehicleSim(Node):
             self._pub_range(self.pub_sonar, stamp, 'sonar_front', d_f, 4.0,
                             Range.ULTRASOUND)
 
-        ds = getattr(self, '_ds_wheel_pending', 0.0)
+        ds = self._ds_wheel_pending
         self._ds_wheel_pending = 0.0
         m = Float32()
         if self.pulse_coast and abs(self.cmd_throttle) < 0.05:
             ds = 0.0                                   # 惰行中はパルスが出ない (実機の疑い)
-        m.data = float(ds * 5.0 * self.wheel_scale)   # 20Hz publish 相当にまとめる。車輪速の縮尺の誤りも (自己位置が使うのはこちら)
+        # 前回の配信からの走行距離 (実機の arduino_bridge と同じ約束)。車輪速の縮尺の誤りも (自己位置が使うのはこちら)
+        # ✎ 2026-12-27: 直前の 1 ステップ × 5 を出していた。カメラの描画でステップの間隔が乱れると距離が狂い、
+        #   融合が空転と見て (真の滑り 0.02 に推定 0.4〜0.6)、滑りやすい路面として減速していた
+        m.data = float(ds * self.wheel_scale)
         self.pub_wheel.publish(m)
 
         st = VehicleStatus()
