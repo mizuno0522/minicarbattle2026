@@ -64,6 +64,7 @@ namespace Minicar
                 m_Cars[i].Root.SetPositionAndRotation(RosFrame.ToUnity(r[1], r[2], 0.0), RosFrame.Yaw(r[3]));
                 m_Cars[i].Apply(r[4], r[5], r[6], dt);
             }
+            m_Course.SetLightTime(t);
             int s = 0; while (s + 1 < m_F.sigT.Length && m_F.sigT[s + 1] <= t) s++;
             if (m_F.sigDir[s] != m_Sig) { m_Sig = m_F.sigDir[s]; m_Course.ArrowFrontMaterial.mainTexture = ArrowTexture.Make(m_Sig); m_Course.ArrowFrontMaterial.color = Color.white; }
         }

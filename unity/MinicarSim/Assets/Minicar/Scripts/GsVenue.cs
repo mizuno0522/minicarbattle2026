@@ -1,5 +1,5 @@
 // コースと会場を 3DGS の立体で描く (-gsply <file.ply>)。指定が無ければ何もしない (従来の見た目のまま)
-//   立体に置き換わる部品 (床・板・部屋) は、立体を描くカメラには写さない。信号機と車は従来の部品のまま重ねる。
+//   立体に置き換わる部品 (床・板・部屋) は、立体を描くカメラには写さない。信号機・③のステージライト・車は従来の部品のまま重ねる。
 //   物理と LiDAR は vehicle_sim のままなので、変わるのはカメラ画像だけ。
 using System.IO;
 using GaussianSplatting.Runtime;
@@ -97,12 +97,13 @@ namespace Minicar
         static bool Loaded => s_Gs == null || (!s_Gs.isLoading && s_Gs.HasValidRenderSetup) || !string.IsNullOrEmpty(s_Gs.loadError);
         public static bool Ready => s_Gs == null || Env != null || !string.IsNullOrEmpty(s_Gs.loadError);
 
-        public static void Attach(string ply, params Camera[] cams)
+        public static void Attach(string ply, WallData[] walls, float wallTop, GameObject divider, params Camera[] cams)
         {
             if (string.IsNullOrEmpty(ply)) return;
             if (!File.Exists(ply)) { Debug.LogError("[GsVenue] ファイルが無い: " + ply); return; }
             foreach (var r in GameObject.Find("Course").GetComponentsInChildren<Renderer>(true))
-                if (!IsSign(r)) r.gameObject.layer = kCourseLayer;
+                if (!Keep(r)) r.gameObject.layer = kCourseLayer;
+            AddWallMask(walls, wallTop, divider);
             foreach (var c in cams)
             {
                 c.cullingMask &= ~(1 << kCourseLayer);
@@ -128,11 +129,31 @@ namespace Minicar
             Debug.Log("[GsVenue] 読み込み: " + ply);
         }
 
-        // 信号機 (矢印の向きが走行中に変わる) は従来の部品を使う
-        static bool IsSign(Renderer r)
+        // 走行中に変わる物 (信号機の矢印、③のステージライトと床の光の点) は従来の部品を使う
+        static bool Keep(Renderer r)
         {
             string n = r.gameObject.name;
-            return n.StartsWith("Arrow");
+            return n.StartsWith("Arrow") || n.StartsWith("Light") || n.StartsWith("StageLight") || n == "MirrorDots";
+        }
+
+        /// 立体の板は深度を持たないので、板の向こうの光の点や影が透けて見える。立体のあとに、板の形の深度だけを書く
+        static void AddWallMask(WallData[] walls, float top, GameObject divider)
+        {
+            var mat = new Material(Resources.Load<Shader>("DepthMask"));
+            var root = GameObject.Find("Course").transform;
+            foreach (var w in walls)
+            {
+                Vector3 a = RosFrame.ToUnity(w.x0, w.y0, top * 0.5f), b = RosFrame.ToUnity(w.x1, w.y1, top * 0.5f);
+                if ((b - a).sqrMagnitude < 1e-4f) continue;
+                var q = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                Object.Destroy(q.GetComponent<Collider>());
+                q.name = "WallMask";
+                q.transform.SetPositionAndRotation((a + b) * 0.5f, Quaternion.LookRotation(b - a, Vector3.up));
+                q.transform.localScale = new Vector3(0.019f, top, (b - a).magnitude);
+                q.transform.SetParent(w.divider && divider != null ? divider.transform : root, true);
+                var r = q.GetComponent<Renderer>(); r.sharedMaterial = mat;
+                r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off; r.receiveShadows = false;
+            }
         }
     }
 }

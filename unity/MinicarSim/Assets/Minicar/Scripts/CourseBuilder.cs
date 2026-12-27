@@ -67,7 +67,7 @@ namespace Minicar
         static readonly HashSet<string> kOverhead = new HashSet<string>
         {
             "CurtainRoof", "CurtainWDrop", "TunnelBarS", "TunnelBarN", "TunnelBarW", "TunnelBarE", "TunnelPost",
-            "LightBarEW", "LightBarNS", "StageLight", "ArrowTopBar", "ArrowHanger",
+            "LightBarNS", "LightLeg", "StageLight", "ArrowTopBar", "ArrowHanger",
         };
 
         void MarkOverhead()
@@ -305,7 +305,7 @@ namespace Minicar
         {
             var s = Data.arrow_sign;
             var sus = Lit(kSus, null, 0.7f);
-            // 門型フレーム: 左右の支柱 (壁の上) と上の横棒
+            // 門型フレーム: 左右の支柱 (壁の板のすぐ外側)、足元の 30cm の棒 (壁と平行)、上の横棒 (規約 p.30)
             foreach (float py in new[] { s.post_y0, s.post_y1 })
             {
                 var post = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
@@ -314,6 +314,7 @@ namespace Minicar
                 post.transform.position = RosFrame.ToUnity(s.x, py, s.post_h * 0.5f);
                 post.transform.localScale = new Vector3(s.post_r * 2f, s.post_h * 0.5f, s.post_r * 2f);
                 post.GetComponent<Renderer>().sharedMaterial = sus;
+                Box("ArrowFoot", RosFrame.ToUnity(s.x, py, s.post_r), new Vector3(s.post_r * 2f, s.post_r * 2f, s.foot_len), Quaternion.identity, sus);
             }
             float span = s.post_y1 - s.post_y0, midY = (s.post_y0 + s.post_y1) * 0.5f;
             Box("ArrowTopBar", RosFrame.ToUnity(s.x, midY, s.post_h), new Vector3(span, 0.02f, 0.02f), Quaternion.identity, sus);
@@ -337,11 +338,12 @@ namespace Minicar
 
         void BuildLightRig()
         {
-            // ③ライトかく乱: 十字の SUS 材の交点にステージライトを吊る
+            // ③ライトかく乱: 上下の仕切りの間に渡した SUS 材 1 本の真ん中に、ステージライトを下げる (規約 p.28)。両端は脚
             var l = Data.light;
             var sus = Lit(kSus, null, 0.7f);
-            Box("LightBarEW", RosFrame.ToUnity(l.x, l.y, l.bar_z), new Vector3(0.02f, 0.02f, l.bar_ew), Quaternion.identity, sus);
             Box("LightBarNS", RosFrame.ToUnity(l.x, l.y, l.bar_z), new Vector3(l.bar_ns, 0.02f, 0.02f), Quaternion.identity, sus);
+            foreach (float s in new[] { -0.5f, 0.5f })
+                Box("LightLeg", RosFrame.ToUnity(l.x, l.y + s * l.leg_span, l.bar_z * 0.5f), new Vector3(l.leg_r * 2f, l.bar_z, l.leg_r * 2f), Quaternion.identity, sus);
             var ball = GameObject.CreatePrimitive(PrimitiveType.Sphere);
             Destroy(ball.GetComponent<Collider>());
             ball.name = "StageLight";
@@ -358,6 +360,7 @@ namespace Minicar
             DisturbLight.range = 2.2f;
             DisturbLight.intensity = 2.5f;
             DisturbLight.shadows = LightShadows.None;
+            DisturbLight.cullingMask = ~(1 << RvizLayout.OverheadLayer);      // 棒・脚・ライトの本体は染めない
             MakeMirrorBall(ball);               // 色の点を床に散らすミラーボール (規約 解説③)
         }
 

@@ -204,7 +204,7 @@ namespace Minicar
             // 負荷だけ (✎ 2026-10-06、HDRP を正として jetracer_sim と合わせた。docs/unity_sim.md「リアルな表示」)
             RenderCompat.AfterBuild(m_Course, new[] { m_SensorCam, m_RivalCam }, false);
             // -gsply <file.ply>: コースと会場を、会場の写真と図面から作った立体 (3DGS) で描く。信号機と車は従来の部品を重ねる
-            GsVenue.Attach(Arg("-gsply", ""), Arg("-gschase", "0") != "0" ? new List<Camera>(m_Aic.ChaseCameras) { m_SensorCam, m_ViewCam }.ToArray() : new[] { m_SensorCam, m_ViewCam });
+            GsVenue.Attach(Arg("-gsply", ""), m_Course.Data.walls, m_Course.Data.wall_base_m + m_Course.Data.wall_height_m, m_Course.Divider, Arg("-gschase", "0") != "0" ? new List<Camera>(m_Aic.ChaseCameras) { m_SensorCam, m_ViewCam }.ToArray() : new[] { m_SensorCam, m_ViewCam });
             GsVenue.AddShadow(m_OwnCar.Root, kOwnCarLayer); GsVenue.AddShadow(m_Opponent.Root, 0);
             GsVenue.AddShadow(m_Rival.Root, kRivalLayer); GsVenue.AddShadow(m_Rival2.Root, kRival2Layer);
             if (Arg("-demorender", "") != "")      // デモ動画の書き出し (ROS につながない。DemoPlayer.cs)
@@ -627,22 +627,9 @@ namespace Minicar
                 if (old != null) Destroy(old);
             }
 
-            // ③ライトかく乱: 7 色を 2 秒ごと・明滅は sim 時間基準 (vehicle_sim の _scene_light と同じ周期)
-            var light = m_Course.DisturbLight;
-            if (light != null)
-            {
-                double t = S(F.SimTime);
-                light.intensity = 2.5f * (1f + 0.46f * Mathf.Sin((float)(t * 6.0)));
-                light.color = kTints[(int)(t / 2.0) % kTints.Length];
-            }
+            // ③ライトかく乱は sim 時間基準 (vehicle_sim の _scene_light と同じ周期)
+            m_Course.SetLightTime(S(F.SimTime));
         }
-
-        static readonly Color[] kTints =
-        {
-            new Color(1f, 1f, 1f), new Color(1f, 0.55f, 0.55f), new Color(0.55f, 1f, 0.55f),
-            new Color(0.55f, 0.55f, 1f), new Color(1f, 0.95f, 0.5f), new Color(0.5f, 0.95f, 1f),
-            new Color(1f, 0.55f, 0.95f),
-        };
 
         // ------------------------------------------------------------------
         void Capture()
