@@ -11,6 +11,7 @@ install(PROGRAMS
   scripts/arduino_bridge.py
   scripts/camera_node.py
   scripts/calibrate_fisheye.py
+  scripts/engine_sound_node.py
   DESTINATION lib/${PROJECT_NAME}
 )
 
