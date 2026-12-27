@@ -23,7 +23,9 @@ ROUTE_Q=outer_u2   # ✎ 11/7 夜: 北東の角を R≈1 m (outer_u は車の舵
 #   TILT=0.7: 傾きフィルタ (会場の q.sh check で前下がりが違えば TILT=<度> bash q.sh prep で起動し直す) (ビームが壁の下端より低くなる距離より先の点を捨てる、11/7 実測の前下がり)
 #   match_along_min_gain: 通路で前後が決まらないときは横だけ直す (全設定で 0 = 無効だった)
 #   融合の窓の速さの植木算 (+3.3%) はコードで直した (起動の引数は要らない)
-QFIX="match_along_min_gain:=0.0005 obs_match_gain:=0.0 front_along_gain:=${FA:-0.5} rpm_model_esc_gain:=${ESTG:-11.5}"   # obs_match_gain: 照合の前後の補正を速さへ返さない (11/8 1:45、なぜ 5 回)
+QFIX="match_along_min_gain:=0.0005 obs_match_gain:=0.0 front_along_gain:=${FA:-0.5} rpm_model_esc_gain:=${ESTG:-11.5} wheel_scale_learn_gain:=${WSL:-0.03}"   # obs_match_gain: 照合の前後の補正を速さへ返さない (11/8 1:45、なぜ 5 回)
+# ✎ 12/27: wheel_scale_learn_gain = LiDAR が前後を直した量から速さの見積もりの倍率を走りながら学ぶ (WSL=0 で無効)。11/8 本番の録画の
+#   再生で融合の速さの不足 7〜8% → 3%。実機は未走行
 # ✎ 11/8 昼 (試走の解析): front_along_gain = 正面の壁の実測と地図の差で前後を直す (FA=0 で無効)。あわせて sensor_fusion の既定で
 #   再位置決めの飛びの制限を横と前後に分けた (reloc_jump_along_per_m 0.35)。試走で L2 西端の正しい戻しを 13 回捨てていた
 # ✎ 11/8 14:1x: 速さの見積もりの傾きだけ 11.5 (ESTG で変更、速度制御の見込みは 12 のまま)。試走の実測は本当/見積もり 中央 0.91 で、
@@ -41,8 +43,7 @@ launch_v() { grep -m1 -o "'v_max': '[0-9.]*'\|v_max: [0-9.]*\|v_max:=[0-9.]*" ra
 case "$1" in
 prep)
   P=${2:-1}
-  [ -e /dev/ttyUSB0 ] || { echo "★ Nano の USB (/dev/ttyUSB0) が無い"; exit 1; }
-  ip -br addr show enP8p1s0 | grep -q ' UP ' || { echo "★ LiDAR の有線リンクが切れている (LAN ケーブル・12V 電源)"; exit 1; }
+  . $S/ports.sh; check_ports || exit 1
   pgrep -x tegrastats >/dev/null || { mkdir -p ~/ros_ws/scratchpad/crashwatch; nohup tegrastats --interval 10000 --logfile ~/ros_ws/scratchpad/crashwatch/tegrastats_$(date +%m%d).log >/dev/null 2>&1 & echo "tegrastats の記録を始めた"; }
   rm -f go go.stop tune_state.json
   L0=$(wc -l < armed.log)

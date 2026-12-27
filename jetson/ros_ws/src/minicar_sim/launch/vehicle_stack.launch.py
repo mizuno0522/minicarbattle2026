@@ -158,10 +158,12 @@ DeclareLaunchArgument('route_name', default_value='',
         DeclareLaunchArgument('match_along_min_gain', default_value=''),
         DeclareLaunchArgument('match_along_search_m', default_value=''),
         DeclareLaunchArgument('front_along_gain', default_value=''),
+        DeclareLaunchArgument('wheel_scale_learn_gain', default_value=''),
         DeclareLaunchArgument('obs_spin_max_s', default_value=''),
         DeclareLaunchArgument('obs_min_ratio_nowheel', default_value=''),
         DeclareLaunchArgument('obs_match_gain', default_value=''),
         DeclareLaunchArgument('scan_latency_s', default_value=''),
+        DeclareLaunchArgument('health_age_grace_s', default_value=''),
         DeclareLaunchArgument('stall_check', default_value=''),
         DeclareLaunchArgument('wheel_speed_window_s', default_value=''),
         DeclareLaunchArgument('route_file',
@@ -323,7 +325,7 @@ def _tunable_nodes(context):
                 'reloc_enable': flag('reloc_enable', 'true'),
                 'stall_flag': rpm_model,
                 'zero_wheel_stop_s': 1.0 if rpm_model else 0.0}
-    for arg in ('map_wall_tol_m', 'scan_latency_s', 'wheel_speed_window_s', 'match_front_far_m', 'match_along_min_gain', 'match_along_search_m', 'front_along_gain', 'obs_spin_max_s', 'obs_min_ratio_nowheel', 'obs_match_gain'):
+    for arg in ('map_wall_tol_m', 'scan_latency_s', 'health_age_grace_s', 'wheel_speed_window_s', 'match_front_far_m', 'match_along_min_gain', 'match_along_search_m', 'front_along_gain', 'wheel_scale_learn_gain', 'obs_spin_max_s', 'obs_min_ratio_nowheel', 'obs_match_gain'):
         if cfg.get(arg, '').strip():
             fus_over[arg] = float(cfg[arg])
     if cfg.get('stall_check', '').strip():

@@ -11,9 +11,11 @@ pkill -TERM -f '[r]os2 launch minicar'
 sleep 3
 pkill -TERM -f 'ros_ws/install/[m]inicar_'
 pkill -TERM -f '[u]rg_node_driver'
+pkill -TERM -f '[r]plidar_node'
 pkill -TERM -f '[s]can_floor_filter.py'
 pkill -TERM -f '[s]can_tilt_filter.py'
 sleep 3
 pkill -KILL -f 'ros_ws/install/[m]inicar_'
 pkill -KILL -f '[u]rg_node_driver'
+pkill -KILL -f '[r]plidar_node'
 echo "残り: $(pgrep -f 'ros_ws/install/[m]inicar_|[u]rg_node_driver|[r]os2 launch minicar|[s]can_floor_filter|[s]can_tilt_filter' | wc -l)"

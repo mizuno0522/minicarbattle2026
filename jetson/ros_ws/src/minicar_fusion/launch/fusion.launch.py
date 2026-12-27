@@ -11,7 +11,7 @@ import os
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
-from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
+from launch.substitutions import PythonExpression, LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
@@ -42,12 +42,17 @@ def generate_launch_description():
                               description='false で地磁気を向きの補正に使わない (ジャイロ + 地図照合だけ)'),
         DeclareLaunchArgument('use_keepout_areas', default_value='true',
                               description='false で ④滑り板などの進入禁止の仮想の壁を置かない (板の上を通る経路 outer_plate 用)'),
+        DeclareLaunchArgument('health_age_grace_s',
+                              default_value=PythonExpression(["'0.10' if '", LaunchConfiguration('profile'), "' == 'attack' else '0.0'"]),   # fusion_attack.yaml と同じ値
+                              description='測距がこの秒数より古いときだけ健全度を下げて減速する。A1M8 は正常でも次のスキャンまで 0.14 s 空くので 0.17'),
         DeclareLaunchArgument('scan_latency_s', default_value='0.0',
                               description='スキャンが姿勢より古いぶん [s] (地図の壁の印だけ補正。実機 0.11)'),
         DeclareLaunchArgument('match_front_far_m', default_value='0.0'),
         DeclareLaunchArgument('match_along_min_gain', default_value='0.0'),
         DeclareLaunchArgument('front_along_gain', default_value='0.0',
                               description='正面の壁の実測と地図の予測の差で前後を直す率 (11/8、0 = 使わない)'),
+        DeclareLaunchArgument('wheel_scale_learn_gain', default_value='0.0',
+                              description='LiDAR の前後の直しから車輪速の倍率を学ぶ率 [1/m] (12/27、0 = 学ばない)'),
         DeclareLaunchArgument('match_along_search_m', default_value='0.0',
                               description='照合した姿勢を進行方向へ ±これだけずらしてコストの一意な谷を探す (速さの見積もりのずれで前後が 0.4 m を超えて遅れ・進みしたとき用、11/8)。0 = 使わない'),
         DeclareLaunchArgument('obs_match_gain', default_value='0.3'),
@@ -71,6 +76,8 @@ def generate_launch_description():
                               LaunchConfiguration('use_magnetometer'), value_type=bool),
                           'use_keepout_areas': ParameterValue(
                               LaunchConfiguration('use_keepout_areas'), value_type=bool),
+                          'health_age_grace_s': ParameterValue(
+                              LaunchConfiguration('health_age_grace_s'), value_type=float),
                           'scan_latency_s': ParameterValue(
                               LaunchConfiguration('scan_latency_s'), value_type=float),
                           'obs_match_gain': ParameterValue(
@@ -79,6 +86,8 @@ def generate_launch_description():
                               LaunchConfiguration('match_along_min_gain'), value_type=float),
                           'front_along_gain': ParameterValue(
                               LaunchConfiguration('front_along_gain'), value_type=float),
+                          'wheel_scale_learn_gain': ParameterValue(
+                              LaunchConfiguration('wheel_scale_learn_gain'), value_type=float),
                           'match_along_search_m': ParameterValue(
                               LaunchConfiguration('match_along_search_m'), value_type=float),
                           'match_front_far_m': ParameterValue(

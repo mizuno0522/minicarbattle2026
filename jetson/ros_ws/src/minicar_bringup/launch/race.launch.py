@@ -141,7 +141,9 @@ def generate_launch_description():
         DeclareLaunchArgument('use_parking', default_value='true',
                               description='駐車チャレンジ関連ノードを起動する'),
         DeclareLaunchArgument('use_lidar', default_value='true',
-                              description='北陽 UST-20LX を使う。いまの実機は距離を見るのがこれだけなので false では走れない'),
+                              description='LiDAR (lidar_model) を使う。いまの実機は距離を見るのがこれだけなので false では走れない'),
+        DeclareLaunchArgument('lidar_model', default_value='a1m8',
+                              description='a1m8 = RPLIDAR A1M8 (USB、2026-12-27 から) / ust = 北陽 UST-20LX (返却済み)'),
         DeclareLaunchArgument('lidar_ip', default_value='192.168.0.10',
                               description='UST-20LX の IP アドレス'),
         DeclareLaunchArgument('use_fusion', default_value='true',
@@ -171,6 +173,7 @@ def generate_launch_description():
         DeclareLaunchArgument('obs_match_gain', default_value='0.3', description='照合の前後の補正を速さへ返す率 (11/8: 0 = 位置だけ直す)'),
         DeclareLaunchArgument('match_along_min_gain', default_value='0.0', description='照合で前後が決まらない (通路) とみて横だけ直すコストの増えの下限 [m²] (0 = 使わない)'),
         DeclareLaunchArgument('front_along_gain', default_value='0.0', description='正面の壁で前後を直す率 (11/8: 速さの見積もりのずれ対策、0 = 使わない)'),
+        DeclareLaunchArgument('wheel_scale_learn_gain', default_value='0.0', description='LiDAR の前後の直しから車輪速の倍率を学ぶ率 [1/m] (12/27、0 = 学ばない)'),
         DeclareLaunchArgument('match_along_search_m', default_value='0.0', description='照合の前後の広い探索 ±[m] (11/8: 速さの見積もりのずれで U ターン入口を行き過ぎる対策、0 = 使わない)'),
         DeclareLaunchArgument('match_front_far_m', default_value='0.0', description='照合で正面 ±12 度のこれより遠い点を落とす (LiDAR の前下がりで床を壁と取り違える対策、0 = 使わない)'),
         DeclareLaunchArgument('scan_latency_s', default_value='0.0'),
@@ -204,7 +207,7 @@ def generate_launch_description():
                                          ["str(max(0.16, min(0.38, round(1.3 * float('", v_max, "' or 3.0) / 9.0 + 0.045, 3))))"])}),
 
         # LiDAR (無制限部門)。/scan の供給元。
-        include(hw, 'lidar.launch.py', {'lidar_ip': lidar_ip},
+        include(hw, 'lidar.launch.py', {'lidar_ip': lidar_ip, 'lidar_model': LaunchConfiguration('lidar_model')},
                 condition=IfCondition(use_lidar)),
 
         # スタート位置 (地図座標)。L1 の中心 y = 1.21 m で東向き。図面どおり 2.50 / 4.30 / 6.10 (1.80 m 間隔)。
@@ -241,8 +244,10 @@ def generate_launch_description():
                  'match_along_min_gain': LaunchConfiguration('match_along_min_gain'),
                  'match_along_search_m': LaunchConfiguration('match_along_search_m'),
                  'front_along_gain': LaunchConfiguration('front_along_gain'),
+                 'wheel_scale_learn_gain': LaunchConfiguration('wheel_scale_learn_gain'),
                  'obs_match_gain': LaunchConfiguration('obs_match_gain'),
                  'scan_latency_s': LaunchConfiguration('scan_latency_s'),
+                 'health_age_grace_s': PythonExpression(["'0.17' if '", LaunchConfiguration('lidar_model'), "' == 'a1m8' else '0.10' if '", LaunchConfiguration('profile'), "' == 'attack' else '0.0'"]),
                  'use_keepout_areas': LaunchConfiguration('use_keepout_areas'),
                  'reloc_enable': LaunchConfiguration('reloc_enable'),
                  'zero_wheel_stop_s': PythonExpression(["'1.0' if '", LaunchConfiguration('rpm_model'), "' == 'true' else '0.0'"]),

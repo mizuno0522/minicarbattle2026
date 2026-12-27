@@ -15,6 +15,7 @@ export PYTHONNOUSERSITE=1 MINICAR_SCAN_TOPIC=/scan_raw
 #   ★16:47 の実機で L1 東行きが崩れたので既定は地図のまま (SLOPE_GAP=6.55,7.55 を付けたときだけ動かす)
 export MINICAR_SLOPE_GAP=${SLOPE_GAP:-}
 LANE=${1:-1}; shift
+. $S/ports.sh; check_ports || exit 1     # ✎ 2026-12-27: LiDAR が A1M8 (USB) に
 # ✎ 2026-10-29: VMAX/ROUTE の付け忘れで既定 3.0・outer_u のまま低速確認のつもりで出し、壁に当たった。既定に頼らせない
 if [ -z "$VMAX" ] || [ -z "$ROUTE" ]; then
   echo "VMAX= と ROUTE= を必ず付ける (例: VMAX=0.4 ROUTE=outer bash arm.sh 1)。起動しない" >&2; exit 1
@@ -46,5 +47,5 @@ if [ -n "$CAR_GAIN" ]; then
   EST=esc
   echo "スロットル → 速さ: ${CAR_GAIN}×(thr−${CAR_OFF}) から見込みと見積もりを出す ($CARARGS)"
 fi
-nohup ros2 launch minicar_bringup race.launch.py mode:=qualify start_lane:=$LANE route_name:=${ROUTE:-outer_u} v_max:=${VMAX:-3.0} vehicle:=m05real map_wall_tol_m:=0.30 scan_latency_s:=${SCAN_LAT:-0.015} rpm_model_kind:=${EST:-lag} $CARARGS "$@" > $S/race_run.log 2>&1 &
+nohup ros2 launch minicar_bringup race.launch.py mode:=qualify serial_port:=$(nano_port) start_lane:=$LANE route_name:=${ROUTE:-outer_u} v_max:=${VMAX:-3.0} vehicle:=m05real map_wall_tol_m:=0.30 scan_latency_s:=${SCAN_LAT:-0.015} rpm_model_kind:=${EST:-lag} $CARARGS "$@" > $S/race_run.log 2>&1 &
 echo "起動した (lane $LANE)。ログ: $S/race_run.log"
