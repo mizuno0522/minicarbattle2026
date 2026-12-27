@@ -28,6 +28,7 @@ namespace Minicar
 
         static readonly Dictionary<Material, Material> s_Map = new Dictionary<Material, Material>();
         static readonly Dictionary<Texture, Texture2D> s_Detail = new Dictionary<Texture, Texture2D>();
+        const float kPointScale = 0.4f;     // 点光源は 1/d² で減る (Built-in は 1/(1+25(d/range)²))。1 のままだと、近い床が白く飛ぶ (③ライトかく乱)
         static readonly List<(Light light, float scale, float last)> s_Lights = new List<(Light, float, float)>();
         static Material s_LitTemplate;
         static GradientSky s_Gradient;
@@ -71,7 +72,9 @@ namespace Minicar
                 {
                     // 点光源・スポット: Built-in の強さ ≒ 1 m での明るさ → 光度 [cd] として同じ値を置く (露出 kLegacyEV と組)
                     SetUnit(l, "Candela");
-                    s_Lights.Add((l, 1f, l.intensity));
+                    float scale = Tune("point", kPointScale);
+                    l.intensity *= scale;
+                    s_Lights.Add((l, scale, l.intensity));
                 }
             }
 
