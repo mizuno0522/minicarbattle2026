@@ -6,7 +6,7 @@
 # コマンド行か環境 (AMENT_PREFIX_PATH) にこのワークスペースのパスがあるものだけを選ぶ
 # (ros2 launch はコマンド行にパスが載らないので環境で見る)。
 WS=$(cd "$(dirname "$0")/.." && pwd)
-PAT=${1:-'lib/[m]inicar|bin/ros2 launch [m]inicar|[s]rc/minicar_[a-z]*/scripts/.*\.py|[v]ehicle_sim|[l]aunch minicar_sim'}
+PAT=${1:-'lib/[m]inicar|bin/ros2 launch [m]inicar|[s]rc/minicar_[a-z]*/scripts/.*\.py|[v]ehicle_sim|[l]aunch minicar_sim|[r]plidar_node'}
 # 自分と呼び出し元 (祖先) は除く: 呼び出したシェルのコマンド行にもこのパスとパターンが載る
 ANC=" "; q=$$; while [ "$q" -gt 1 ] 2>/dev/null; do ANC="$ANC$q "; q=$(awk '{print $4}' /proc/$q/stat 2>/dev/null || echo 1); done
 for p in $(pgrep -f "$PAT"); do

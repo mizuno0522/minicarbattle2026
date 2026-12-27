@@ -274,6 +274,9 @@ class VehicleSim(Node):
         # ★ minicar_fusion/config/fusion.yaml の lidar_mount_* と必ず同じ値にすること。
         # 測ってから届くまでの遅れ [s] (実機 2026-10-11: 壁の端の見え方から約 0.11 s)。スキャンをこの時間だけ持ってから出す
         self.declare_parameter('lidar_latency_s', 0.0)
+        # ✎ 2026-12-27 RPLIDAR A1M8: 1 周 (1/lidar_rate_hz 秒) をかけて ROS の角度 +180 → −180 度の順に測り、スタンプは 1 周の始まり
+        self.declare_parameter('lidar_rolling', False)
+        self.declare_parameter('lidar_noise_ratio', 0.0)
         self.declare_parameter('lidar_mount_x_m', 0.0)
         self.declare_parameter('lidar_mount_y_m', 0.0)
         self.declare_parameter('lidar_mount_yaw_rad', 0.0)
@@ -432,6 +435,9 @@ class VehicleSim(Node):
         self._steer_play = 0.0
         self._steer_q = collections.deque()
         self.lidar_latency = float(p('lidar_latency_s').value)
+        self.lidar_rolling = bool(p('lidar_rolling').value)
+        self.lidar_noise_ratio = float(p('lidar_noise_ratio').value)
+        self._pose_hist = collections.deque(maxlen=400)     # (時刻, x, y, yaw)
         self._scan_q = collections.deque()
         self._flaky = tuple(x for x in str(p('range_flaky').value).split(',') if x)
         self._drop_p = float(p('range_drop_p').value)
@@ -1342,6 +1348,11 @@ class VehicleSim(Node):
 
         self._update_opponent(dt)
 
+        if self.lidar_rolling:
+            h = self._pose_hist
+            if h and math.hypot(self.x - h[-1][1], self.y - h[-1][2]) > 0.3:
+                h.clear()                                   # 置き直し
+            h.append((self.get_clock().now().nanoseconds * 1e-9, self.x, self.y, self.yaw))
         while self._scan_q and self._scan_q[0][0] <= time.monotonic():
             m = self._scan_q.popleft()[1]
             m.header.stamp = self.get_clock().now().to_msg()     # 届いた時刻で刻む (ドライバと同じ)
@@ -2269,6 +2280,17 @@ class VehicleSim(Node):
         pre = getattr(self, '_lidar_ranges_pre', None)     # 派生 (vehicle_sim_race) が同じ線分で計算済みなら使う
         ranges = pre if pre is not None else raycast_multi(self.segs, sx, sy,
                                                            self.yaw + self.lidar_myaw + self.lidar_angles, self.lidar_max)
+        if self.lidar_rolling and len(self._pose_hist) > 1:
+            T = 1.0 / self.lidar_rate
+            t0 = self.get_clock().now().nanoseconds * 1e-9 - T
+            stamp.sec, stamp.nanosec = int(t0), int((t0 % 1.0) * 1e9)
+            h = np.array(self._pose_hist)
+            tb = t0 + T * (math.pi - self.lidar_angles) / (2.0 * math.pi)
+            xb, yb, wb = (np.interp(tb, h[:, 0], q) for q in (h[:, 1], h[:, 2], np.unwrap(h[:, 3])))
+            cb, sb = np.cos(wb), np.sin(wb)
+            ranges = raycast_multi(self.segs, (xb + self.lidar_mx * cb - self.lidar_my * sb)[:, None],
+                                   (yb + self.lidar_mx * sb + self.lidar_my * cb)[:, None],
+                                   wb + self.lidar_myaw + self.lidar_angles, self.lidar_max)
         if any(self.lidar_tilt):
             ranges = self._tilt_lidar(ranges)
         elif not self._sees_wall['lidar']:          # スキャン面が板の帯の外
@@ -2305,6 +2327,8 @@ class VehicleSim(Node):
 
         # --- /scan (可視化・将来のフルスキャン利用向け) ---
         noisy = ranges + self.rng.normal(0.0, self.noise, size=ranges.shape)
+        if self.lidar_noise_ratio > 0.0:
+            noisy = noisy + ranges * self.rng.normal(0.0, self.lidar_noise_ratio, size=ranges.shape)
         out = np.where(ranges >= self.lidar_max, float('inf'),
                        np.maximum(self.lidar_min, noisy))
         msg = LaserScan()

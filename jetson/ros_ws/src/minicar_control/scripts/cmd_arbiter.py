@@ -16,6 +16,7 @@
 出力: /actuator_cmd (minicar_msgs/DriveCommand, use_raw_throttle=true)
 """
 
+import collections
 import math
 import time
 
@@ -143,6 +144,14 @@ class CmdArbiter(Node):
         # 10/12 の 6 本の録画で帯の前方最小は 0.09〜0.47 m (0.6 m 未満で減速する所はあるが当たる手前で止まらない)
         self.declare_parameter('front_lidar', True)
         self.declare_parameter('front_lidar_half_width_m', 0.12)
+        # ✎ 2026-12-27: LiDAR の前方距離から、測ってから車が進んだぶん (速さ × 経った時間) を引く。A1M8 は次のスキャンまで
+        #   0.14 s 空くので、引かないと 2 m/s で最大 0.29 m 遠く見積もる (UST は 0.025 s)
+        self.declare_parameter('front_lidar_age_comp', True)
+        # ✎ 2026-12-27: 進んだぶんだけでなく、曲がったぶんも直す (front_arc のとき)。スキャンの点を、測った時刻から今までの動き
+        #   (速さとジャイロ) で今の車から見た位置へ移し、弧の距離を引き直す。前は向きの変化を無視していて、A1M8 (0.14 s 間隔) の
+        #   sim 3 m/s では南東の角でだけ強制ブレーキが立っていた (8 回すべて同じ角)。false で従来の「進んだ距離を引く」
+        self.declare_parameter('front_lidar_ego_comp', True)
+        self.declare_parameter('front_lidar_ego_period_s', 0.04)  # 引き直しの間隔
         self.declare_parameter('front_lidar_min_range_m', 0.03)   # これより近い点は自車 (L 字の板・ケーブル)
         self.declare_parameter('front_sensor_timeout_s', 0.3)
         # 前方の距離を「今の舵で進む弧」に沿って測り、止まれる速度 v (v*遅れ + v^2/(2*減速度) = 距離 - 停止距離) で上限をかける。
@@ -159,6 +168,10 @@ class CmdArbiter(Node):
         self.declare_parameter('front_arc_turn_lengths_m', [0.0])
         # 「切って、まっすぐ」の曲率は今の速さで出せる横加速度までに抑える (曲率 ≤ これ / v²)。3 m/s で舵いっぱいは 12.6 m/s² で出せない
         self.declare_parameter('front_arc_turn_ay_mps2', 4.0)
+        # ✎ 2026-12-27: 強制ブレーキの空きの候補に「減速しながら舵を切り増す道」を左右 1 本ずつ足す。曲率は その場の速さ v(s) で
+        #   min(舵いっぱい, これ / v(s)²)、v(s)² = v² − 2 × front_arc_decel × s。南東の 180 度の折り返しでは車は 2.9 → 2.0 m/s に
+        #   落としながら曲率 0.76 → 1.34 で回るのに、今の速さの曲率のままの弧しか見ていなくて、抜けられるのに毎回立っていた。0 = 足さない
+        self.declare_parameter('front_arc_spiral_ay_mps2', 0.0)
         # 上限をかけている間は、スロットルを上限の速度の見込み (FF) + これまでにする。融合の速度が実際より低く出ると
         # (15:17 は 0.1〜0.2 vs 実 1〜2.2 m/s) PI が開けて上限の意味がなくなるため
         self.declare_parameter('front_arc_throttle_margin', 0.03)
@@ -250,6 +263,14 @@ class CmdArbiter(Node):
         self.front_exempt = set(p('front_limit_exempt_sources').value or [])
         self.front_lidar_on = bool(p('front_lidar').value)
         self.front_lidar_hw = float(p('front_lidar_half_width_m').value)
+        self.front_age_comp = bool(p('front_lidar_age_comp').value)
+        self.front_ego = bool(p('front_lidar_ego_comp').value) and bool(p('front_arc').value)
+        self.front_ego_dt = float(p('front_lidar_ego_period_s').value)
+        self._ego = collections.deque(maxlen=50)   # (時刻, x, y, 向き): 速さとジャイロの積算 (約 1 秒ぶん)
+        self._yaw_rate = 0.0
+        self._pts = None                           # 最後のスキャンの (時刻, 点の x, 点の y)
+        self._t_ego_calc = 0.0
+        self._scan_age0 = 0.0            # 受け取った時点でのスキャンの古さ [s]
         self.front_lidar_rmin = float(p('front_lidar_min_range_m').value)
         self.front_timeout = float(p('front_sensor_timeout_s').value)
         self.front_arc = bool(p('front_arc').value)
@@ -259,6 +280,7 @@ class CmdArbiter(Node):
         self.front_arc_len = float(p('front_arc_max_len_m').value)
         self.front_arc_turns = [float(v) for v in p('front_arc_turn_lengths_m').value if float(v) > 0.0]
         self.front_arc_turn_ay = float(p('front_arc_turn_ay_mps2').value)
+        self.front_arc_spiral = float(p('front_arc_spiral_ay_mps2').value)
         self.front_arc_margin = float(p('front_arc_throttle_margin').value)
         self.front_aeb_margin = float(p('front_aeb_margin_mps').value)
         self.front_aeb_speed = str(p('front_aeb_speed').value)
@@ -301,6 +323,8 @@ class CmdArbiter(Node):
         self.t_fusion = None
         self.create_subscription(FusionState, '/fusion/state', self.cb_fusion, 10)
         self.create_subscription(Bool, '/fusion/loc_doubt', self.cb_loc_doubt, 10)
+        if self.front_ego:
+            self.create_subscription(Float32, '/imu/yaw_rate', self.cb_yaw_rate, 20)
         self.create_subscription(SurfaceState, '/surface_state/fast', self.cb_surface, 10)  # 滑り率を毎周期
         # 超音波は実機ドライバに合わせ BEST_EFFORT で購読する
         sensor_qos = QoSProfile(reliability=QoSReliabilityPolicy.BEST_EFFORT,
@@ -389,31 +413,106 @@ class CmdArbiter(Node):
             if self.front_arc:
                 ok = np.isfinite(r) & (r > self.front_lidar_rmin)
                 xs, ys = x[ok], (r * s)[ok]
-                self.lidar_front = self._arc_distance(xs, ys, self.front_arc_k * self.out_steer)
-                # ✎ 2026-11-07: 候補の弧の曲率は今の速さで出せる横加速度まで (曲率 ≤ front_arc_turn_ay_mps2 / v²、front_arc_turns を
-                #   使うときだけ)。前は舵いっぱいの弧 (半径 0.71 m) を速さに関係なく数え、2 m/s で正面 1.5 m の広い壁でも
-                #   「U ターンで抜けられる」とみて強制ブレーキが立たなかった
-                v_now = max(0.3, abs(self._aeb_speed()))
-                k_cap = self.front_arc_turn_ay / (v_now * v_now) if self.front_arc_turns else float('inf')
-                k_now = self.front_arc_k * self.out_steer
-                best = self._arc_distance(xs, ys, math.copysign(min(abs(k_now), k_cap), k_now)) if self.front_arc_turns else self.lidar_front
-                for q in (-1.0, -0.5, 0.0, 0.5, 1.0):
-                    if best == float('inf'):
-                        break
-                    kq = math.copysign(min(abs(self.front_arc_k * q), k_cap), q) if q != 0.0 else 0.0
-                    best = max(best, self._arc_distance(xs, ys, kq))
-                    if q == 0.0 or not self.front_arc_turns:
-                        continue
-                    for lt in self.front_arc_turns:
-                        if best == float('inf'):
-                            break
-                        best = max(best, self._turn_then_straight(xs, ys, kq, lt))
-                self.lidar_front_best = best
+                if self.front_ego:
+                    t = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+                    self._pts = (t if t > 0.0 else self._ros_now(), xs, ys)
+                    self._ego_front()
+                else:
+                    self._arcs_from_points(xs, ys)
             else:
                 k = (np.isfinite(r) & (r > self.front_lidar_rmin) & (x > 0.0)
                      & (np.abs(r * s) < self.front_lidar_hw))
                 self.lidar_front = float(x[k].min()) if np.any(k) else float('inf')
+        st = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        age = self.get_clock().now().nanoseconds * 1e-9 - st if st > 0.0 else 0.0
+        self._scan_age0 = min(max(age, 0.0), 0.3)
         self.t_lidar = time.monotonic()
+
+    def _arcs_from_points(self, xs, ys):
+        """車から見た点 (xs, ys) から、今の舵の弧の距離と、舵をどう切っても進める弧の距離の最大を出す。"""
+        self.lidar_front = self._arc_distance(xs, ys, self.front_arc_k * self.out_steer)
+        # ✎ 2026-11-07: 候補の弧の曲率は今の速さで出せる横加速度まで (曲率 ≤ front_arc_turn_ay_mps2 / v²、front_arc_turns を
+        #   使うときだけ)。前は舵いっぱいの弧 (半径 0.71 m) を速さに関係なく数え、2 m/s で正面 1.5 m の広い壁でも
+        #   「U ターンで抜けられる」とみて強制ブレーキが立たなかった
+        v_now = max(0.3, abs(self._aeb_speed()))
+        k_cap = self.front_arc_turn_ay / (v_now * v_now) if self.front_arc_turns else float('inf')
+        k_now = self.front_arc_k * self.out_steer
+        best = self._arc_distance(xs, ys, math.copysign(min(abs(k_now), k_cap), k_now)) if self.front_arc_turns else self.lidar_front
+        for q in (-1.0, -0.5, 0.0, 0.5, 1.0):
+            if best == float('inf'):
+                break
+            kq = math.copysign(min(abs(self.front_arc_k * q), k_cap), q) if q != 0.0 else 0.0
+            best = max(best, self._arc_distance(xs, ys, kq))
+            if q == 0.0 or not self.front_arc_turns:
+                continue
+            for lt in self.front_arc_turns:
+                if best == float('inf'):
+                    break
+                best = max(best, self._turn_then_straight(xs, ys, kq, lt))
+        if self.front_arc_spiral > 0.0 and best < self.front_arc_len:
+            for sgn in (1.0, -1.0):
+                best = max(best, self._spiral_distance(xs, ys, v_now, sgn))
+        self.lidar_front_best = best
+
+    def _spiral_distance(self, x, y, v, sgn):
+        """減速しながら切り増す道に沿って、帯に入る最も近い点までの道のり。パラメータ front_arc_spiral_ay_mps2 の説明"""
+        ds = 0.1
+        s = np.arange(0.0, self.front_arc_len, ds)
+        v2 = np.maximum(0.25, v * v - 2.0 * self.front_arc_dec * s)
+        kap = sgn * np.minimum(self.front_arc_k, self.front_arc_spiral / v2)
+        th = np.cumsum(kap) * ds
+        px, py = np.cumsum(np.cos(th)) * ds, np.cumsum(np.sin(th)) * ds
+        k = np.hypot(x, y) < self.front_arc_len + self.front_lidar_hw
+        if not np.any(k):
+            return float('inf')
+        hit = ((px[:, None] - x[k]) ** 2 + (py[:, None] - y[k]) ** 2 < self.front_lidar_hw ** 2).any(axis=1)
+        return float(s[int(np.argmax(hit))]) if hit.any() else float('inf')
+
+    def _ros_now(self):
+        return self.get_clock().now().nanoseconds * 1e-9
+
+    def cb_yaw_rate(self, msg: Float32):
+        self._yaw_rate = msg.data
+
+    def _ego_step(self):
+        """速さとジャイロで車の動きを積む (update のたびに呼ぶ)。"""
+        t = self._ros_now()
+        if not self._ego:
+            self._ego.append((t, 0.0, 0.0, 0.0))
+            return
+        t0, x, y, th = self._ego[-1]
+        dt = t - t0
+        if dt <= 0.0:
+            return
+        v, w = self._measured_speed(), self._yaw_rate
+        m = th + 0.5 * w * dt
+        self._ego.append((t, x + v * math.cos(m) * dt, y + v * math.sin(m) * dt, th + w * dt))
+
+    def _ego_front(self):
+        """最後のスキャンの点を今の車から見た位置へ移して、前方の距離を引き直す。パラメータ front_lidar_ego_comp の説明"""
+        self._t_ego_calc = time.monotonic()
+        self._ego_step()
+        ts, xs, ys = self._pts
+        h = list(self._ego)
+        a, b = h[0], h[-1]
+        for q in reversed(h):                      # 測った時刻をはさむ 2 点の間を直線で補う
+            a = q
+            if q[0] <= ts:
+                break
+            b = q
+        k = 0.0 if b[0] <= a[0] else min(1.0, max(0.0, (ts - a[0]) / (b[0] - a[0])))
+        sx, sy, sth = (a[i] + (b[i] - a[i]) * k for i in (1, 2, 3))
+        _, nx, ny, nth = h[-1]
+        c, s = math.cos(sth), math.sin(sth)
+        wx, wy = sx + c * xs - s * ys - nx, sy + s * xs + c * ys - ny
+        c, s = math.cos(nth), math.sin(nth)
+        self._arcs_from_points(c * wx + s * wy, -s * wx + c * wy)
+
+    def _moved_since_scan(self, now):
+        """スキャンを測ってから前へ進んだ距離 [m]。パラメータ front_lidar_age_comp の説明"""
+        if self.front_ego or not self.front_age_comp or self.t_lidar is None:   # ego_comp では点の側で直してある
+            return 0.0
+        return max(0.0, self._measured_speed()) * (self._scan_age0 + now - self.t_lidar)
 
     def _turn_then_straight(self, x, y, kappa, lt):
         """曲率 kappa で lt [m] 進み、そのあとまっすぐ進む道に沿って、帯に入る最も近い点までの道のり (front_arc_turn_lengths_m)。"""
@@ -464,7 +563,7 @@ class CmdArbiter(Node):
         if self.t_sonar is not None and now - self.t_sonar < self.front_timeout and self.front_dist == self.front_dist:
             d = min(d, self.front_dist)
         if self.t_lidar is not None and now - self.t_lidar < self.front_timeout:
-            d = min(d, self.lidar_front)
+            d = min(d, max(0.0, self.lidar_front - self._moved_since_scan(now)))
         elif self.front_lidar_on and self.run_enabled and now - self._t_front_warn > 2.0:
             self._t_front_warn = now
             self.get_logger().warn('前方の LiDAR (/scan) が途絶えている: 前方距離の速度制限が効かない')
@@ -500,6 +599,11 @@ class CmdArbiter(Node):
         now = time.monotonic()
         dt = max(1e-3, min(0.2, now - self.last_update))
         self.last_update = now
+        if self.front_ego:
+            self._ego_step()
+            if (self._pts is not None and self.t_lidar is not None and now - self.t_lidar < self.front_timeout
+                    and now - self._t_ego_calc >= self.front_ego_dt - 0.005 and self.run_enabled):
+                self._ego_front()
 
         cmd = self._select()
 
@@ -725,7 +829,7 @@ class CmdArbiter(Node):
             self._aeb_t = None
             return False
         v = self._aeb_speed()
-        d = self.lidar_front_best
+        d = max(0.0, self.lidar_front_best - self._moved_since_scan(now))
         if v <= self.stop_brake_min_v or not (d == d) or d == float('inf'):
             self._aeb_t = None
             return False

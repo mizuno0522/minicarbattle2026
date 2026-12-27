@@ -14,6 +14,7 @@ install(PROGRAMS
   scripts/fusion_ekf.py
   scripts/local_grid.py
   scripts/scan_match.py
+  scripts/scan_deskew.py
   scripts/test_fusion.py
   DESTINATION lib/${PROJECT_NAME}
 )

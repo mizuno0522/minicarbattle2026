@@ -9,8 +9,7 @@
 S="$(cd "$(dirname "$0")" && pwd)"; cd "$S"
 pgrep -f '[r]os2 launch minicar' >/dev/null || { echo "★ 走行スタックが起動していない → bash $S/arm.sh <1|2|3>"; exit 1; }
 pgrep -f '[r]un_watch.py' >/dev/null || { echo "★ 発進待ちの監視が動いていない → bash $S/arm.sh <1|2|3>"; exit 1; }
-ip -br addr show enP8p1s0 | grep -q ' UP ' || { echo "★ LiDAR の有線リンクが切れている (LAN ケーブル・12V 電源)"; exit 1; }
-[ -e /dev/ttyUSB0 ] || { echo "★ Nano の USB (/dev/ttyUSB0) が無い"; exit 1; }
+. "$S/ports.sh"; check_ports || exit 1
 case "$1" in q) touch qualify;; 1) rm -f qualify;; esac
 # 2 つ目の引数でスタート位置を変える (スタックは作り直さない): start.sh q 3
 if [ -n "$2" ]; then

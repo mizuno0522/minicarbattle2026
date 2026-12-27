@@ -268,6 +268,13 @@ class SensorFusion(Node):
         #   床の線は車と一緒に動く「正面の壁」に見え、長い直線で照合を前後にずらしていた (sim: 北の直線で 1.1〜1.5 m)。横の壁は残る
         d('match_front_far_m', 0.0)
         d('match_front_cone_deg', 12.0)
+        # ✎ 2026-12-27: 車輪速 (スロットルからの見積もり) の倍率を、LiDAR が前後を直した量から走りながら学ぶ (1/m、0 = 学ばない)。
+        #   sim で実車の速さが見積もりと ±15% 違うと、融合の速さも 12〜15% ずれたまま最後まで直らなかった (11/8 本番の
+        #   「北の直線で 1 割遅れ → 北東の角で復帰」と同じ形)。直した量の合計は推測航法のずれの合計と等しいので、
+        #   倍率 ×= exp(率 × 前へ直した量) を続ければ、ずれが 0 になる倍率に落ち着く
+        d('wheel_scale_learn_gain', 0.0)
+        d('wheel_scale_min', 0.75); d('wheel_scale_max', 1.30)
+        d('wheel_scale_corr_max_m', 0.10)  # 1 回の直しで使う上限。11/8 本番の録画の再生: 率 0.05・0.3 m は倍率が 1.10〜1.17 で揺れて再位置決めが増え、0.03・0.10 m は 1.09 に落ち着いた
         d('obs_match_gain', 0.3)            # スキャンマッチの進行方向の補正 → 速度 (1/s)
         # 旋回中は 速度 = 横加速度 / ヨーレート (向心加速度)。車輪が空転していても使える
         d('obs_turn_min_rate', 0.6)         # これ [rad/s] 以上のヨーレートのときだけ使う
@@ -457,6 +464,11 @@ class SensorFusion(Node):
         _mr = float(p('obs_min_ratio_nowheel').value)
         self.obs_min_ratio = _mr if _mr >= 0.0 else (0.5 if bool(p('stall_flag').value) else 0.0)
         self.obs_k_match = float(p('obs_match_gain').value)
+        self.ws_gain = float(p('wheel_scale_learn_gain').value)
+        self.ws_lo, self.ws_hi = float(p('wheel_scale_min').value), float(p('wheel_scale_max').value)
+        self.ws_cmax = float(p('wheel_scale_corr_max_m').value)
+        self.ws_k = 1.0
+        self._ws_logged = 1.0
         self.obs_turn_rate = float(p('obs_turn_min_rate').value)
         self.obs_k_turn = float(p('obs_turn_gain').value)
         self.gs_max_diff = float(p('gs_max_diff').value)
@@ -761,6 +773,18 @@ class SensorFusion(Node):
             self.wheel_speed = sum(x[1] for x in h) / max(1e-3, len(h) * self.wheel_period)
         else:
             self.wheel_speed = float(msg.data) / max(1e-3, self.wheel_period)
+        if self.wheel_speed > 0.0:
+            self.wheel_speed *= self.ws_k
+
+    def _learn_wheel_scale(self, along):
+        """LiDAR が前 (+)・後 (−) へ直した量 [m] から車輪速の倍率を学ぶ。パラメータ wheel_scale_learn_gain の説明"""
+        if self.ws_gain <= 0.0 or self.speed < 0.5 or self.wheel_speed < 0.3 or self.stalled_front or self._now() < self._shock_until:
+            return
+        c = max(-self.ws_cmax, min(self.ws_cmax, along))
+        self.ws_k = max(self.ws_lo, min(self.ws_hi, self.ws_k * math.exp(self.ws_gain * c)))
+        if abs(self.ws_k - self._ws_logged) >= 0.03:
+            self._ws_logged = self.ws_k
+            self.get_logger().info(f'車輪速の倍率 {self.ws_k:.2f} (走行 {self.distance:.1f} m)')
 
     def _update_stall(self, now, ok_lidar):
         """車輪が進んだと言うのに LiDAR の景色が動いていなければ self.stalled を立てる。"""
@@ -828,6 +852,7 @@ class SensorFusion(Node):
             self.distance = 0.0
             self._dist_good = 0.0
             self._dist_full = 0.0
+            self.ws_k = self._ws_logged = 1.0      # 学んだ倍率は 1 回の走行の中だけで使う
             # スタート位置へ置き直してからの発進: 待機中に運ばれて流れた位置を捨て、
             # odometry_node がリセットを済ませた後の /odom から取り直す (実機 2026-10-10。
             # 置いてすぐ発進できるよう、スタックは置く前から起動しておく)
@@ -1316,6 +1341,7 @@ class SensorFusion(Node):
         if not lat_only and k_as is None:      # 前後の広い探索で大きく直したときは速度に返さない
             # 進行方向に前 (後) へ直した = 推測航法の速度が遅 (速) かった
             along = dx * math.cos(pose0[2]) + dy * math.sin(pose0[2])
+            self._learn_wheel_scale(a * along)
             corr = self.obs_k_match * along / max(1e-3, self.match_period)
             self.speed += max(-0.5, min(0.5, corr))
         dyaw = wrap_pi(pose[2] - pose0[2])
@@ -1372,6 +1398,7 @@ class SensorFusion(Node):
             return            # 1 回だけの食い違い (地図に無い物など) は採らない。次に同じ差が出たら採る
         g = self.fa_gain * d
         self.x += g * c; self.y += g * s_
+        self._learn_wheel_scale(g)
         self.fa_prev = d - g
         self.n_front_along += 1
         if abs(d) > 0.3:
