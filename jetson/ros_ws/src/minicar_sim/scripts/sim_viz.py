@@ -81,6 +81,20 @@ def speed_color(s, vmax):
 
 
 
+# ⑥矢印信号の表示。キーは /sim/arrow_dir の値。色と形は vehicle_sim._arrow_texture・Unity の ArrowTexture.cs と同じ
+# (規約 △3 p.30: 左 = 青 / 右 = 紫 / 直進 = 緑)。頂点は板の左上を (0, 0)、右下を (1, 1) とした三角形
+ARROW_SHAPES = {
+    1: ('LEFT', (0.16, 0.50, 0.95), (
+        ((0.08, 0.95), (0.23, 0.06), (0.23, 0.95)),
+        ((0.23, 0.36), (0.93, 0.36), (0.93, 0.95)), ((0.23, 0.36), (0.93, 0.95), (0.23, 0.95)))),
+    2: ('RIGHT', (0.42, 0.16, 0.95), (
+        ((0.92, 0.95), (0.77, 0.06), (0.77, 0.95)),
+        ((0.07, 0.36), (0.77, 0.36), (0.77, 0.95)), ((0.07, 0.36), (0.77, 0.95), (0.07, 0.95)))),
+    3: ('STRAIGHT', (0.42, 0.98, 0.45), (
+        ((0.50, 0.03), (0.07, 0.70), (0.93, 0.70)),
+        ((0.30, 0.70), (0.70, 0.70), (0.70, 0.97)), ((0.30, 0.70), (0.70, 0.97), (0.30, 0.97)))),
+}
+
 # race_manager がレース開始時に 1 回だけ送る制御トピック用。
 # 購読側も TRANSIENT_LOCAL にしないと、起動が間に合わなかったときに
 # 取りこぼす (実測: lap_counter が 0.296 秒遅れて enable を失った)。
@@ -153,6 +167,8 @@ class SimViz(Node):
         self.create_subscription(Range, '/sensors/sonar_rear', self.cb_snr, sensor_qos)
         self.create_subscription(String, '/behavior/state', self.cb_state, 10)
         self.create_subscription(Int32, '/lap_count', self.cb_lap, 10)
+        self.arrow_dir = 0          # 0 = まだ来ていない (板は黒のまま)
+        self.create_subscription(Int32, '/sim/arrow_dir', self.cb_arrow_dir, 10)
         self.create_subscription(Odometry, '/sim/odom_truth', self.cb_odom, 10)   # 表示は真値 (車両スタックの /odom は推定値)
         self.create_subscription(DriveCommand, '/actuator_cmd', self.cb_cmd, 10)
         self.create_subscription(Bool, '/odom/reset', self.cb_reset, LATCHED)
@@ -201,6 +217,9 @@ class SimViz(Node):
 
     def cb_lap(self, msg):
         self.lap = msg.data
+
+    def cb_arrow_dir(self, msg):
+        self.arrow_dir = msg.data
 
     def cb_cmd(self, msg):
         self.steer_norm = msg.steer_norm
@@ -450,16 +469,6 @@ class SimViz(Node):
         board.scale.z = float(bz1 - bz0)
         board.color = rgba(0.12, 0.12, 0.14, 0.95)
         arr.append(board)
-        board_t = self._base('gimmick_area', 206, Marker.TEXT_VIEW_FACING,
-                             frame='odom')
-        board_t.pose.position.x = float(sx)
-        board_t.pose.position.y = float(bc)
-        board_t.pose.position.z = float(ph + 0.12)
-        board_t.scale.z = 0.12
-        board_t.color = rgba(0.35, 0.75, 0.45, 0.95)
-        board_t.text = '⑥矢印信号(h40-60cm)'
-        arr.append(board_t)
-
         # 走行軌跡の色 = 速度 の凡例。コースの左外側に縦のカラーバーで置く。
         # 文字だけの凡例だと「どの色が何 m/s か」が読み取れないため。
         bar_x, bar_y0, bar_y1 = -0.75, 1.20, 4.20
@@ -536,6 +545,7 @@ class SimViz(Node):
         for m in self._static:
             m.header.stamp = now
         arr.markers.extend(self._static)
+        arr.markers.extend(self._arrow_sign())
 
         arr.markers.extend(self._ego_markers())
         arr.markers.extend(self._sensor_rays())
@@ -559,6 +569,32 @@ class SimViz(Node):
         self.pub.publish(arr)
 
     # -----------------------------------------------------------------
+    def _arrow_sign(self):
+        """⑥矢印信号の点灯部とラベル。板は +x 側 (狭い道の入口) から読むので、その面にだけ描く。"""
+        name, color, tris = ARROW_SHAPES.get(self.arrow_dir, ('', (0.35, 0.75, 0.45), ()))
+        sx, w, h = ARROW_SIGN['x'] + 0.02, ARROW_SIGN['board_w'], ARROW_SIGN['board_h']
+        yc, z0 = sum(ARROW_SIGN['post_y']) / 2.0, ARROW_SIGN['board_z0']
+        # 上から見ると板は見えないので、ラベルにも向きと色を出す (RViz2 の文字は日本語を描けないので英字)
+        label = self._base('gimmick_area', 206, Marker.TEXT_VIEW_FACING, frame='odom')
+        label.pose.position.x = float(ARROW_SIGN['x'])
+        label.pose.position.y = float(yc)
+        label.pose.position.z = float(ARROW_SIGN['post_h'] + 0.12)
+        label.scale.z = 0.12
+        label.color = rgba(*color, 0.95)
+        label.text = f'SIGNAL: {name}' if name else 'SIGNAL (h40-60cm)'
+        if not tris:
+            return [self._delete('gimmick_area', 207), label]
+        lit = self._base('gimmick_area', 207, Marker.TRIANGLE_LIST, frame='odom')
+        lit.scale.x = lit.scale.y = lit.scale.z = 1.0
+        lit.color = rgba(*color)
+        for a, b, c in tris:
+            # 法線が +x を向く順に並べる (逆だと裏から光が当たって暗くなる)
+            if (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) > 0.0:
+                b, c = c, b
+            lit.points += [Point(x=float(sx), y=float(yc + (u - 0.5) * w), z=float(z0 + (1.0 - v) * h))
+                           for u, v in (a, b, c)]
+        return [label, lit]
+
     def _ego_markers(self):
         """
         車体・前後の目印・4輪 (前輪は舵角ぶん傾く)・進行方向矢印。
