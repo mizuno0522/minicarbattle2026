@@ -16,7 +16,9 @@
 # 環境変数: MODE (final|qualify)、LAPS (予選の周回)、ARROW (alternate|random|left|right|center)、
 #   BLUE_PROFILE / YELLOW_PROFILE / GREEN_PROFILE (safe|attack)、YELLOW_MPPI / GREEN_MPPI (既定 false = PP)、
 #   BLUE_RANGE / YELLOW_RANGE (all|none|no_tof|no_sonar|rear_sonar_only|rear_only: 超音波・ToF を外す検証用)、FLAKY・DROP_P・GHOST_P (青と黄のセンサを不安定に: 例 FLAKY=sonar_rear DROP_P=0.2 GHOST_P=0.05)、CAR_SIM_ARGS (青と黄の sim に足す引数、+ で区切る: 例 lidar_black_area:=7.5,0.56,10.2,3.25+wheel_speed_scale:=1.1)、REAR_DIAG_TOF (true で後ろの左右の斜めの ToF、ハード案の検証用)、FINAL_S (決勝の走行時間 [s]、既定 180。短くすると駐車のフェーズを早く試せる)、RECORD (mp4)、PLAYER、UNITY_ARGS。Ctrl-C で全部止まる。ログは ~/.ros/log/race3_*.log
-MODE="${MODE:-final}"; LAPS="${LAPS:-3}"; ARROW="${ARROW:-alternate}"
+# ARROW の既定は規約 p.30 の「試走会・決勝ラウンド: ランダムで左右矢印表示」どおり random (左右のどちらかが毎周ランダム。同じ向きが続くこともある)。
+#   ✎ 2026-12-28 前の既定は alternate (周回ごとに必ず左右を入れ替える)。両側を同じ回数ずつ試したいときは ARROW=alternate
+MODE="${MODE:-final}"; LAPS="${LAPS:-3}"; ARROW="${ARROW:-random}"
 D1=81; D2=82; D3=83
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 LOG="$HOME/.ros/log"
