@@ -2597,9 +2597,9 @@
   "tape_len_max_m": 0.9,
   "start_line_prob": 0.0,
   "start_line_x": [
-   2.56,
-   4.36,
-   6.16
+   2.5,
+   4.3,
+   6.1
   ],
   "start_line_y0": 0.5,
   "start_line_y1": 1.9,
