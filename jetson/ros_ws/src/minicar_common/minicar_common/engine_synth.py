@@ -16,6 +16,9 @@
 import math
 
 import numpy as np
+
+if not hasattr(np, 'trapz'):                                          # numpy 2 で名前が変わった
+    np.trapz = np.trapezoid
 from scipy.ndimage import minimum_filter1d
 from scipy.signal import butter, lfilter
 
