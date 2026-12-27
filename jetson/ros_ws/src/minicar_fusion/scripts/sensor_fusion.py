@@ -50,7 +50,7 @@ from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy, QoSDur
 from std_msgs.msg import Float32, Float64, Bool, Float32MultiArray
 from sensor_msgs.msg import Range, LaserScan, MagneticField, Imu
 from nav_msgs.msg import Odometry, OccupancyGrid
-from geometry_msgs.msg import Quaternion
+from geometry_msgs.msg import Quaternion, TransformStamped
 
 from minicar_msgs.msg import LaneInfo, OpponentInfo, SurfaceState, FusionState
 
@@ -187,7 +187,7 @@ class SensorFusion(Node):
         d('gyro_process_noise', 0.004)
         d('bias_process_noise', 2.0e-6)
         d('mag_sigma_deg', 17.0)
-        d('publish_tf', False)             # odometry_node と衝突させない
+        d('publish_tf', False)             # odom→base_link を LiDAR で直した位置で出す。true なら odometry_node の publish_tf は false にする
 
         # --- 格子 ---
         d('grid_x_min', -0.30)
@@ -409,7 +409,10 @@ class SensorFusion(Node):
         self.mag_max_inno = math.radians(float(p('mag_max_innovation_deg').value))
         self.mag_decl = math.radians(float(p('mag_declination_deg').value))
         self.auto_hi = bool(p('auto_hard_iron').value)
-        self.publish_tf = bool(p('publish_tf').value)
+        self.tf_broadcaster = None
+        if bool(p('publish_tf').value):
+            from tf2_ros import TransformBroadcaster
+            self.tf_broadcaster = TransformBroadcaster(self)
         self.tof_r = float(p('tof_hit_radius_m').value)
         self.sonar_r = float(p('sonar_hit_radius_m').value)
         self.lidar_r = float(p('lidar_hit_radius_m').value)
@@ -1136,6 +1139,14 @@ class SensorFusion(Node):
         odom.twist.twist.angular.z = self.gyro - self.ekf.bias
         self.pub_odom.publish(odom)
         self.pub_dist.publish(Float64(data=float(self.distance)))
+        if self.tf_broadcaster is not None:
+            t = TransformStamped()
+            t.header = odom.header
+            t.child_frame_id = 'base_link'
+            t.transform.translation.x = self.x
+            t.transform.translation.y = self.y
+            t.transform.rotation = odom.pose.pose.orientation
+            self.tf_broadcaster.sendTransform(t)
 
         st = FusionState()
         st.header.stamp = stamp

@@ -189,16 +189,16 @@ Visualization Manager:
     - Class: rviz_default_plugins/Measure
   Value: true
   Views:
-    # 既定はコース全景 (コース中心 x=5.15, y=3.15 を画面中央に置く)。
+    # 既定はコース全景 (1280x720 の画面でも外壁まで入る倍率。大きい画面ではマウスホイールで寄る)。
     # 車を追う視点は Saved の FollowCar に切り替えて使う。
     Current:
       Class: rviz_default_plugins/TopDownOrtho
       Name: WholeCourse
       Target Frame: odom
-      Scale: 112
+      Scale: 72
       Angle: 0
-      X: 4.65
-      Y: 3.2
+      X: 4.8
+      Y: 3.1
       Invert Z Axis: false
     Saved:
       - Class: rviz_default_plugins/TopDownOrtho
