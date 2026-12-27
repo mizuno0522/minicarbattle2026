@@ -107,10 +107,10 @@ namespace Minicar
                     VenueTex.Board(128, 43, new Color32(238, 238, 234, 255), 0.012f, out var t, out var n);
                     return LitN(t, n, 0.88f, 0.15f, new Vector2(2f, 2f));
                 }
-                default:                                     // 坂道の白い板 (つや消し)
+                default:                                     // 坂道: 黒いスポンジシートとスロープ (つや消し。規約 解説②)
                 {
-                    VenueTex.Board(128, 44, new Color32(226, 224, 216, 255), 0.03f, out var t, out var n);
-                    return LitN(t, n, 0.35f, 0.3f, new Vector2(2f, 2f));
+                    VenueTex.Board(128, 44, new Color32(34, 34, 36, 255), 0.03f, out var t, out var n);
+                    return LitN(t, n, 0.08f, 0.3f, new Vector2(2f, 2f));
                 }
             }
         }
@@ -118,12 +118,12 @@ namespace Minicar
         // 区域を「置いてある物」にする: 厚みのある板 + 縁のテープ
         void RoomAreaSlab(string name, AreaData a, float z)
         {
+            if (name == "SLOPE") { RoomSlope(a); return; }
             float thick = name == "MU_HIGH" ? 0.010f : name == "ROUGH" ? 0.012f : 0.004f;
             if (name == "MU_LOW") z += 0.008f;           // 低 μ 路の板は芝を切り抜いた所に置いてある (芝の上端より少し上に見せる)
             float cx = (a.x0 + a.x1) * 0.5f, cy = (a.y0 + a.y1) * 0.5f, lx = a.x1 - a.x0, ly = a.y1 - a.y0;
             var go = Box(name, RosFrame.ToUnity(cx, cy, z + thick * 0.5f), new Vector3(ly, thick, lx), Quaternion.identity, RoomArea(name, a));
             go.GetComponent<Renderer>().shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-            if (name == "SLOPE") return;
             // 縁を留めるテープ: 芝と低 μ 路は緑、風呂マットは青 (マットどうしの継ぎ目にも貼る)
             var tape = Lit(name == "ROUGH" ? new Color32(30, 84, 200, 255) : new Color32(24, 150, 96, 255), null, 0.55f);
             const float w = 0.05f;
@@ -138,6 +138,99 @@ namespace Minicar
                 FloorRect("RoughSeamX", cx - w * 0.5f, a.y0, cx + w * 0.5f, a.y1, zt, tape);
                 FloorRect("RoughSeamY", a.x0, cy - w * 0.5f, a.x1, cy + w * 0.5f, zt, tape);
             }
+        }
+
+        // ②坂道 (規約 p.27): 高さ 1cm のスポンジシート + まわり 5cm のスロープ (角は斜めに切る)。すき間と継ぎ目は黒いテープで隠す。
+        // 立体の会場 (venue.ply) の坂道と同じ形
+        void RoomSlope(AreaData a)
+        {
+            const float w = 0.05f, z0 = 0.0012f, z1 = 0.011f;       // z0 = カーペットの上面
+            float xa = a.x0 + w, xb = a.x1 - w, ya = a.y0 + w, yb = a.y1 - w, xm = (a.x0 + a.x1) * 0.5f;
+            var tape = Lit(new Color32(12, 12, 14, 255), null, 0.05f);     // つやを付けると空が映って白く見える
+            // 外まわりの 8 点 (角を切った形) と、それぞれの内側 (上の段) の点
+            var o = new[] { new Vector2(xa, a.y0), new Vector2(xb, a.y0), new Vector2(a.x1, ya), new Vector2(a.x1, yb),
+                            new Vector2(xb, a.y1), new Vector2(xa, a.y1), new Vector2(a.x0, yb), new Vector2(a.x0, ya) };
+            var i = new[] { new Vector2(xa, ya), new Vector2(xb, ya), new Vector2(xb, ya), new Vector2(xb, yb),
+                            new Vector2(xb, yb), new Vector2(xa, yb), new Vector2(xa, yb), new Vector2(xa, ya) };
+            var v = new List<Vector3>();
+            for (int k = 0; k < 8; k++)
+            {
+                int n = (k + 1) % 8;
+                Vector3 p0 = RosFrame.ToUnity(o[k].x, o[k].y, z0), p1 = RosFrame.ToUnity(o[n].x, o[n].y, z0);
+                Vector3 q0 = RosFrame.ToUnity(i[k].x, i[k].y, z1), q1 = RosFrame.ToUnity(i[n].x, i[n].y, z1);
+                AddTri(v, p0, p1, q0, Vector3.up);
+                if (k % 2 == 0) AddTri(v, p1, q1, q0, Vector3.up);  // 奇数番目は切った角 (三角形 1 枚)
+            }
+            MeshObject("SlopeRamp", FlatMesh(v), tape).GetComponent<Renderer>().shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            Box("SLOPE", RosFrame.ToUnity(xm, (ya + yb) * 0.5f, (z0 + z1) * 0.5f), new Vector3(yb - ya, z1 - z0, xb - xa), Quaternion.identity, RoomArea("SLOPE", a))
+                .GetComponent<Renderer>().shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            FloorRect("SlopeSeam", xm - w * 0.5f, ya, xm + w * 0.5f, yb, z1 - 0.0004f, tape).GetComponent<Renderer>().shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+        }
+
+        // 板の端に付ける衝撃吸収クッション (アイボリーの L 型): ②坂道の両端 (規約 p.27) と ⑤狭い道の仕切りの門側の端 (p.30)
+        void RoomCushions()
+        {
+            var mat = Lit(new Color32(226, 217, 192, 255), null, 0.15f);
+            var slope = System.Array.Find(Data.areas, a => a.name == "SLOPE");
+            foreach (var w in Data.walls)
+            {
+                Vector2 a = new Vector2(w.x0, w.y0), b = new Vector2(w.x1, w.y1);
+                if ((b - a).sqrMagnitude < 1e-4f) continue;
+                foreach (var (p, q) in new[] { (a, b), (b, a) })    // p = クッションを付ける端、q = 反対の端
+                {
+                    bool gate = w.divider && Data.arrow_sign != null && Mathf.Abs(p.x - Data.arrow_sign.x) < Mathf.Abs(q.x - Data.arrow_sign.x);
+                    if (!gate && !(slope != null && Inside(slope, p.x, p.y, 0f))) continue;
+                    var go = MeshObject("WallCushion", CushionMesh(p, (p - q).normalized), mat);
+                    if (w.divider && Divider != null) go.transform.SetParent(Divider.transform, true);   // 仕切りと一緒に出入りする
+                }
+            }
+        }
+
+        // 上から見て「く」の字の棒。角を板の外 (dir) へ向け、板の端とボルトを覆う
+        static Mesh CushionMesh(Vector2 p, Vector2 dir)
+        {
+            const float half = 0.030f, thick = 0.010f, z0 = 0.012f, z1 = 0.128f;
+            Vector2 n = new Vector2(-dir.y, dir.x), tip = p + dir * 0.036f;
+            var c = new[] { tip, tip - dir * half + n * half, tip - dir * (half + thick) + n * (half - thick * 0.4f),
+                            tip - dir * thick * 1.4f, tip - dir * (half + thick) - n * (half - thick * 0.4f), tip - dir * half - n * half };
+            var v = new List<Vector3>();
+            for (int k = 0; k < 6; k++)
+            {
+                Vector2 s = c[k], e = c[(k + 1) % 6], m = e - s;
+                Vector3 outward = RosFrame.ToUnity(m.y, -m.x, 0f);
+                if (Area2(c) < 0f) outward = -outward;
+                Vector3 s0 = RosFrame.ToUnity(s.x, s.y, z0), s1 = RosFrame.ToUnity(s.x, s.y, z1), e0 = RosFrame.ToUnity(e.x, e.y, z0), e1 = RosFrame.ToUnity(e.x, e.y, z1);
+                AddTri(v, s0, e0, e1, outward); AddTri(v, s0, e1, s1, outward);
+            }
+            // 上面: 角の点と内側の角を結んだ線の両側の四角形
+            foreach (var (i0, i1, i2) in new[] { (0, 1, 2), (0, 2, 3), (0, 3, 4), (0, 4, 5) })
+                AddTri(v, RosFrame.ToUnity(c[i0].x, c[i0].y, z1), RosFrame.ToUnity(c[i1].x, c[i1].y, z1), RosFrame.ToUnity(c[i2].x, c[i2].y, z1), Vector3.up);
+            return FlatMesh(v);
+        }
+
+        static float Area2(Vector2[] c)          // 正 = 反時計回り
+        {
+            float s = 0f;
+            for (int k = 0; k < c.Length; k++) { var p = c[k]; var q = c[(k + 1) % c.Length]; s += p.x * q.y - q.x * p.y; }
+            return s;
+        }
+
+        static void AddTri(List<Vector3> v, Vector3 a, Vector3 b, Vector3 c, Vector3 normal)
+        {
+            bool flip = Vector3.Dot(Vector3.Cross(b - a, c - a), normal) < 0f;
+            v.Add(a); v.Add(flip ? c : b); v.Add(flip ? b : c);
+        }
+
+        // 頂点を共有しない (面ごとに平らな) メッシュ
+        static Mesh FlatMesh(List<Vector3> v)
+        {
+            var m = new Mesh();
+            m.SetVertices(v);
+            var uv = new Vector2[v.Count]; var t = new int[v.Count];
+            for (int k = 0; k < v.Count; k++) { uv[k] = new Vector2(v[k].x, v[k].z); t[k] = k; }
+            m.uv = uv; m.triangles = t;
+            m.RecalculateNormals(); m.RecalculateTangents(); m.RecalculateBounds();
+            return m;
         }
 
         // 駐車枠の番号 (room): 枠と同じ色のテープを文字の形に貼ってある (規約 解説⑧)。LabelTexture の点の並びを 1 点ずつテープの片にする

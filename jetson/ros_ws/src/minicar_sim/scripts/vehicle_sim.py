@@ -187,7 +187,7 @@ class VehicleSim(Node):
         self.declare_parameter('mu_turf', 1.05)        # ④人工芝 (高μ)
         self.declare_parameter('mu_slip_plate', 0.25)  # ④滑り板 (低μ)
         self.declare_parameter('mu_rough', 0.55)       # ⑦でこぼこ (接地が断続)
-        self.declare_parameter('mu_slope', 0.70)       # ②坂道の白ボード
+        self.declare_parameter('mu_slope', 0.70)       # ②坂道の黒いスポンジシート
         # 駆動方式。M-05 は前輪駆動 (FF) で、前輪が加速と旋回を兼ねる。
         self.declare_parameter('drivetrain', 'front')      # front/rear/all
         self.declare_parameter('drive_load_share', 0.60)   # 静止時の駆動輪荷重割合
@@ -1864,7 +1864,7 @@ class VehicleSim(Node):
         'MU_HIGH': (60, 120, 60),      # 人工芝 (緑)
         'MU_LOW': (222, 224, 228),     # 滑り板 (白っぽい)
         'ROUGH': (237, 192, 76),       # でこぼこ道 (青い風呂マット4枚 p.31)
-        'SLOPE': (196, 198, 200),      # 坂道の白ボード
+        'SLOPE': (34, 34, 36),         # 坂道の黒いスポンジシート (p.27)
     }
     _SLOT_COLOR = {'green': (70, 160, 70), 'red': (60, 60, 200),
                    'blue': (200, 90, 60)}
@@ -1917,7 +1917,7 @@ class VehicleSim(Node):
         ギミックの路面と駐車枠を地面に描く。
 
         床が一様グレーだと、lane_detector の床色モデル (直前の床から
-        学習する) が④人工芝や②坂道の白ボードに乗ったときの挙動を
+        学習する) が④人工芝や②坂道に乗ったときの挙動を
         検証できない。⑧駐車枠の色テープも同じ理由で要る。
         """
         cv2 = self.cv2
