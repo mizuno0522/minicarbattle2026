@@ -246,7 +246,7 @@ FINAL_S=30 ./unity/race3.sh                        # 決勝を 30 s にして駐
   MPPI 2 台 (青・黄) + PP 1 台 (緑): `YELLOW_MPPI=true YELLOW_PROFILE=attack BLUE_PROFILE=attack ./unity/race3.sh`
   (2026-09-29: attack 11 周・11 周、safe 10 周・10 周で自動復帰 0・0、4 本とも 2 台とも駐車成功)
   スタートはライン 1/2/3、駐車枠は P1/P2/P3。黄・緑は矢印を sim から受け取る (`arrow_sign_from_sim`、看板に向かう間だけ)
-- 信号は 1 つ: 青の sim が周回ごとに切り替え (`arrow_dir:=alternate`)、黄・緑の sim は中継の `/sim/arrow_master` に従う
+- 信号は 1 つ: 青の sim が周回ごとに左右をランダムに決め (`arrow_dir:=random`、規約 p.30。`ARROW=alternate` で必ず入れ替え)、黄・緑の sim は中継の `/sim/arrow_master` に従う
   (`arrow_follow`)。3 つの sim が別々に切り替えていた
 - 車どうしの衝突と LiDAR・超音波・ToF への映り込みは、各車の sim が他の 2 台 (`/sim/rival_state`・`/sim/rival2_state`) で判定
 - Unity の画面は自動運転 AI チャレンジの 3 台の構成: 上段 左 P2 / 右 P3、下段 P1 (横幅いっぱい)、どれも追従視点。
