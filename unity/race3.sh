@@ -10,7 +10,7 @@
 #   黄 (82) / 緑 (83): Pure Pursuit (錬成の相手役。PC の負荷も軽い)・カメラなし (LiDAR で走る)。矢印は sim から受け取る (看板に向かう間だけ。
 #     カメラで見えている状態のまね。相手役なので sim の値でよい)。駐車は地図で入る
 # 信号は 1 つ: 青の sim が周回ごとに切り替え、黄・緑の sim は中継で届く青の向きに従う
-# スタートは規約のスタートライン 1 / 2 / 3 (p.21/24: 2.56 / 4.36 / 6.16 m) で、駐車枠は同じ番号の P1 / P2 / P3。
+# スタートは規約のスタートライン 1 / 2 / 3 (p.21/24: 2.50 / 4.30 / 6.10 m) で、駐車枠は同じ番号の P1 / P2 / P3。
 # race_relay.py が各車の姿勢を他の 2 台へ /sim/rival_state・/sim/rival2_state として届け、車どうしの衝突と
 # LiDAR・超音波・ToF への映り込みを各車の sim が判定する。Unity は青のドメインで 3 台とも描く。
 # 環境変数: MODE (final|qualify)、LAPS (予選の周回)、ARROW (alternate|random|left|right|center)、
@@ -29,7 +29,7 @@ source "$HOME/ros2_unity_ws/install/setup.bash"
 
 COMMON="rviz:=false use_lidar:=true narrow_divider:=true arrow_dir:=$ARROW qualify_laps:=$LAPS mode:=$MODE final_duration_s:=${FINAL_S:-180.0} rear_diag_tof:=${REAR_DIAG_TOF:-false} unity_player:=none race_physics:=true"
 # スタート位置 (中心線の弧長) = ライン 1 / 2 / 3
-S1=0.247; S2=2.047; S3=3.847
+S1=0.187; S2=1.987; S3=3.787
 export RACE_POSE_LOG="${RACE_POSE_LOG:-$LOG/race3_pose}"
 PIDS=()
 cleanup() {

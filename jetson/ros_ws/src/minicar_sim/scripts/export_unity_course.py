@@ -28,12 +28,11 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 REPO = os.path.normpath(os.path.join(HERE, '..', '..', '..', '..', '..'))
 DEFAULT_OUT = os.path.join(REPO, 'unity', 'MinicarSim', 'Assets',
                            'StreamingAssets', 'course.json')
-# スタートライン 1/2/3 (規約 p.21 の図・p.24)。p.24 の寸法の数値は 250 / 180 / 180 cm だが図の線の位置と食い違う。
-# 図ではスタート 2 が P2 と P3 の境の柱 (x=4.34) のすぐ右にあり、P2 の前には線が無い。そこで柱を基準に図から読んだ
-# スタート 2 = 4.36 m を採り、寸法どおり 1.80 m 間隔で 2.56 / 4.36 / 6.16 m とする (図の読みは 2.71 / 4.36 / 6.11)。
+# スタートライン 1/2/3。★2026-12-27: p.24 の記載寸法 250 / 180 / 180 cm どおりに置く (原則: レギュレーションの図面が正解)。
+# 以前は図の線の位置から読んだ 2.56 / 4.36 / 6.16 m だった。
 # 下段レーン (下の壁 y=0.50 〜 仕切り y=1.90) を横切る白テープ (幅 5 cm)。描画用 (周回判定は中心線)。
 # ★course.py に置くのが筋だが、Unity の描画にしか使わないのでここに置く
-START_LINES = [('start1', 2.56, 0.50, 1.90), ('start2', 4.36, 0.50, 1.90), ('start3', 6.16, 0.50, 1.90)]
+START_LINES = [('start1', 2.50, 0.50, 1.90), ('start2', 4.30, 0.50, 1.90), ('start3', 6.10, 0.50, 1.90)]
 START_LINE_TAPE_M = 0.05
 DEFAULT_REALISM = os.path.join(HERE, '..', 'config', 'unity_realism.yaml')
 DEFAULT_ROUTE = os.path.join(REPO, 'jetson', 'ros_ws', 'src', 'minicar_planning', 'config', 'route.yaml')

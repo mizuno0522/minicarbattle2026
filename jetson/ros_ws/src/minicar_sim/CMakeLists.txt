@@ -17,6 +17,7 @@ install(PROGRAMS
   scripts/ghost_replay.py
   scripts/sim_viz.py
   scripts/course.py
+  scripts/race_pace.py
   scripts/make_bev_sim.py
   scripts/bench_eval.py
   scripts/benchmark.py

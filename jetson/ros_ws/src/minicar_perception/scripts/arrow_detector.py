@@ -6,9 +6,11 @@
 大会仕様 (parking-signal 資料):
   - LED 電光掲示板 93cm x 19cm、地上高およそ 65cm、黒プラダン背面
   - 方向は「色」で符号化される:
-        左  = シアン  (Cyan)     / 矢頭は左向き
-        右  = マゼンタ(Magenta)  / 矢頭は右向き
-        中  = イエロー(Yellow)   / 上向き三角 (直進)
+        左  = 青 (資料によりシアン)    / 矢頭は左向き
+        右  = 紫 (資料によりマゼンタ)  / 矢頭は右向き
+        中  = 緑 (資料によりイエロー)  / 上向き矢印 (直進。予選はこれだけ)
+    ✎ 2026-12-27: コース・レギュレーション △3 p.30 の写真は青・紫・緑。実車の映像でも「中」は緑。
+      以前の parking-signal 資料の色 (シアン・マゼンタ・イエロー) も読めるように、色相の範囲を両方に広げた
   - 濃淡は可変 (「最も薄い色」〜「最も濃い色」) だが【色相 (Hue)】は不変。
   - 予選: 進行方向の矢印のみ / 試走・決勝: ランダムで左右
   - 指示された側の狭い道(⑤)を通過すると +0.5周/回 (決勝のみ)
@@ -18,7 +20,7 @@
   2. その領域の【色相】で方向を決める (明るさに不変で最も堅牢)。
   3. 矢頭の形状 (左右どちらに尖るか) で裏取りし confidence を補正する。
 
-ArrowSign.msg は UNKNOWN/LEFT/RIGHT のみ。イエロー(中/直進)は内部コード
+ArrowSign.msg は UNKNOWN/LEFT/RIGHT のみ。中(直進)は内部コード
 D_CENTER=3 として publish する (uint8 なので値は載る)。BT の SetGateDirection は
 LEFT/RIGHT 以外を offset=0=直進として扱うため、msg 定数の追加は必須ではない。
 
@@ -44,17 +46,19 @@ from minicar_msgs.msg import ArrowSign
 
 
 # 方向コード。UNKNOWN/LEFT/RIGHT は ArrowSign と一致。
-# CENTER(直進=イエロー) は将来 ArrowSign に DIR_CENTER=3 を足すまで内部コード。
+# CENTER(直進=緑) は将来 ArrowSign に DIR_CENTER=3 を足すまで内部コード。
 D_UNKNOWN, D_LEFT, D_RIGHT, D_CENTER = 0, 1, 2, 3
 
-# 色相帯 (OpenCV HSV, H:0-179)。左=シアン / 右=マゼンタ / 中=イエロー。
-# 60°(=H30)間隔で十分離れており、赤(H0/179)緑(H60)青(H120)と混同しにくい。
+# 色相帯 (OpenCV HSV, H:0-179)。左=シアン〜青 / 右=紫〜マゼンタ / 中=イエロー・緑。
+# 芝 (H30〜45)・緑のテープ (H80〜90)・青いマット (H95〜115) と色が重なるので、色だけでは決めず、
+# 標識が黒い板に囲まれていること (sign_surround_dark) も条件にする。
 DEFAULT_HUE_BANDS = {
     'yellow':  (18, 40),    # → CENTER (直進)
-    'cyan':    (82, 102),   # → LEFT
-    'magenta': (138, 166),  # → RIGHT
+    'green':   (45, 80),    # → CENTER (直進)
+    'blue':    (83, 118),   # → LEFT
+    'purple':  (122, 166),  # → RIGHT
 }
-_COLOR_TO_DIR = {'cyan': D_LEFT, 'magenta': D_RIGHT, 'yellow': D_CENTER}
+_COLOR_TO_DIR = {'blue': D_LEFT, 'purple': D_RIGHT, 'yellow': D_CENTER, 'green': D_CENTER}
 _DIR_NAME = {D_UNKNOWN: '-', D_LEFT: 'LEFT', D_RIGHT: 'RIGHT', D_CENTER: 'CENTER'}
 
 
@@ -91,6 +95,25 @@ def classify_arrow_color(color_bgr, lit_mask=None,
     return _COLOR_TO_DIR[winner], float(frac), counts
 
 
+def sign_surround_dark(img_bgr, x, y, w, h, ratio=0.62, frac=0.7, sat_max=110):
+    """
+    標識の候補 (点灯部の外接矩形) のまわりが、黒い掲示板らしく暗いか。
+    芝・マット・赤い壁は、まわりにも同じ明るさの面が続くのでここで落ちる。
+    """
+    H, W = img_bgr.shape[:2]
+    px, py = max(2, int(round(w * 0.06))), max(2, int(round(h * 0.18)))
+    x0, x1, y0, y1 = max(0, x - px), min(W, x + w + px), max(0, y - py), min(H, y + h + py)
+    hsv = cv2.cvtColor(img_bgr[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
+    ring = np.ones(hsv.shape[:2], bool)
+    ring[y - y0:y - y0 + h, x - x0:x - x0 + w] = False
+    if np.count_nonzero(ring) < 12:
+        return False
+    inner = hsv[y - y0:y - y0 + h, x - x0:x - x0 + w]
+    lit = float(np.percentile(inner[:, :, 2], 85))
+    v, s = hsv[:, :, 2][ring].astype(np.float32), hsv[:, :, 1][ring]
+    return bool(np.mean((v < ratio * lit) & ((s < sat_max) | (v < 60))) >= frac)
+
+
 def arrow_shape_side(lit_mask):
     """
     点灯マスクから矢頭の左右を推定 (色判定の裏取り用)。
@@ -122,9 +145,12 @@ class ArrowDetector(Node):
         super().__init__('arrow_detector')
 
         # ---- 探索 ROI (画像全体に対する割合) ----
-        # 標識は地上高65cm、カメラは低いので画面のかなり上に写る → 上端は0
+        # 標識は床から約 40〜60cm、カメラは低いので画面のかなり上に写る → 上端は0
         self.declare_parameter('roi_top', 0.0)
         self.declare_parameter('roi_bottom', 0.70)
+        # 標識は板の上端より高いので必ず水平線より上に写る。下端がこの割合より下の候補 (芝・マット) は捨てる。
+        # 値はカメラの角度で決まる: 高さ 0.12 m・下向き 12 度・上 10% 切り落としで、水平線は約 0.35。角度を変えたら直す
+        self.declare_parameter('sign_bottom_max', 0.42)
 
         # ---- 候補領域のフィルタ ----
         self.declare_parameter('min_aspect', 2.2)      # 93/19=4.9、斜めから見ると縮む
@@ -165,6 +191,7 @@ class ArrowDetector(Node):
         p = self.get_parameter
         self.roi_top = float(p('roi_top').value)
         self.roi_bottom = float(p('roi_bottom').value)
+        self.sign_bottom_max = float(p('sign_bottom_max').value)
         self.min_aspect = float(p('min_aspect').value)
         self.max_aspect = float(p('max_aspect').value)
         self.min_w = int(p('min_width_px').value)
@@ -225,7 +252,7 @@ class ArrowDetector(Node):
         roi = frame[y0:y1]
 
         mask = self._luminous_mask(roi)
-        # 点の高い候補から順に色を見て、標識の色 (シアン・マゼンタ・イエロー) に判定できた最初のものを使う。
+        # 点の高い候補から順に色を見て、標識の色に判定できた最初のものを使う。
         # ✎ 2026-10-05: 実際の会場らしい部屋 (Unity の URP・HDRP 版) では、明るく彩度の高いコースの赤い壁が細長い塊として
         # 標識より高い点になり、色が判定できずに看板に向かう間の票が毎周 0 になっていた (標識そのものは候補に入っていた)
         cands = self._find_signs(mask, roi.shape[1])
@@ -235,6 +262,8 @@ class ArrowDetector(Node):
         cand, judged = (cands[0] if cands else None), None
         for c in cands:
             x, y, bw, bh, sub_mask = c
+            if y0 + y + bh > self.sign_bottom_max * h or not sign_surround_dark(roi, x, y, bw, bh):
+                continue
             j = classify_arrow_color(roi[y:y + bh, x:x + bw], sub_mask,
                                      sat_min=self.sat_min, val_min=self.val_min,
                                      min_lit=self.min_lit, margin=self.color_margin)
@@ -255,10 +284,7 @@ class ArrowDetector(Node):
             if judged is not None:
                 direction, conf, _ = judged
             else:
-                direction, conf, _ = classify_arrow_color(
-                    roi[y:y + bh, x:x + bw], sub_mask,
-                    sat_min=self.sat_min, val_min=self.val_min,
-                    min_lit=self.min_lit, margin=self.color_margin)
+                direction, conf = D_UNKNOWN, 0.0
 
             # 形状で裏取り (左右のみ)。一致で加点、矛盾で減点。
             if direction in (D_LEFT, D_RIGHT):

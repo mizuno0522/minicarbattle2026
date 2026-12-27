@@ -96,6 +96,14 @@ def generate_launch_description():
                                   '~/minicarbattle2026/unity/MinicarSim/Build/MinicarSim.x86_64'),
                               description='Unity プレイヤーの実行ファイル (unity/build_player.sh で作る)。'
                                           'none で起動しない (エディタの Play や手動起動で繋ぐとき)'),
+        DeclareLaunchArgument('venue', default_value='',
+                              description='写真と図面から作った立体の会場 (.ply) の絶対パス。空なら従来の見た目'),
+        DeclareLaunchArgument('venue_chase', default_value='0',
+                              description='1 で追従視点にも立体の会場を描く (重い)'),
+        DeclareLaunchArgument('car', default_value='', description='自車の車体: b787 | nd | rx7 | ae86 (空なら従来の車体)'),
+        DeclareLaunchArgument('rival_car', default_value='', description='相手の車体'),
+        DeclareLaunchArgument('rival2_car', default_value='', description='3 台目の車体'),
+        DeclareLaunchArgument('sound', default_value='auto', description='787B のエンジン音: auto (787B を選んだときだけ) | off'),
         DeclareLaunchArgument('unity_ros_ip', default_value='127.0.0.1',
                               description='Unity ⇔ ROS の中継が待ち受けるアドレス。'
                                           '同じ PC の Unity だけを受けるので既定は 127.0.0.1。'
@@ -255,6 +263,9 @@ def generate_launch_description():
              condition=IfCondition(use_unity)),
         ExecuteProcess(
             cmd=[unity_player, '-rosip', '127.0.0.1', '-rosport', '10000',
+                 '-gsply', LaunchConfiguration('venue'), '-gschase', LaunchConfiguration('venue_chase'),
+                 '-owncar', LaunchConfiguration('car'), '-rivalcar', LaunchConfiguration('rival_car'),
+                 '-rival2car', LaunchConfiguration('rival2_car'), '-sound', LaunchConfiguration('sound'),
                  '-logFile', os.path.expanduser('~/.ros/log/minicar_unity_player.log')],
             name='unity_player', output='screen',
             condition=IfCondition(PythonExpression(

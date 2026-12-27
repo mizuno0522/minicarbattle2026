@@ -9,8 +9,8 @@
 #   黄 (ドメイン 82): Pure Pursuit … カメラなし (LiDAR で走る)
 # race_relay.py が黄の姿勢を青のドメインへ転送し、Unity が 2 台とも描く。
 #
-# スタートは規約のスタートライン (p.21/24: 2.56 / 4.36 / 6.16 m) から: 黄がライン 3、青がライン 2 (1.80 m 差)。
-#   入れ替えは BLUE_AHEAD_M=3.847 YELLOW_AHEAD_M=2.047。周回は各車が自分のスタートから数える。
+# スタートは規約のスタートライン (p.21/24: 2.50 / 4.30 / 6.10 m) から: 黄がライン 3、青がライン 2 (1.80 m 差)。
+#   入れ替えは BLUE_AHEAD_M=3.787 YELLOW_AHEAD_M=1.987。周回は各車が自分のスタートから数える。
 # 2026-09-27 から相手は実体として扱う (race_physics:=true = vehicle_sim_race.py):
 #   車どうしの衝突 (車体に収まる 4 円・剛体の衝撃を半分ずつ)、相手を LiDAR・超音波・ToF に写す (仕様の視野・遮蔽)、
 #   /opponent_info は sim からは出さない (RIVAL_OPPONENT_INFO=1 のときだけ LiDAR の検出から)。2 台の位置は ~/.ros/log/race2_pose_81.csv / _82.csv。
@@ -38,9 +38,9 @@ COMMON="rviz:=false use_lidar:=true narrow_divider:=true arrow_dir:=center quali
 # 青の車両スタックをどこで動かすか: pc (既定、1 台の PC で両方) / jetson (PC は青の sim_host だけ。Jetson で
 #   ROS_DOMAIN_ID=81 の vehicle_stack.launch.py use_camera:=true use_mppi:=true を起動する。DDS は有線に向けておく)
 BLUE_HOST="${BLUE_HOST:-pc}"
-# スタート位置 = 規約のスタートライン (p.21/24: 2.56 / 4.36 / 6.16 m、車の前端をそろえる)。青がライン 2、黄がライン 3
-BLUE_AHEAD_M="${BLUE_AHEAD_M:-2.047}"
-YELLOW_AHEAD_M="${YELLOW_AHEAD_M:-3.847}"
+# スタート位置 = 規約のスタートライン (p.21/24: 2.50 / 4.30 / 6.10 m、車の前端をそろえる)。青がライン 2、黄がライン 3
+BLUE_AHEAD_M="${BLUE_AHEAD_M:-1.987}"
+YELLOW_AHEAD_M="${YELLOW_AHEAD_M:-3.787}"
 # 2 台の位置と距離を CSV に (~/.ros/log/race2_pose_81.csv / _82.csv)
 export RACE_POSE_LOG="${RACE_POSE_LOG:-$LOG/race2_pose}"
 PIDS=()

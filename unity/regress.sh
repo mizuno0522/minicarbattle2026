@@ -37,13 +37,13 @@ one() {  # one <名前> <profile> <ゴースト> <倍率>
   done
   [ "$left" != 0 ] && { echo "★$N: 前の sim が残っている。止める"; exit 1; }
   rm -f ~/.ros/log/race2_blue.log ~/.ros/log/race2_pose_*.csv
-  (cd "$REPO" && GHOST_RATE=$RATE GHOST_CSV=$GH GHOST2_CSV=${GH2:-} BLUE_AHEAD_M=3.847 UNITY_ARGS="-screen-width 1280 -screen-height 720 -screen-fullscreen 0" \
+  (cd "$REPO" && GHOST_RATE=$RATE GHOST_CSV=$GH GHOST2_CSV=${GH2:-} BLUE_AHEAD_M=3.787 UNITY_ARGS="-screen-width 1280 -screen-height 720 -screen-fullscreen 0" \
     exec setsid bash unity/race_ghost.sh 3) > "$O/host.log" 2>&1 &
   local HP=$! S=$SECONDS
   until grep -q "Jetson の車両スタック" "$O/host.log" 2>/dev/null || [ $((SECONDS-S)) -gt 60 ]; do sleep 2; done
   ( source /opt/ros/humble/setup.bash; source "$REPO/jetson/ros_ws/install/setup.bash"; export ROS_DOMAIN_ID=81
     exec setsid ros2 launch minicar_sim vehicle_stack.launch.py ${STACK_CAM:-use_camera:=false} use_mppi:=true profile:=$P \
-      start_offset_m:=3.847 start_lateral_m:=0.0 ) > "$O/stack.log" 2>&1 &
+      start_offset_m:=3.787 start_lateral_m:=0.0 ) > "$O/stack.log" 2>&1 &
   local SPID=$!; S=$SECONDS
   until grep -q "=== 結果 ===" "$O/host.log" || grep -q "予選終了" "$O/stack.log" || [ $((SECONDS-S)) -gt 900 ]; do sleep 3; done; sleep 2
   cp ~/.ros/log/race2_blue.log ~/.ros/log/race2_pose_81.csv "$O/" 2>/dev/null

@@ -4,8 +4,8 @@
 
 | ファイル | 走り | スタート | 3 周の合計 | 使い方 |
 |---|---|---|---|---|
-| `yellow_mppi_safe_line3_solo.csv` | MPPI・safe・カメラなし (単独) | ライン 3 | 41.99 s | 既定。青はライン 2 (`BLUE_AHEAD_M=2.047`) = ゴースト対戦 A |
-| `yellow_mppi_safe_line2_solo.csv` | MPPI・safe・カメラなし (単独) | ライン 2 | 43.35 s | `GHOST_CSV=...line2_solo.csv BLUE_AHEAD_M=3.847` (青がライン 3) = ゴースト対戦 B |
+| `yellow_mppi_safe_line3_solo.csv` | MPPI・safe・カメラなし (単独) | ライン 3 | 41.99 s | 既定。青はライン 2 (`BLUE_AHEAD_M=1.987`) = ゴースト対戦 A |
+| `yellow_mppi_safe_line2_solo.csv` | MPPI・safe・カメラなし (単独) | ライン 2 | 43.35 s | `GHOST_CSV=...line2_solo.csv BLUE_AHEAD_M=3.787` (青がライン 3) = ゴースト対戦 B |
 
 ✎ **2026-09-28 に取り直した。** ②坂道の位置を直した (5.95〜7.05、`docs/regulation.md` 9 章 #3) ので、それまでの
 `yellow_pp_safe_line3.csv` (2 台レース中の黄 PP、38.70 s)・`yellow_pp_safe_line2_solo.csv` (39.60 s) は古い坂道を通り、
@@ -18,3 +18,12 @@
 
 - ゴーストは押されても記録どおり走る (接触すると青だけが半分の衝撃を受ける)。単独の記録は前の車に反応しない。
 - 記録の最後はゴール後にその場で止まる。
+
+✎ 2026-12-27: `yellow_mppi_safe_line2_solo.csv`・`line3_solo.csv` は、②坂道の切れ目が 5.95〜7.05 m だったころの記録。
+規約どおりの 6.41〜7.46 m に直した今のコースでは、切れ目の西の端の板まで約 10〜13 cm (車の中心から) しかなく、車体が板に触れる。
+今のコースで録り直すまでは参考用。
+
+| ファイル | 走り方 | スタート | 使い方 |
+|---|---|---|---|
+| `final_21laps_line3.csv` | 決勝の優勝車と同じ速さの計算上の走り (3 分で 21 周、`race_pace.py`。今のコースで作成) | ライン 3 | `GHOST_CSV=...final_21laps_line3.csv` |
+| `final_20laps_line1.csv` | 同じく 3 分で 20 周 | ライン 1 | `GHOST_CSV=...final_20laps_line1.csv` |
