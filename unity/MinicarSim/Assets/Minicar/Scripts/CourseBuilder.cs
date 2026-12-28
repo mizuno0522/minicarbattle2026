@@ -222,7 +222,8 @@ namespace Minicar
 
         /// 暗幕を板の内側に置く (p.25: 幕は板の内側に垂れ、裾は板の下からコースの外へ引っ張る。中は黒一色)。
         /// 幕の辺のすぐ外にある板が、厚みの半分を含めて幕の内側へ出る所では、その辺を板の内側の面より 5mm 内側まで寄せる
-        /// (2026-12-28: 南東の斜めの板 (10.30,1.42)-(9.45,0.50) が幕の内側へ約 1.3cm 出て、中から赤く見えていた)。角は寄せた辺どうしの交点
+        /// (2026-12-28: 南東の斜めの板 (10.30,1.42)-(9.45,0.50) が幕の内側へ約 1.3cm 出て、中から赤く見えていた)。角は寄せた辺どうしの交点。
+        /// 今の壁では南東の斜めの辺 17.3mm、東の辺 18.2mm
         Vector2[] InsetFromWalls(Vector2[] p)
         {
             if (Data.walls == null || p.Length < 3) return p;
@@ -237,13 +238,26 @@ namespace Minicar
                 nrm[i] = nv;
                 float len = Vector2.Distance(p[i], p[i + 1]);
                 foreach (var w in Data.walls)
-                    for (int k = 0; k <= 40; k++)
+                {
+                    // 板の中心線のうち、幕の辺の範囲 (0 < along < len) に入る部分の両端で、内側へ出る量を見る。
+                    // 内側へ出る量は板に沿って一次式なので、最大は両端のどちらか (前は板ごとに 41 点を調べていて、
+                    // 東の辺の寄せが 6.1mm と、正しい 18.2mm より足りなかった)
+                    Vector2 w0 = new Vector2(w.x0, w.y0), w1 = new Vector2(w.x1, w.y1);
+                    float a0 = Vector2.Dot(w0 - a, u), a1 = Vector2.Dot(w1 - a, u), lo = 0f, hi = 1f;
+                    if (Mathf.Abs(a1 - a0) < 1e-6f) { if (a0 <= 0f || a0 >= len) continue; }
+                    else
                     {
-                        Vector2 r = Vector2.Lerp(new Vector2(w.x0, w.y0), new Vector2(w.x1, w.y1), k / 40f);
-                        float along = Vector2.Dot(r - a, u), inward = Vector2.Dot(r - a, nv);
-                        if (along > 0f && along < len && inward + half > -0.05f && inward < 0.30f)
+                        float t0 = (0f - a0) / (a1 - a0), t1 = (len - a0) / (a1 - a0);
+                        lo = Mathf.Max(0f, Mathf.Min(t0, t1)); hi = Mathf.Min(1f, Mathf.Max(t0, t1));
+                        if (lo >= hi) continue;
+                    }
+                    foreach (float t in new[] { lo, hi })
+                    {
+                        float inward = Vector2.Dot(Vector2.Lerp(w0, w1, t) - a, nv);
+                        if (inward + half > -0.05f && inward < 0.30f)
                             off[i] = Mathf.Max(off[i], inward + half + 0.005f);
                     }
+                }
             }
             var q = new Vector2[p.Length];
             q[0] = p[0] + nrm[0] * off[0];
