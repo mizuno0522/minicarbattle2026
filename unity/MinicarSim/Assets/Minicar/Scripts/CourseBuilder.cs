@@ -16,6 +16,7 @@ namespace Minicar
         Light m_Ceiling;
         Material m_CarpetMat;
         Color m_CarpetBase = Color.white;
+        readonly List<(Material mat, float dim)> m_TunnelFloor = new List<(Material, float)>();   // トンネルの中の床 (外の床の色に比をかける)
         Transform m_Tapes;
 
         Material m_Lit, m_Unlit;
@@ -353,16 +354,27 @@ namespace Minicar
             // 中の床: 入口から奥へなだらかに暗くする (外の床に対する明るさの比)。実車のカメラの画像で、入ってすぐ 0.87・奥 0.65 だった
             // (JetRacer のカメラ、2026-10-18 の走行の 10 枚、1 枚の中で手前の外の床を 1 とした画面の値の比。Mac のセッションが測った)。
             // ✎ 2026-12-28 前は天井の暗幕がある前提の 0.22 で一定だった (上部 OPEN にしてからは暗すぎた)
+            //   外の床と同じカーペットの材質 (模様・凹凸) に比をかける。前は色だけの別の材質 (kCarpet) で、比が外の見え方の比にならなかった
             float span = t.x1 - t.x0;
             int nStrip = Mathf.Max(1, Mathf.CeilToInt(span / kTunnelFloorStep));
-            var speckle = Speckle(256, 0.28f, 9);
             for (int k = 0; k < nStrip; k++)
             {
                 float xa = t.x0 + span * k / nStrip, xb = t.x0 + span * (k + 1) / nStrip;
                 float depth = (xa + xb) * 0.5f - t.x0;
                 float dim = Mathf.Lerp(kTunnelDimNear, kTunnelDimFar, Mathf.InverseLerp(kTunnelDimNearM, kTunnelDimFarM, depth));
-                FloorRect("TunnelFloor", xa, t.y0, xb, t.y1, 0.0035f,
-                          Lit(Dim(kCarpet, dim), speckle, 0.0f, new Vector2(12f * (xb - xa) / span, 18)));
+                Material m;
+                if (m_CarpetMat != null)
+                {
+                    m = new Material(m_CarpetMat) { color = m_CarpetBase * dim };
+                    m_TunnelFloor.Add((m, dim));
+                    // 外の床 (x -0.05〜、y -0.1〜、0.8 m で模様 1 回) と模様の位置をそろえる。テクスチャの u は y、v は x
+                    var scale = new Vector2((t.y1 - t.y0) / 0.8f, (xb - xa) / 0.8f);
+                    var off = new Vector2(Mathf.Repeat((t.y0 + 0.1f) / 0.8f, 1f), Mathf.Repeat((xa + 0.05f) / 0.8f, 1f));
+                    foreach (var tex in new[] { "_MainTex", "_BumpMap" })
+                        if (m.HasProperty(tex)) { m.SetTextureScale(tex, scale); m.SetTextureOffset(tex, off); }
+                }
+                else m = Lit(Dim(kCarpet, dim), Speckle(256, 0.28f, 9), 0.0f, new Vector2(12f * (xb - xa) / span, 18));
+                FloorRect("TunnelFloor", xa, t.y0, xb, t.y1, 0.0035f, m);
             }
         }
 
@@ -504,6 +516,7 @@ namespace Minicar
             {
                 float t = Realism.episode_tint_range;
                 m_CarpetMat.color = new Color(m_CarpetBase.r * U(t), m_CarpetBase.g * U(t), m_CarpetBase.b * U(t), 1f);
+                foreach (var (mat, dim) in m_TunnelFloor) mat.color = m_CarpetMat.color * dim;   // トンネルの中の床も同じ色味で
             }
             BuildTapes(new System.Random(unchecked((int)(seed * 2654435761u))));
             Debug.Log($"[CourseBuilder] episode seed={seed}: light {m_Ceiling?.intensity:F2} ambient x{a:F2}");
