@@ -4,6 +4,7 @@
 using System.IO;
 using GaussianSplatting.Runtime;
 using UnityEngine;
+using UnityEngine.Rendering;
 
 namespace Minicar
 {
@@ -13,7 +14,10 @@ namespace Minicar
         public static Cubemap Env { get; private set; }      // 車の塗装・ガラスに映す会場 (立体から 1 回だけ取り込む)
         static Camera[] s_Cams = new Camera[0]; static Camera s_EnvCam;
         static GaussianSplatRenderer s_Gs;
-        public static bool Requested => !string.IsNullOrEmpty(SimBridge.Arg("-gsply", ""));
+        // 会場を描くとき (ファイルがあり、描ける描画 API で起動した) だけ真。描けないときはカメラの色合わせ・後処理も従来のまま
+        public static bool Requested { get { string p = SimBridge.Arg("-gsply", ""); return !string.IsNullOrEmpty(p) && File.Exists(p) && Drawable; } }
+        // OpenGL では GaussianSplatting の compute が作れず、コマごとに例外が出て何も写らない (Linux の既定は OpenGL Core)
+        static bool Drawable => SystemInfo.graphicsDeviceType != GraphicsDeviceType.OpenGLCore && SystemInfo.graphicsDeviceType != GraphicsDeviceType.OpenGLES3;
 
         /// 車の下の影 (立体の床には影が落ちず、車が浮いて見えるため)。車の子に、縁をぼかした黒い板を置く
         public static void AddShadow(Transform car, int layer, float length = 0.50f, float width = 0.30f, float forward = 0.105f)
@@ -101,6 +105,9 @@ namespace Minicar
         {
             if (string.IsNullOrEmpty(ply)) return;
             if (!File.Exists(ply)) { Debug.LogError("[GsVenue] ファイルが無い: " + ply); return; }
+            // Vulkan で起動する (-force-vulkan。sim_host.launch.py は venue:= のとき付ける)。それまでは従来の見た目で動かす
+            if (!Drawable)
+            { Debug.LogError("[GsVenue] " + SystemInfo.graphicsDeviceType + " では描けない。Vulkan で起動する (-force-vulkan)。従来の見た目で動く"); return; }
             foreach (var r in GameObject.Find("Course").GetComponentsInChildren<Renderer>(true))
                 if (!Keep(r)) r.gameObject.layer = kCourseLayer;
             AddWallMask(walls, wallTop, divider);
