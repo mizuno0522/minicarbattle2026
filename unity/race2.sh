@@ -1,5 +1,6 @@
 #!/bin/bash
 # Unity で 2 台レース (青 vs 黄)。PC 1 台で動かす。
+# 車体 (見た目だけ、物理は同じ): OWN_CAR (青)・RIVAL_CAR (黄・ゴースト)・RIVAL2_CAR (緑) = nd (ロードスター) | rx7 | b787 | ae86。空 ("") で前の車体
 #
 #   ./unity/race2.sh [周回数(既定 3 = 予選と同じ 3 周の合計タイム勝負)]
 #
@@ -116,7 +117,7 @@ PIDS+=($!)
 REC_ARGS=()
 [ -n "${RECORD:-}" ] && REC_ARGS=(-record "$RECORD" -recordfps "${RECORD_FPS:-30}" -recordwidth "${RECORD_WIDTH:-1280}" -recordfrom "${RECORD_FROM:-countdown}")
 "${PLAYER:-$REPO/unity/MinicarSim/Build/MinicarSim.x86_64}" -rosip 127.0.0.1 \
-  -ownlabel "BLUE (MPPI)" -rivallabel "YELLOW (PP)" -laps "$LAPS" "${REC_ARGS[@]}" ${UNITY_ARGS:-} \
+  -owncar "${OWN_CAR-nd}" -rivalcar "${RIVAL_CAR-rx7}" -ownlabel "BLUE (MPPI)" -rivallabel "YELLOW (PP)" -laps "$LAPS" "${REC_ARGS[@]}" ${UNITY_ARGS:-} \
   -logFile "$LOG/race2_unity.log" &
 UNITY_PID=$!
 PIDS+=($UNITY_PID)

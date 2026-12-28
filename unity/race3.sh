@@ -1,5 +1,6 @@
 #!/bin/bash
 # Unity で 3 台レース (青・黄・緑)。PC 1 台で動かす。決勝 (3 分 + 駐車 1 分) の検証用 (2026-09-28)。
+# 車体 (見た目だけ、物理は同じ): OWN_CAR (青)・RIVAL_CAR (黄・ゴースト)・RIVAL2_CAR (緑) = nd (ロードスター) | rx7 | b787 | ae86。空 ("") で前の車体
 #
 #   ./unity/race3.sh                          # 決勝・矢印は周回ごとに左右を入れ替え
 #   RECORD=~/Videos/final3.mp4 ./unity/race3.sh
@@ -96,7 +97,7 @@ UNITY_LAPS=$LAPS; [ "$MODE" = final ] && UNITY_LAPS=0
 REC_ARGS=()
 [ -n "${RECORD:-}" ] && REC_ARGS=(-record "$RECORD" -recordfps "${RECORD_FPS:-30}" -recordwidth "${RECORD_WIDTH:-1280}" -recordfrom "${RECORD_FROM:-countdown}")
 "${PLAYER:-$REPO/unity/MinicarSim/Build/MinicarSim.x86_64}" -rosip 127.0.0.1 \
-  -ownlabel "BLUE (MPPI)" -rivallabel "YELLOW ($([ "${YELLOW_MPPI:-false}" = true ] && echo MPPI || echo PP))" -rival2label "GREEN ($([ "${GREEN_MPPI:-false}" = true ] && echo MPPI || echo PP))" -laps "$UNITY_LAPS" "${REC_ARGS[@]}" ${UNITY_ARGS:-} \
+  -owncar "${OWN_CAR-nd}" -rivalcar "${RIVAL_CAR-rx7}" -rival2car "${RIVAL2_CAR-b787}" -ownlabel "BLUE (MPPI)" -rivallabel "YELLOW ($([ "${YELLOW_MPPI:-false}" = true ] && echo MPPI || echo PP))" -rival2label "GREEN ($([ "${GREEN_MPPI:-false}" = true ] && echo MPPI || echo PP))" -laps "$UNITY_LAPS" "${REC_ARGS[@]}" ${UNITY_ARGS:-} \
   -logFile "$LOG/race3_unity.log" &
 UNITY_PID=$!
 PIDS+=($UNITY_PID)

@@ -1,5 +1,6 @@
 #!/bin/bash
 # 青 (MPPI・Jetson) 対 ゴースト (記録した黄の走りの再生) の 2 台レース。PC 側。
+# 車体 (見た目だけ、物理は同じ): OWN_CAR (青)・RIVAL_CAR (黄・ゴースト)・RIVAL2_CAR (緑) = nd (ロードスター) | rx7 | b787 | ae86。空 ("") で前の車体
 #   ./unity/race_ghost.sh [周回数]            # 既定のゴースト: unity/ghosts/yellow_mppi_safe_line3_solo.csv
 #   GHOST_CSV=<race2_pose_82.csv など> RECORD=~/Videos/x.mp4 ./unity/race_ghost.sh 3
 # ゴースト = race2.sh が記録した相手の走り (race2_pose_<ドメイン>.csv の自車列) を /sim/rival_state として再生する。
@@ -41,7 +42,7 @@ if [ -n "${GHOST2_CSV:-}" ]; then
 fi
 REC_ARGS=()
 [ -n "${RECORD:-}" ] && REC_ARGS=(-record "$RECORD" -recordfps 30 -recordwidth "${RECORD_WIDTH:-1280}" -recordfrom countdown)
-"${PLAYER:-$REPO/unity/MinicarSim/Build/MinicarSim.x86_64}" -rosip 127.0.0.1 -ownlabel "BLUE (MPPI)" -rivallabel "GHOST (PP)" \
+"${PLAYER:-$REPO/unity/MinicarSim/Build/MinicarSim.x86_64}" -rosip 127.0.0.1 -owncar "${OWN_CAR-nd}" -rivalcar "${RIVAL_CAR-rx7}" -ownlabel "BLUE (MPPI)" -rivallabel "GHOST (PP)" \
   -laps "$LAPS" "${REC_ARGS[@]}" ${UNITY_ARGS:-} -logFile "$LOG/race2_unity.log" &
 UNITY_PID=$!; PIDS+=($UNITY_PID)
 echo "Jetson の車両スタック (ドメイン $D の /behavior/state) を待つ (最大 30 分)"
