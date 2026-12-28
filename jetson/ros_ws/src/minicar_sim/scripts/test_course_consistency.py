@@ -11,11 +11,14 @@ sim で走らせるまで気づかない (2026-12-27 に坂道の切れ目を 6.
 
 確かめること:
   1. 使っている参照線 (USED_ROUTES) が壁を横切らず、壁から MIN_ROUTE_CLEAR_M 以上離れている。ほかの線は横切りだけ見る (警告)
+     実車の予選で使う線 (REAL_ROUTES) は、曲がりが車の上限 (vehicle_m05real.yaml) を超えないことも見る。
+     超えると route_guide が起動を断り、sim の車は線なしで走り出して壁に当たる (2026-12-28 の outer_u)
   2. 相手の記録 (unity/ghosts) と回帰の場面 (unity/scenarios) の車の中心が壁を横切らず、壁から MIN_TRACK_CLEAR_M 以上離れている
      (0.5 m より長い 1 行の跳びは「コースの外に置いた車を出し入れする」書き方なので、線としては見ない)
   3. Unity の course.json の壁・参照線が、今の course.py・route.yaml と同じ (export_unity_course.py の書き忘れ)
 作り直し方: docs/regulation.md の 9 章、参照線は tools/make_route_driven.sh と route_attack.yaml の頭の説明
 """
+import ast
 import csv
 import glob
 import json
@@ -32,11 +35,12 @@ import course as C  # noqa: E402
 
 CFG = os.path.join(REPO, 'jetson/ros_ws/src/minicar_planning/config')
 # 使っている参照線: sim の既定 (planning.yaml / planning_attack.yaml の shortcut・outer と⑥矢印の左の分岐) と
-# 実機の予選の既定 (tools/realcar_run の ROUTE:-outer_u)
+# 実車の予選で使う外周 (tools/realcar_run の ROUTE:-outer_u と q.sh の outer_u2)
 USED_ROUTES = {
-    'route.yaml': ('shortcut', 'outer', 'shortcut_arrow_left', 'outer_u'),
+    'route.yaml': ('shortcut', 'outer', 'shortcut_arrow_left', 'outer_u', 'outer_u2'),
     'route_attack.yaml': ('shortcut', 'outer', 'shortcut_arrow_left'),
 }
+REAL_ROUTES = ('outer_u', 'outer_u2')
 MIN_ROUTE_CLEAR_M = 0.25      # make_route.py は 0.30 m を保証する。それより 5 cm 以上近ければ作り直し忘れ
 MIN_TRACK_CLEAR_M = 0.15      # 記録・場面の車の中心 (車体の半幅 0.10 m + 余り)
 JUMP_M = 0.5
@@ -69,6 +73,16 @@ def crossings(P, closed=False):
     c2 = ccw(WA[None], WB[None], A) * ccw(WA[None], WB[None], B) < 0
     hit = c1 & c2 & keep[:, None]
     return [(int(i), int(j)) for i, j in zip(*np.nonzero(hit))]
+
+
+def load_curvature_check():
+    """route_guide.py の検査をそのまま使う (rclpy を読み込まずに、関数の定義だけ取り出す)"""
+    path = os.path.join(CFG, '../scripts/route_guide.py')
+    want = ('route_turn_curvature', 'check_route_curvature')
+    body = [n for n in ast.parse(open(path).read()).body if isinstance(n, ast.FunctionDef) and n.name in want]
+    ns = {'np': np}
+    exec(compile(ast.Module(body, []), path, 'exec'), ns)
+    return [ns[n] for n in want]
 
 
 results = []   # (ok, 名前, 説明, 警告だけか)
@@ -108,6 +122,14 @@ for path in sorted(glob.glob(os.path.join(CFG, 'route*.yaml'))):
             continue
         P = np.asarray(v['waypoints'], float)[:, :2]
         check_track(f'{fn}:{name}', P, MIN_ROUTE_CLEAR_M, closed=True, strict=name in used)
+
+turn_curvature, check_curvature = load_curvature_check()
+lim = yaml.safe_load(open(os.path.join(CFG, 'vehicle_m05real.yaml')))['route_guide']['ros__parameters']
+for name in REAL_ROUTES:
+    wp = yaml.safe_load(open(os.path.join(CFG, 'route.yaml')))[name]['waypoints']
+    why = check_curvature(wp, lim['max_route_curvature_1pm'], lim['route_curvature_window_m'])
+    kl, kr = turn_curvature(wp, lim['route_curvature_window_m'])[:2]
+    check(f'route.yaml:{name} の曲がり', why is None, why or f"左 {kl:.2f}・右 {kr:.2f} 1/m (上限 {lim['max_route_curvature_1pm']:.2f})")
 
 # 2. 相手の記録・回帰の場面
 for sub in ('unity/ghosts', 'unity/scenarios'):
