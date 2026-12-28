@@ -215,7 +215,7 @@ namespace Minicar
         // ①トンネルの暗幕の平面形 (規約 p.25 の上面図): 南・北の辺 195cm、東の角は 110cm の斜め、東の辺 105cm。
         // 西は出入口で開いている (幕なし)。上部は OPEN (p.21「上部はOPEN」)、高さ 133cm。
         const float kTunnelSide = 1.95f, kTunnelDiag = 1.10f, kTunnelEast = 1.05f;
-        // 内側の幕 (p.25 上面図): 西の入口から 55cm、幅 13cm。L1/L2 仕切り (y 1.90) を中心に包む。入口の骨組みの棒 95cm (正面図)
+        // 内側の幕 (p.25 上面図): 西の入口から 55cm、幅 13cm。L1/L2 仕切りを中心に包み、先端から 5cm 先で閉じる。入口の骨組みの棒 95cm (正面図)
         const float kTunnelInnerLen = 0.55f, kTunnelInnerW = 0.13f, kTunnelInnerY = 1.90f, kTunnelRafter = 0.95f;
 
         void BuildTunnel(AreaData t, Material velvet)
@@ -245,7 +245,15 @@ namespace Minicar
                 Box("TunnelPost", RosFrame.ToUnity(p.x, p.y, h * 0.5f), new Vector3(r, h, r), Quaternion.identity, sus);
 
             // 内側の幕 (p.25 上面図の 55cm x 13cm と右下の写真): 西の入口から、L1/L2 仕切りの先を暗幕で包む。東の端は閉じる。高さは外側と同じ
+            // 仕切りの先 (西からトンネルの中へ入る水平の壁の東の端) を包む。見つからなければ図面の値 (y 1.90、入口から 55cm)
             float iy = kTunnelInnerY, ix1 = x0 + kTunnelInnerLen, iw = kTunnelInnerW * 0.5f;
+            if (Data.walls != null)
+                foreach (var w in Data.walls)
+                {
+                    float ex = Mathf.Max(w.x0, w.x1), wx = Mathf.Min(w.x0, w.x1);
+                    if (Mathf.Abs(w.y0 - w.y1) < 1e-3f && wx < x0 && ex > x0 && w.y0 > t.y0 && w.y0 < t.y1)
+                    { iy = w.y0; ix1 = Mathf.Max(x0 + kTunnelInnerLen, ex + 0.05f); }
+                }
             foreach (var (ya, yb, xa, xb) in new[] { (iy - iw, iy - iw, x0, ix1), (iy + iw, iy + iw, x0, ix1), (iy - iw, iy + iw, ix1, ix1) })
             {
                 Vector3 a = RosFrame.ToUnity(xa, ya, 0f), b = RosFrame.ToUnity(xb, yb, 0f);

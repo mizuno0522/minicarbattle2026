@@ -131,6 +131,7 @@ namespace Minicar
         Vector3 m_ChasePos;
         bool m_ChaseInit;
         string m_ShotDir;
+        float[] m_ViewPose;   // -viewpose x,y,z,yaw,pitch[,fov] (コースの座標 [m]、度)。見た目の確認用に追従視点を止める
         float m_NextShot;
         float m_ShotInterval = 2f;
         int m_ShotN;
@@ -220,6 +221,11 @@ namespace Minicar
             m_RecordPending = Arg("-recordfrom", "start") == "countdown";
             if (!m_RecordPending) StartRecording();
             m_ShotDir = Arg("-shotdir", "");
+            // -viewpose x,y,z,yaw,pitch[,fov]: 追従視点のカメラを決まった所に置く (コースの座標 [m]、ヨーは x 軸から反時計回り、ピッチは下向きが正 [度])。
+            //   規約の図・写真と同じ向きで撮って見比べるため (2026-12-28 のトンネルの確認で、追従視点だけでは入口の骨組みや上面が写らなかった)
+            string vp = Arg("-viewpose", "");
+            if (vp != "")
+                m_ViewPose = System.Array.ConvertAll(vp.Split(','), v => float.Parse(v, System.Globalization.CultureInfo.InvariantCulture));
             m_ShotInterval = float.Parse(Arg("-shotinterval", "2"), System.Globalization.CultureInfo.InvariantCulture);
             m_Ros.RegisterPublisher<ImageMsg>(kImageTopic);
             m_Ros.Subscribe<Float64MultiArrayMsg>(kStateTopic, OnState);
@@ -557,6 +563,12 @@ namespace Minicar
             m_ChasePos = Vector3.Lerp(m_ChasePos, want, 1f - Mathf.Exp(-dt / 0.18f));
             m_ViewCam.transform.position = m_ChasePos;
             m_ViewCam.transform.LookAt(center + Vector3.up * 0.06f + car.forward * 0.25f);
+            if (m_ViewPose != null && m_ViewPose.Length >= 5)
+            {
+                m_ViewCam.transform.SetPositionAndRotation(RosFrame.ToUnity(m_ViewPose[0], m_ViewPose[1], m_ViewPose[2]),
+                    RosFrame.YawPitch(m_ViewPose[3] * Mathf.Deg2Rad, m_ViewPose[4] * Mathf.Deg2Rad));
+                if (m_ViewPose.Length >= 6) m_ViewCam.fieldOfView = m_ViewPose[5];
+            }
 
             if (m_ShotDir != "" && Time.unscaledTime >= m_NextShot)
             {
