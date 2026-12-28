@@ -207,7 +207,9 @@ namespace Minicar
             if (tunnel != null) BuildTunnel(tunnel, velvet);
         }
 
-        const float kTunnelDim = 0.22f;          // 暗幕の中の見かけの明るさ (外に対する比)
+        const float kTunnelDim = 0.22f;          // 暗幕の中の板の見かけの明るさ (外に対する比)。板は幕の外なので中からは見えない
+        // 中の床の明るさ (外の床に対する比): 入口から kTunnelDimNearM までは Near、kTunnelDimFarM より奥は Far、その間はなめらかに
+        const float kTunnelDimNear = 0.87f, kTunnelDimFar = 0.65f, kTunnelDimNearM = 0.3f, kTunnelDimFarM = 1.5f, kTunnelFloorStep = 0.1f;
 
         static Color32 Dim(Color32 c, float k) =>
             new Color32((byte)(c.r * k), (byte)(c.g * k), (byte)(c.b * k), 255);
@@ -348,8 +350,20 @@ namespace Minicar
             }
 
             // 中の床 (暗いカーペット)。カーペットの上に重ねる
-            FloorRect("TunnelFloor", t.x0, t.y0, t.x1, t.y1, 0.0035f,
-                      Lit(Dim(kCarpet, kTunnelDim), Speckle(256, 0.28f, 9), 0.0f, new Vector2(12, 18)));
+            // 中の床: 入口から奥へなだらかに暗くする (外の床に対する明るさの比)。実車のカメラの画像で、入ってすぐ 0.87・奥 0.65 だった
+            // (JetRacer のカメラ、2026-10-18 の走行の 10 枚、1 枚の中で手前の外の床を 1 とした画面の値の比。Mac のセッションが測った)。
+            // ✎ 2026-12-28 前は天井の暗幕がある前提の 0.22 で一定だった (上部 OPEN にしてからは暗すぎた)
+            float span = t.x1 - t.x0;
+            int nStrip = Mathf.Max(1, Mathf.CeilToInt(span / kTunnelFloorStep));
+            var speckle = Speckle(256, 0.28f, 9);
+            for (int k = 0; k < nStrip; k++)
+            {
+                float xa = t.x0 + span * k / nStrip, xb = t.x0 + span * (k + 1) / nStrip;
+                float depth = (xa + xb) * 0.5f - t.x0;
+                float dim = Mathf.Lerp(kTunnelDimNear, kTunnelDimFar, Mathf.InverseLerp(kTunnelDimNearM, kTunnelDimFarM, depth));
+                FloorRect("TunnelFloor", xa, t.y0, xb, t.y1, 0.0035f,
+                          Lit(Dim(kCarpet, dim), speckle, 0.0f, new Vector2(12f * (xb - xa) / span, 18)));
+            }
         }
 
         static bool Inside(AreaData a, float x, float y, float margin) =>
