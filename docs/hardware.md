@@ -150,7 +150,7 @@ I2C アドレスは XSHUT の並び順に `0x30`(左前45) `0x31`(右前45) `0x3
 | 接続先 | インタフェース | 備考 |
 |---|---|---|
 | IMX219-222deg (222度魚眼) | CSI-0 (22pin FPC) | `sensor-id=0` |
-| MPU-9250 (加速度/ジャイロ/地磁気) | 40pin ヘッダ I2C Bus 1 (Pin3=SDA, Pin5=SCL) | アドレス 0x68 (AK8963 は 0x0C) |
+| MPU-9250 (加速度/ジャイロ/地磁気) | 40pin ヘッダ I2C Bus 1 (**Pin27=SDA, Pin28=SCL**) | アドレス 0x68 (AK8963 は 0x0C)。Pin3/5 は Bus 7 なので、つなぐと見つからない |
 | Arduino Nano | USB-A | `/dev/ttyUSB0` |
 | RPLIDAR A1M8 (無制限部門のみ) | USB-A | `/dev/serial/by-id/usb-Silicon_Labs_CP2102_…` (Nano と `/dev/ttyUSB*` の番号が入れ替わるので名前で開く) |
 
@@ -217,8 +217,8 @@ UST-20LX は借用品で、返却した。以後は A1M8 だけを使う (sim �
   補正して配信される。量の決め方は `docs/calibration.md` 4b / 4c。
 
 ```bash
-# I2C の確認 (0x68 に MPU-9250 が見えること)
-sudo i2cdetect -y -r 1
+# I2C の確認 (0x68 に MPU-9250 が見えること)。Bus 1 には Jetson 基板の部品も載っているので 0x68 だけを読む
+sudo i2cdetect -y -r 1 0x68 0x68
 ```
 
 ```bash

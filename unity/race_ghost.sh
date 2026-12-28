@@ -1,5 +1,6 @@
 #!/bin/bash
 # 青 (MPPI・Jetson) 対 ゴースト (記録した黄の走りの再生) の 2 台レース。PC 側。
+# 車体 (見た目だけ、物理は同じ): OWN_CAR (青)・RIVAL_CAR (黄・ゴースト)・RIVAL2_CAR (緑) = nd (ロードスター) | rx7 | b787 | ae86。空 ("") で前の車体
 #   ./unity/race_ghost.sh [周回数]            # 既定のゴースト: unity/ghosts/yellow_mppi_safe_line3_solo.csv
 #   GHOST_CSV=<race2_pose_82.csv など> RECORD=~/Videos/x.mp4 ./unity/race_ghost.sh 3
 # ゴースト = race2.sh が記録した相手の走り (race2_pose_<ドメイン>.csv の自車列) を /sim/rival_state として再生する。
@@ -30,7 +31,7 @@ echo "青 (MPPI) の sim を PC で起動: ドメイン $D。相手はゴース�
 # Jetson の青スタックは自車位置を推定するので、初期位置 (sim_host と同じ start_offset_m) を Jetson 側でも渡す
 echo "  Jetson 側の引数: start_offset_m:=${BLUE_AHEAD_M:-1.987} start_lateral_m:=0.0 (sim_host と同じ値)"
 ROS_DOMAIN_ID=$D ros2 launch minicar_sim sim_host.launch.py race_physics:=true rviz:=false use_lidar:=true narrow_divider:=true arrow_dir:=center \
-  unity_player:=none use_camera:=true camera_backend:=unity start_offset_m:=${BLUE_AHEAD_M:-1.987} range_sensors:=${BLUE_RANGE:-all} rear_diag_tof:=${REAR_DIAG_TOF:-false} ${CAR_SIM_ARGS//+/ } > "$LOG/race2_blue.log" 2>&1 &
+  unity_player:=none use_camera:=true camera_backend:=unity start_offset_m:=${BLUE_AHEAD_M:-1.987} range_sensors:=${BLUE_RANGE:-none} rear_diag_tof:=${REAR_DIAG_TOF:-false} ${CAR_SIM_ARGS//+/ } > "$LOG/race2_blue.log" 2>&1 &
 PIDS+=($!)
 ROS_DOMAIN_ID=$D ros2 run minicar_sim ghost_replay.py "$GHOST_CSV" > "$LOG/race2_ghost.log" 2>&1 &
 PIDS+=($!)
@@ -41,7 +42,7 @@ if [ -n "${GHOST2_CSV:-}" ]; then
 fi
 REC_ARGS=()
 [ -n "${RECORD:-}" ] && REC_ARGS=(-record "$RECORD" -recordfps 30 -recordwidth "${RECORD_WIDTH:-1280}" -recordfrom countdown)
-"${PLAYER:-$REPO/unity/MinicarSim/Build/MinicarSim.x86_64}" -rosip 127.0.0.1 -ownlabel "BLUE (MPPI)" -rivallabel "GHOST (PP)" \
+"${PLAYER:-$REPO/unity/MinicarSim/Build/MinicarSim.x86_64}" -rosip 127.0.0.1 -owncar "${OWN_CAR-nd}" -rivalcar "${RIVAL_CAR-rx7}" -ownlabel "BLUE (MPPI)" -rivallabel "GHOST (PP)" \
   -laps "$LAPS" "${REC_ARGS[@]}" ${UNITY_ARGS:-} -logFile "$LOG/race2_unity.log" &
 UNITY_PID=$!; PIDS+=($UNITY_PID)
 echo "Jetson の車両スタック (ドメイン $D の /behavior/state) を待つ (最大 30 分)"
