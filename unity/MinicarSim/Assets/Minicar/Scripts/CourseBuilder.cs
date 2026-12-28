@@ -67,7 +67,7 @@ namespace Minicar
         // 真上からの全景 (RvizLayout) で床と走行軌跡を隠すものは別レイヤにする
         static readonly HashSet<string> kOverhead = new HashSet<string>
         {
-            "TunnelBar", "TunnelPost",
+            "CurtainRoof", "CurtainWDrop", "TunnelBarS", "TunnelBarN", "TunnelBarW", "TunnelBarE", "TunnelPost",
             "LightBarNS", "LightLeg", "StageLight", "ArrowTopBar", "ArrowHanger",
         };
 
@@ -208,43 +208,44 @@ namespace Minicar
         }
 
         const float kTunnelDim = 0.22f;          // 暗幕の中の見かけの明るさ (外に対する比)
+        const float kTunnelEntryOpen = 0.38f;    // 入口の開口高さ [m] (マスト込みで車が通れる高さ)
 
         static Color32 Dim(Color32 c, float k) =>
             new Color32((byte)(c.r * k), (byte)(c.g * k), (byte)(c.b * k), 255);
 
-        // ①トンネルの暗幕の平面形 (規約 p.25 の上面図): 南・北の辺 195cm、東の角は 110cm の斜め、東の辺 105cm。
-        // 西は出入口で開いている (幕なし)。上部は OPEN (p.21「上部はOPEN」)、高さ 133cm。
-        const float kTunnelSide = 1.95f, kTunnelDiag = 1.10f, kTunnelEast = 1.05f;
-
+        // ①トンネル (暗幕ゾーン)。
+        // △3 p.25-26: SUS 骨組み 195x195cm・高さ 133cm に漆黒シート (3 枚外周・1 枚内周)、
+        // 西側がレーンの出入口。★資料は「上部 OPEN」だが、ここでは暗幕の中を暗くするため
+        // 天井も暗幕で覆い、入口の上にも垂れ幕を下げている (見た目優先の近似)。
         void BuildTunnel(AreaData t, Material velvet)
         {
             float h = Data.tunnel_height_m, th = 0.006f;
-            // 南西の角 (区域の西端・南端) から、南 → 南東の斜め → 東 → 北東の斜め → 北 の順に幕を張る
-            float d = kTunnelDiag / Mathf.Sqrt(2f), x0 = t.x0, y0 = t.y0, xs = x0 + kTunnelSide;
-            var pts = new[]
-            {
-                new Vector2(x0, y0), new Vector2(xs, y0), new Vector2(xs + d, y0 + d),
-                new Vector2(xs + d, y0 + d + kTunnelEast), new Vector2(xs, y0 + 2f * d + kTunnelEast),
-                new Vector2(x0, y0 + 2f * d + kTunnelEast),
-            };
-            var sus = Lit(kSus, null, 0.7f);
-            float r = 0.02f;
-            for (int i = 0; i + 1 < pts.Length; i++)
-            {
-                Vector3 a = RosFrame.ToUnity(pts[i].x, pts[i].y, 0f), b = RosFrame.ToUnity(pts[i + 1].x, pts[i + 1].y, 0f);
-                float len = Vector3.Distance(a, b);
-                Quaternion rot = Quaternion.LookRotation((b - a) / len, Vector3.up);
-                Vector3 mid = (a + b) * 0.5f;
-                // 暗幕は床まで (裾はコースの外へ引っ張って留める、p.25)
-                Box($"Curtain{i}", mid + Vector3.up * (h * 0.5f), new Vector3(th, h, len), rot, velvet);
-                Box("TunnelBar", mid + Vector3.up * h, new Vector3(r, r, len), rot, sus);       // SUS 骨組みの上端
-            }
-            foreach (var p in pts)
-                Box("TunnelPost", RosFrame.ToUnity(p.x, p.y, h * 0.5f), new Vector3(r, h, r), Quaternion.identity, sus);
+            float cx = (t.x0 + t.x1) * 0.5f, cy = (t.y0 + t.y1) * 0.5f;
+            float lx = t.x1 - t.x0, ly = t.y1 - t.y0;
+
+            // 外周の暗幕: 南・北・東 (床から天井まで)
+            Box("CurtainS", RosFrame.ToUnity(cx, t.y0, h * 0.5f), new Vector3(th, h, lx), Quaternion.identity, velvet);
+            Box("CurtainN", RosFrame.ToUnity(cx, t.y1, h * 0.5f), new Vector3(th, h, lx), Quaternion.identity, velvet);
+            Box("CurtainE", RosFrame.ToUnity(t.x1, cy, h * 0.5f), new Vector3(ly, h, th), Quaternion.identity, velvet);
+            // 西 (出入口): 開口の上に垂れ幕
+            float drop = h - kTunnelEntryOpen;
+            Box("CurtainWDrop", RosFrame.ToUnity(t.x0, cy, kTunnelEntryOpen + drop * 0.5f), new Vector3(ly, drop, th), Quaternion.identity, velvet);
+            // 天井の暗幕
+            Box("CurtainRoof", RosFrame.ToUnity(cx, cy, h), new Vector3(ly, th, lx), Quaternion.identity, velvet);
 
             // 中の床 (暗いカーペット)。カーペットの上に重ねる
             FloorRect("TunnelFloor", t.x0, t.y0, t.x1, t.y1, 0.0035f,
                       Lit(Dim(kCarpet, kTunnelDim), Speckle(256, 0.28f, 9), 0.0f, new Vector2(12, 18)));
+
+            // SUS 骨組み: 四隅の柱と上端の枠
+            var sus = Lit(kSus, null, 0.7f);
+            float r = 0.02f;
+            foreach (var (px, py) in new[] { (t.x0, t.y0), (t.x0, t.y1), (t.x1, t.y0), (t.x1, t.y1) })
+                Box("TunnelPost", RosFrame.ToUnity(px, py, h * 0.5f), new Vector3(r, h, r), Quaternion.identity, sus);
+            Box("TunnelBarS", RosFrame.ToUnity(cx, t.y0, h), new Vector3(r, r, lx), Quaternion.identity, sus);
+            Box("TunnelBarN", RosFrame.ToUnity(cx, t.y1, h), new Vector3(r, r, lx), Quaternion.identity, sus);
+            Box("TunnelBarW", RosFrame.ToUnity(t.x0, cy, h), new Vector3(ly, r, r), Quaternion.identity, sus);
+            Box("TunnelBarE", RosFrame.ToUnity(t.x1, cy, h), new Vector3(ly, r, r), Quaternion.identity, sus);
         }
 
         static bool Inside(AreaData a, float x, float y, float margin) =>
