@@ -67,7 +67,7 @@ namespace Minicar
         // 真上からの全景 (RvizLayout) で床と走行軌跡を隠すものは別レイヤにする
         static readonly HashSet<string> kOverhead = new HashSet<string>
         {
-            "CurtainRoof", "CurtainWDrop", "TunnelBarS", "TunnelBarN", "TunnelBarW", "TunnelBarE", "TunnelPost",
+            "TunnelBar", "TunnelPost", "TunnelFrame",
             "LightBarNS", "LightLeg", "StageLight", "ArrowTopBar", "ArrowHanger",
         };
 
@@ -208,44 +208,134 @@ namespace Minicar
         }
 
         const float kTunnelDim = 0.22f;          // 暗幕の中の見かけの明るさ (外に対する比)
-        const float kTunnelEntryOpen = 0.38f;    // 入口の開口高さ [m] (マスト込みで車が通れる高さ)
 
         static Color32 Dim(Color32 c, float k) =>
             new Color32((byte)(c.r * k), (byte)(c.g * k), (byte)(c.b * k), 255);
 
-        // ①トンネル (暗幕ゾーン)。
-        // △3 p.25-26: SUS 骨組み 195x195cm・高さ 133cm に漆黒シート (3 枚外周・1 枚内周)、
-        // 西側がレーンの出入口。★資料は「上部 OPEN」だが、ここでは暗幕の中を暗くするため
-        // 天井も暗幕で覆い、入口の上にも垂れ幕を下げている (見た目優先の近似)。
+        // ①トンネルの暗幕の平面形 (規約 p.25 の上面図): 南・北の辺 195cm、東の角は 110cm の斜め、東の辺 105cm。
+        // 西は出入口で開いている (幕なし)。上部は OPEN (p.21「上部はOPEN」)、高さ 133cm。
+        const float kTunnelSide = 1.95f, kTunnelDiag = 1.10f, kTunnelEast = 1.05f;
+        // 内側の幕 (p.25 上面図): 西の入口から 55cm、幅 13cm。L1/L2 仕切りを中心に包み、先端から 5cm 先で閉じる。入口の骨組みの棒 95cm (正面図)
+        const float kTunnelInnerLen = 0.55f, kTunnelInnerW = 0.13f, kTunnelInnerY = 1.90f, kTunnelRafter = 0.95f;
+        // 骨組みは幕の外側に約 3cm、途中の横棒は床から 0.475 m (図面に寸法がないので、Mac の会場の立体で写真から測った値)
+        const float kTunnelFrameOut = 0.03f, kTunnelMidRail = 0.475f;
+
+        /// 暗幕を板の内側に置く (p.25: 幕は板の内側に垂れ、裾は板の下からコースの外へ引っ張る。中は黒一色)。
+        /// 幕の辺のすぐ外にある板が、厚みの半分を含めて幕の内側へ出る所では、その辺を板の内側の面より 5mm 内側まで寄せる
+        /// (2026-12-28: 南東の斜めの板 (10.30,1.42)-(9.45,0.50) が幕の内側へ約 1.3cm 出て、中から赤く見えていた)。角は寄せた辺どうしの交点
+        Vector2[] InsetFromWalls(Vector2[] p)
+        {
+            if (Data.walls == null || p.Length < 3) return p;
+            Vector2 c = Vector2.zero; foreach (var v in p) c += v; c /= p.Length;
+            float half = Data.wall_thickness_m * 0.5f;
+            int n = p.Length - 1;
+            var off = new float[n]; var nrm = new Vector2[n];
+            for (int i = 0; i < n; i++)
+            {
+                Vector2 a = p[i], u = (p[i + 1] - p[i]).normalized, nv = new Vector2(-u.y, u.x);
+                if (Vector2.Dot(c - a, nv) < 0f) nv = -nv;                       // 内向き
+                nrm[i] = nv;
+                float len = Vector2.Distance(p[i], p[i + 1]);
+                foreach (var w in Data.walls)
+                    for (int k = 0; k <= 40; k++)
+                    {
+                        Vector2 r = Vector2.Lerp(new Vector2(w.x0, w.y0), new Vector2(w.x1, w.y1), k / 40f);
+                        float along = Vector2.Dot(r - a, u), inward = Vector2.Dot(r - a, nv);
+                        if (along > 0f && along < len && inward + half > -0.05f && inward < 0.30f)
+                            off[i] = Mathf.Max(off[i], inward + half + 0.005f);
+                    }
+            }
+            var q = new Vector2[p.Length];
+            q[0] = p[0] + nrm[0] * off[0];
+            q[n] = p[n] + nrm[n - 1] * off[n - 1];
+            for (int i = 1; i < n; i++)
+            {
+                Vector2 a1 = p[i - 1] + nrm[i - 1] * off[i - 1], d1 = p[i] - p[i - 1];
+                Vector2 a2 = p[i] + nrm[i] * off[i], d2 = p[i + 1] - p[i];
+                float den = d1.x * d2.y - d1.y * d2.x;
+                q[i] = Mathf.Abs(den) < 1e-6f ? p[i] + nrm[i] * off[i]
+                     : a1 + d1 * (((a2.x - a1.x) * d2.y - (a2.y - a1.y) * d2.x) / den);
+            }
+            return q;
+        }
+
         void BuildTunnel(AreaData t, Material velvet)
         {
             float h = Data.tunnel_height_m, th = 0.006f;
-            float cx = (t.x0 + t.x1) * 0.5f, cy = (t.y0 + t.y1) * 0.5f;
-            float lx = t.x1 - t.x0, ly = t.y1 - t.y0;
+            // 南西の角 (区域の西端・南端) から、南 → 南東の斜め → 東 → 北東の斜め → 北 の順に幕を張る
+            float d = kTunnelDiag / Mathf.Sqrt(2f), x0 = t.x0, y0 = t.y0, xs = x0 + kTunnelSide;
+            var pts = new[]
+            {
+                new Vector2(x0, y0), new Vector2(xs, y0), new Vector2(xs + d, y0 + d),
+                new Vector2(xs + d, y0 + d + kTunnelEast), new Vector2(xs, y0 + 2f * d + kTunnelEast),
+                new Vector2(x0, y0 + 2f * d + kTunnelEast),
+            };
+            pts = InsetFromWalls(pts);
+            var sus = Lit(kSus, null, 0.7f);
+            float r = 0.02f;
+            // SUS の骨組み (柱・上の縁・途中の横棒) は幕の外側 (p.25 の外から撮った写真。中から見えるのは入口の柱と上の縁だけ)。
+            // 幕の辺から外へ kTunnelFrameOut 出す。角の柱は、となりの 2 辺の外向きの平均の向きへ出す
+            Vector2 cen = Vector2.zero; foreach (var v in pts) cen += v; cen /= pts.Length;
+            var outN = new Vector2[pts.Length - 1];
+            for (int i = 0; i + 1 < pts.Length; i++)
+            {
+                Vector2 u = (pts[i + 1] - pts[i]).normalized, nv = new Vector2(u.y, -u.x);
+                outN[i] = Vector2.Dot(cen - pts[i], nv) > 0f ? -nv : nv;
+            }
+            Vector3 U(Vector2 p, float z) => RosFrame.ToUnity(p.x, p.y, z);
+            for (int i = 0; i + 1 < pts.Length; i++)
+            {
+                Vector3 a = U(pts[i], 0f), b = U(pts[i + 1], 0f);
+                float len = Vector3.Distance(a, b);
+                Quaternion rot = Quaternion.LookRotation((b - a) / len, Vector3.up);
+                Vector3 mid = (a + b) * 0.5f;
+                // 暗幕は床まで (裾はコースの外へ引っ張って留める、p.25)
+                Box($"Curtain{i}", mid + Vector3.up * (h * 0.5f), new Vector3(th, h, len), rot, velvet);
+                Vector2 o = outN[i] * kTunnelFrameOut;
+                Vector3 fm = U((pts[i] + pts[i + 1]) * 0.5f + o, 0f);
+                Box("TunnelBar", fm + Vector3.up * h, new Vector3(r, r, len), rot, sus);                    // 上の縁
+                Box("TunnelBar", fm + Vector3.up * kTunnelMidRail, new Vector3(r, r, len), rot, sus);       // 途中の横棒
+            }
+            for (int i = 0; i < pts.Length; i++)
+            {
+                Vector2 o = (i == 0 ? outN[0] : i == pts.Length - 1 ? outN[i - 1] : (outN[i - 1] + outN[i]).normalized) * kTunnelFrameOut;
+                Box("TunnelPost", U(pts[i] + o, h * 0.5f), new Vector3(r, h, r), Quaternion.identity, sus);
+            }
 
-            // 外周の暗幕: 南・北・東 (床から天井まで)
-            Box("CurtainS", RosFrame.ToUnity(cx, t.y0, h * 0.5f), new Vector3(th, h, lx), Quaternion.identity, velvet);
-            Box("CurtainN", RosFrame.ToUnity(cx, t.y1, h * 0.5f), new Vector3(th, h, lx), Quaternion.identity, velvet);
-            Box("CurtainE", RosFrame.ToUnity(t.x1, cy, h * 0.5f), new Vector3(ly, h, th), Quaternion.identity, velvet);
-            // 西 (出入口): 開口の上に垂れ幕
-            float drop = h - kTunnelEntryOpen;
-            Box("CurtainWDrop", RosFrame.ToUnity(t.x0, cy, kTunnelEntryOpen + drop * 0.5f), new Vector3(ly, drop, th), Quaternion.identity, velvet);
-            // 天井の暗幕
-            Box("CurtainRoof", RosFrame.ToUnity(cx, cy, h), new Vector3(ly, th, lx), Quaternion.identity, velvet);
+            // 内側の幕 (p.25 上面図の 55cm x 13cm と右下の写真): 西の入口から、L1/L2 仕切りの先を暗幕で包む。東の端は閉じる。高さは外側と同じ
+            // 仕切りの先 (西からトンネルの中へ入る水平の壁の東の端) を包む。見つからなければ図面の値 (y 1.90、入口から 55cm)
+            float iy = kTunnelInnerY, ix1 = x0 + kTunnelInnerLen, iw = kTunnelInnerW * 0.5f;
+            if (Data.walls != null)
+                foreach (var w in Data.walls)
+                {
+                    float ex = Mathf.Max(w.x0, w.x1), wx = Mathf.Min(w.x0, w.x1);
+                    if (Mathf.Abs(w.y0 - w.y1) < 1e-3f && wx < x0 && ex > x0 && w.y0 > t.y0 && w.y0 < t.y1)
+                    { iy = w.y0; ix1 = Mathf.Max(x0 + kTunnelInnerLen, ex + 0.05f); }
+                }
+            foreach (var (ya, yb, xa, xb) in new[] { (iy - iw, iy - iw, x0, ix1), (iy + iw, iy + iw, x0, ix1), (iy - iw, iy + iw, ix1, ix1) })
+            {
+                Vector3 a = RosFrame.ToUnity(xa, ya, 0f), b = RosFrame.ToUnity(xb, yb, 0f);
+                float len = Vector3.Distance(a, b);
+                Box("CurtainInner", (a + b) * 0.5f + Vector3.up * (h * 0.5f), new Vector3(th, h, len), Quaternion.LookRotation((b - a) / len, Vector3.up), velvet);
+            }
+
+            // 西の入口の骨組み (p.25 正面図と左上の写真): 95cm の棒 2 本ずつの山形が 2 つ。谷は外側の幕の上端の高さ。上に幕は無い
+            float yS = pts[0].y, yN = pts[pts.Length - 1].y, half = (yN - yS) * 0.25f;
+            float rise = Mathf.Sqrt(Mathf.Max(0f, kTunnelRafter * kTunnelRafter - half * half));
+            for (int g = 0; g < 2; g++)
+            {
+                float ya = yS + g * 2f * half, yc = ya + half, yb = ya + 2f * half;
+                foreach (var (y1, z1, y2, z2) in new[] { (ya, h, yc, h + rise), (yc, h + rise, yb, h) })
+                {
+                    Vector3 a = RosFrame.ToUnity(x0, y1, z1), b = RosFrame.ToUnity(x0, y2, z2);
+                    float len = Vector3.Distance(a, b);
+                    Box("TunnelFrame", (a + b) * 0.5f, new Vector3(r, r, len), Quaternion.LookRotation((b - a) / len, Vector3.up), sus);
+                }
+            }
 
             // 中の床 (暗いカーペット)。カーペットの上に重ねる
             FloorRect("TunnelFloor", t.x0, t.y0, t.x1, t.y1, 0.0035f,
                       Lit(Dim(kCarpet, kTunnelDim), Speckle(256, 0.28f, 9), 0.0f, new Vector2(12, 18)));
-
-            // SUS 骨組み: 四隅の柱と上端の枠
-            var sus = Lit(kSus, null, 0.7f);
-            float r = 0.02f;
-            foreach (var (px, py) in new[] { (t.x0, t.y0), (t.x0, t.y1), (t.x1, t.y0), (t.x1, t.y1) })
-                Box("TunnelPost", RosFrame.ToUnity(px, py, h * 0.5f), new Vector3(r, h, r), Quaternion.identity, sus);
-            Box("TunnelBarS", RosFrame.ToUnity(cx, t.y0, h), new Vector3(r, r, lx), Quaternion.identity, sus);
-            Box("TunnelBarN", RosFrame.ToUnity(cx, t.y1, h), new Vector3(r, r, lx), Quaternion.identity, sus);
-            Box("TunnelBarW", RosFrame.ToUnity(t.x0, cy, h), new Vector3(ly, r, r), Quaternion.identity, sus);
-            Box("TunnelBarE", RosFrame.ToUnity(t.x1, cy, h), new Vector3(ly, r, r), Quaternion.identity, sus);
         }
 
         static bool Inside(AreaData a, float x, float y, float margin) =>
