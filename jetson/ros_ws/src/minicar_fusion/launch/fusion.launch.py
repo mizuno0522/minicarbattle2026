@@ -43,7 +43,7 @@ def generate_launch_description():
         DeclareLaunchArgument('use_keepout_areas', default_value='true',
                               description='false で ④滑り板などの進入禁止の仮想の壁を置かない (板の上を通る経路 outer_plate 用)'),
         DeclareLaunchArgument('health_age_grace_s',
-                              default_value=PythonExpression(["'0.10' if '", LaunchConfiguration('profile'), "' == 'attack' else '0.0'"]),   # fusion_attack.yaml と同じ値
+                              default_value='0.17',
                               description='測距がこの秒数より古いときだけ健全度を下げて減速する。A1M8 は正常でも次のスキャンまで 0.14 s 空くので 0.17'),
         DeclareLaunchArgument('scan_latency_s', default_value='0.0',
                               description='スキャンが姿勢より古いぶん [s] (地図の壁の印だけ補正。実機 0.11)'),

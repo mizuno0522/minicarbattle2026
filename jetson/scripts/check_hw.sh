@@ -41,20 +41,18 @@ else
 fi
 
 echo ""
-echo "=== LiDAR (北陽 UST-20LX / 無制限部門) ==="
-LIDAR_IP="${LIDAR_IP:-192.168.0.10}"
-if ros2 pkg prefix urg_node >/dev/null 2>&1; then
-  echo "  OK    ドライバ urg_node"
+echo "=== LiDAR (RPLIDAR A1M8、USB) ==="
+if ros2 pkg prefix rplidar_ros >/dev/null 2>&1; then
+  echo "  OK    ドライバ rplidar_ros"
 else
-  echo "  ★欠落 urg_node: sudo apt install -y ros-humble-urg-node"
+  echo "  ★欠落 rplidar_ros: sudo apt install -y ros-humble-rplidar-ros"
   ng=1
 fi
-if ping -c 1 -W 2 "$LIDAR_IP" >/dev/null 2>&1; then
-  echo "  OK    $LIDAR_IP に到達"
+LIDAR_PORT=/dev/serial/by-id/usb-Silicon_Labs_CP2102_USB_to_UART_Bridge_Controller_0001-if00-port0
+if [ -e "$LIDAR_PORT" ]; then
+  echo "  OK    USB を認識"
 else
-  echo "  ★到達できません: $LIDAR_IP"
-  echo "        NIC の IP を確認 (同じサブネットの固定 IP が要る):"
-  ip -br addr | sed 's/^/          /'
+  echo "  ★USB が見つかりません (通信できるケーブルか・基板の緑の LED を見る)"
   ng=1
 fi
 

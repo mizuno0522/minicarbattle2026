@@ -15,7 +15,7 @@
 #   3. 同一マシン内は共有メモリ (SHM) のまま
 #
 # 有線 IP は 192.168.0.0/24 から自動で拾う (SIM_LINK_IP で上書き可)。
-#   Jetson: 192.168.0.15 (docs/setup.md の LiDAR 用設定をそのまま使う)
+#   Jetson: 192.168.0.15 (docs/setup.md 6 章)
 #   PC    : 192.168.0.20
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then

@@ -57,7 +57,7 @@ FW_TOF_HZ = 25.0
 FW_SONAR_HZ = 12.5
 FW_RPM_HZ = 20.0
 BRIDGE_STATUS_HZ = 5.0
-URG_HZ = 40.0                 # UST-20LX (lidar.yaml)。10/1 実機 40.3 Hz
+LIDAR_HZ = 7.2                # RPLIDAR A1M8。12/27 実測
 RANGE_NAMES = ('tof_left', 'tof_right', 'tof_fl', 'tof_fr', 'sonar_front', 'sonar_rear')
 # 日本の地磁気 (国土地理院 2020 年値の目安): 全磁力 44〜51 uT、水平分力 27〜33 uT、伏角 45〜55°
 JP_TOTAL_UT = (44.0, 51.0)
@@ -581,7 +581,7 @@ def judge_range(name, ranges, min_r=None, max_r=None, sonar=False, status_ok=Non
     return out
 
 
-def judge_lidar(scans, edge_deg=100.0, near_m=0.20):
+def judge_lidar(scans, edge_deg=100.0, near_m=0.20, fov_deg=95.0):
     """scans: [(angle_min, angle_inc, ranges(np), range_min, range_max)]。"""
     out = []
     if not scans:
@@ -592,13 +592,14 @@ def judge_lidar(scans, edge_deg=100.0, near_m=0.20):
     out.append(Result('LiDAR の点数・範囲', OK if npts >= 500 else NG,
                       f'{npts} 点、{math.degrees(a0):+.1f}°〜{math.degrees(a0 + inc * (npts - 1)):+.1f}° '
                       f'({math.degrees(inc):.3f}° 刻み、{span:.0f}°)、測距 {rmin:.2f}〜{rmax:.1f} m',
-                      '' if npts >= 500 else '点が少なすぎる (UST-20LX は 1081 点、H01 版は 2161 点)'))
+                      '' if npts >= 500 else '点が少なすぎる (A1M8 は 1 周 1080 点)'))
     valid_fracs = []
     near_angles = []
     min_valid = float('inf')
     for (am, ai, r, lo, hi) in scans:
         ok = np.isfinite(r) & (r > lo) & (r < hi)
-        valid_fracs.append(float(ok.mean()) if len(r) else 0.0)
+        use = np.abs(am + ai * np.arange(len(r))) <= math.radians(fov_deg)      # この外は scan_deskew.py が捨てる
+        valid_fracs.append(float(ok[use].mean()) if use.any() else 0.0)
         if ok.any():
             min_valid = min(min_valid, float(np.min(r[ok])))
         idx = np.nonzero(ok & (r < near_m))[0]
@@ -607,7 +608,7 @@ def judge_lidar(scans, edge_deg=100.0, near_m=0.20):
     lvl = OK if vf >= 0.6 else (WARN if vf >= 0.3 else NG)
     out.append(Result('LiDAR の有効点の割合', lvl, f'{vf * 100:.0f}%',
                       '' if lvl == OK else
-                      '返らない点が多い。開けた所 (20 m 先に何も無い) か黒い面・窓、レンズの汚れ。壁のある所で測る'))
+                      '返らない点が多い。開けた所 (12 m 先まで何も無い) か黒い面・窓、レンズの汚れ。壁のある所で測る'))
     if near_angles:
         ang = np.degrees(np.asarray(near_angles))
         edge = ang[np.abs(ang) >= edge_deg]
@@ -628,8 +629,7 @@ def judge_lidar(scans, edge_deg=100.0, near_m=0.20):
                               '車のすぐ前に物がある。車の周り 30 cm を空けて測り直す'))
         else:
             out.append(Result('LiDAR の近い点 (写り込み)', WARN, msg,
-                              'スキャン端の近い点は L 字マウントの縦板・ケーブルの写り込み (docs/hardware.md、右 −135〜−121°・'
-                              '左 106〜135° が既知)。左右で切れる角度がそろっているか見る。融合側の自車の除外は未実装'))
+                              '±100° より後ろに近い点がある。scan_deskew.py が ±95° の外を捨てているか (fov_deg) 見る'))
     else:
         out.append(Result('LiDAR の近い点 (写り込み)', OK, f'{near_m:.2f} m より近い点なし (最小 {min_valid:.3f} m)'))
     # 静止中の各ビームのばらつき
@@ -647,7 +647,7 @@ def judge_lidar(scans, edge_deg=100.0, near_m=0.20):
                               '' if lvl == OK else '静止しているのに揺れる。車体が動いているか取付が緩い'))
         frozen = sum(1 for i in range(1, len(same)) if np.array_equal(same[i], same[i - 1]))
         if frozen > 2:
-            out.append(Result('LiDAR の更新', NG, f'同じスキャンが {frozen} 回続いた', 'urg_node が固まっている。起動し直す'))
+            out.append(Result('LiDAR の更新', NG, f'同じスキャンが {frozen} 回続いた', 'rplidar_node が固まっている。起動し直す'))
     return out
 
 
@@ -1128,7 +1128,7 @@ class LiveCheck:
         sim = self.is_sim
         vs = self.params.get('vehicle_sim', {})
         if key == 'scan':
-            return float(vs.get('lidar_rate_hz', 40.0)) if sim else URG_HZ
+            return float(vs.get('lidar_rate_hz', 7.2)) if sim else LIDAR_HZ
         if key == 'imu':
             if sim:
                 return float(vs.get('odom_rate_hz', 50.0))
@@ -1292,7 +1292,7 @@ class LiveCheck:
         if a.no_lidar:
             self.add(S, Result('LiDAR', SKIP, '--no-lidar'))
         else:
-            hint = ('urg_node が起動しているか (race.launch.py の use_lidar)。check_hw.sh で ping。'
+            hint = ('rplidar_node と scan_deskew.py が起動しているか (race.launch.py の use_lidar)。check_hw.sh で USB を見る。'
                     'LiDAR 無しで走るなら --no-lidar')
             if self.is_sim and str(self.params['vehicle_sim'].get('use_lidar', '')).lower() == 'false':
                 hint = 'sim を use_lidar:=false で起動している'
@@ -1302,7 +1302,7 @@ class LiveCheck:
                 frame = scans[-1][5]
                 self.add(S, judge_tf(frame, self.lookup_tf('base_link', frame),
                                      (float(self.fparam('lidar_mount_x_m', 0.0)), float(self.fparam('lidar_mount_y_m', 0.0)))))
-            self.add(S, self.judge_logs('urg_node'))
+            self.add(S, self.judge_logs('rplidar_node'))
 
         # ---------------- ToF・超音波 ----------------
         S = '距離センサ'

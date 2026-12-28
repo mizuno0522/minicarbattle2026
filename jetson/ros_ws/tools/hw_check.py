@@ -3,9 +3,9 @@
 
 usage: hw_check.py [--reset-nano]
 
-見るもの: Jetson 本体 / ネットワーク / LiDAR (SCIP 直結) / IMU (i2c-1 0x68) /
+見るもの: Jetson 本体 / ネットワーク / LiDAR (A1M8、USB 直結) / IMU (i2c-1 0x68) /
 CSI カメラ / Nano 経由の ToF x4・超音波 x2・RPM。
-arduino_bridge・urg_node・camera_node が動いているあいだは使えない (同じ装置を掴むため)。
+arduino_bridge・rplidar_node・camera_node が動いているあいだは使えない (同じ装置を掴むため)。
 --reset-nano を付けると DTR で Nano を再起動して ToF の初期化からやり直す
 (ESC が入っていると無信号の警告音が 1〜2 秒鳴る)。
 I2C はバス 1 の 0x68 だけを触る (全バス走査は Jetson が落ちるのでしない)。
@@ -13,7 +13,6 @@ I2C はバス 1 の 0x68 だけを触る (全バス走査は Jetson が落ちる
 import glob
 import math
 import os
-import socket
 import statistics as st
 import struct
 import subprocess
@@ -68,65 +67,80 @@ def check_system():
 
 
 # ---------------------------------------------------------------- LiDAR
+LIDAR_PORT = ('/dev/serial/by-id/usb-Silicon_Labs_CP2102_USB_to_UART_Bridge_'
+              'Controller_0001-if00-port0')          # Nano も /dev/ttyUSB* になるので名前で決める
+
+
+def parse_a1m8(buf):
+    """A1M8 の SCAN の応答 (5 バイトずつ) → 1 周ごとの [(ROS の角度 [度]、距離 [m]、0 = 返らない)]。途中から始まる周は捨てる"""
+    revs, cur, i = [], None, 0
+    while i + 5 <= len(buf):
+        b0, b1, b2, b3, b4 = buf[i:i + 5]
+        if (b0 & 1) == ((b0 >> 1) & 1) or not b1 & 1:      # 印が合わない = ずれている
+            i += 1
+            continue
+        if b0 & 1:
+            if cur:
+                revs.append(cur)
+            cur = []
+        if cur is not None:
+            cur.append((180.0 - ((b1 >> 1) | (b2 << 7)) / 64.0, (b3 | (b4 << 8)) / 4000.0))
+        i += 5
+    return revs
+
+
 def check_lidar():
-    try:
-        s = socket.create_connection(('192.168.0.10', 10940), timeout=3)
-    except Exception as e:  # noqa: BLE001
-        rep('LiDAR', 'NG', f'192.168.0.10:10940 に繋がらない ({e})')
+    """RPLIDAR A1M8 に USB で直接聞く (機種・状態・回転数・点数・近い点)。"""
+    import serial
+    if not os.path.exists(LIDAR_PORT):
+        rep('LiDAR', 'NG', 'A1M8 の USB が見つからない (通信できるケーブルか・基板の緑の LED)')
         return None
-    s.settimeout(3)
-    f = s.makefile('rb')
-
-    def rd():
-        out = []
-        while True:
-            l = f.readline()
-            if l in (b'\n', b''):
-                break
-            out.append(l.rstrip(b'\n'))
-        return out
-
     try:
-        s.sendall(b'VV\n'); vv = rd()
-        s.sendall(b'II\n'); ii = rd()
-        prod = next((l.decode()[5:].split(';')[0] for l in vv if l.startswith(b'PROD')), '?')
-        stat = next((l.decode()[5:].split(';')[0] for l in ii if l.startswith(b'STAT')), '?')
-        s.sendall(b'BM\n'); rd()
-        time.sleep(0.3)
-        t0 = time.time()
-        s.sendall(b'MD0000216001040\n'); rd()
-        scans = []
-        for _ in range(40):
-            L = rd()
-            if len(L) < 4:
-                continue
-            data = b''.join(l[:-1] for l in L[3:])
-            scans.append([((data[i] - 0x30) << 12) | ((data[i + 1] - 0x30) << 6) | (data[i + 2] - 0x30)
-                          for i in range(0, len(data) - 2, 3)])
+        s = serial.Serial(LIDAR_PORT, 115200, timeout=1)
+    except Exception as e:  # noqa: BLE001
+        rep('LiDAR', 'NG', f'A1M8 のポートを開けない ({e})')
+        return None
+    try:
+        s.dtr = False                                      # モーターを回す
+        s.write(b'\xa5\x25'); time.sleep(0.1); s.reset_input_buffer()
+        s.write(b'\xa5\x50'); info = s.read(27)
+        s.write(b'\xa5\x52'); health = s.read(10)
+        if len(info) < 27 or len(health) < 10 or info[:2] != b'\xa5\x5a' or health[:2] != b'\xa5\x5a':
+            rep('LiDAR', 'NG', 'A1M8 が応答しない')
+            return None
+        time.sleep(1.0)                                    # 回転が落ち着くまで
+        s.write(b'\xa5\x20')
+        if s.read(7)[:2] != b'\xa5\x5a':
+            rep('LiDAR', 'NG', 'A1M8 が測り始めない')
+            return None
+        t0, buf = time.time(), b''
+        while time.time() - t0 < 3.0:
+            buf += s.read(max(1, s.in_waiting))
         dt = time.time() - t0
-        s.sendall(b'QT\n'); time.sleep(0.2)
+        s.write(b'\xa5\x25')
     except Exception as e:  # noqa: BLE001
         rep('LiDAR', 'NG', f'応答が途中で切れた ({e})')
         return None
     finally:
+        s.dtr = True                                       # モーターを止める
         s.close()
-    if not scans:
-        rep('LiDAR', 'NG', 'スキャンが取れない')
+    revs = parse_a1m8(buf)
+    if len(revs) < 3:
+        rep('LiDAR', 'NG', 'スキャンが取れない (回っているか)')
         return None
-    d = scans[-1]
-    valid = [x for x in d if 20 <= x < 60000]
-    hz = len(scans) / dt
-    near = [(i - 1080) / 8 for i, x in enumerate(d) if 20 <= x < 350 and abs(i - 1080) < 100 * 8]
-    ok = len(d) == 2161 and hz > 35 and 'normally' in stat
-    rep('LiDAR', 'OK' if ok else 'NG',
-        f'{prod} / {stat} / {hz:.1f}Hz・{len(d)} 点 (有効 {len(valid)})')
+    hz, d = (len(revs) + 1) / dt, revs[-1]
+    good = [(a, r) for a, r in d if r >= 0.15]
+    stat = {0: '正常', 1: '警告', 2: '故障'}.get(health[7], '?')
+    rep('LiDAR', 'OK' if health[7] == 0 and 5.0 < hz < 10.5 and len(d) > 150 else 'NG',
+        f'A1M8 (機種 0x{info[7]:02x}・FW {info[9]}.{info[8]:02d}) / {stat} / {hz:.1f}Hz・{len(d)} 点 (有効 {len(good)})')
+    near = [a for a, r in good if r < 0.35 and abs(a) < 95]
     if near:
         rep('LiDAR 視界', '注意',
-            f'前方±100度の 0.35m 以内に {len(near)} 点 ({min(near):.0f}〜{max(near):.0f} 度)。車載物の写り込みか近くの物')
+            f'前方±95度の 0.35m 以内に {len(near)} 点 ({min(near):.0f}〜{max(near):.0f} 度)。車載物の写り込みか近くの物')
 
-    def sect(a):
-        v = [x for x in d[1080 + a * 8 - 24:1080 + a * 8 + 25] if 350 <= x < 60000]
-        return st.median(v) / 1000 if v else None
+    def sect(c):
+        v = [r for q in revs for a, r in q if abs(a - c) < 3 and r >= 0.35]
+        return st.median(v) if v else None
     return {a: sect(a) for a in (0, 45, -45, 90, -90)}
 
 
@@ -195,9 +209,12 @@ LIDAR_REF = {0x17: 45, 0x18: -45, 0x11: 90, 0x12: -90, 0x13: 0}
 def check_nano(ref):
     import serial
     try:
-        ser = serial.Serial('/dev/ttyUSB0', 115200, timeout=0)
+        port = [p for p in glob.glob('/dev/serial/by-id/*') if p != LIDAR_PORT]      # /dev/ttyUSB0 は A1M8 のこともある
+        if len(port) != 1:
+            raise RuntimeError(f'LiDAR 以外の USB シリアルが {len(port)} 個')
+        ser = serial.Serial(port[0], 115200, timeout=0)
     except Exception as e:  # noqa: BLE001
-        rep('Nano', 'NG', f'/dev/ttyUSB0 を開けない ({e})')
+        rep('Nano', 'NG', f'Nano の USB を開けない ({e})')
         return
     if '--reset-nano' in sys.argv:
         ser.dtr = False; time.sleep(0.2); ser.dtr = True
@@ -257,7 +274,7 @@ def check_nano(ref):
 
 busy = sh('ps -eo args').splitlines()
 # コマンド名で絞る (引数にこれらの名前を含むだけのシェルを巻き込まない)
-busy = [l for l in busy if l.split()[:1] and os.path.basename(l.split()[0]) in ('urg_node_driver',)
+busy = [l for l in busy if l.split()[:1] and os.path.basename(l.split()[0]) in ('rplidar_node',)
         or (l.startswith(('python3 ', '/usr/bin/python3 ')) and len(l.split()) > 1 and os.path.basename(
             [a for a in l.split()[1:] if not a.startswith('-')][0] if [a for a in l.split()[1:] if not a.startswith('-')] else '')
             in ('arduino_bridge.py', 'camera_node.py', 'sensor_watch.py'))]

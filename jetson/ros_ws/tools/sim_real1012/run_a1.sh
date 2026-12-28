@@ -13,7 +13,7 @@ export PYTHONNOUSERSITE=1
 p=$($WS/tools/own_stack_pids.sh); [ -n "$p" ] && kill -9 $p
 pkill -INT -f "ros2 bag record -o $D/bag_" ; sleep 2   # 前の回の録画が残っていたら閉じる
 ARGS="$(cat $D/common.txt) $*"
-SIMSCAN=""; [ -n "$A1" ] && SIMSCAN="scan_topic:=/scan_a1 lidar_rolling:=true lidar_rate_hz:=7.2 lidar_res_deg:=0.333333 lidar_fov_deg:=359.666667 lidar_noise_ratio:=0.005"
+SIMSCAN=""; [ -n "$A1" ] && SIMSCAN="scan_deskew:=false scan_topic:=/scan_a1 lidar_rolling:=true lidar_rate_hz:=7.2 lidar_res_deg:=0.333333 lidar_fov_deg:=359.666667 lidar_noise_ratio:=0.005"
 rn=outer_u; for x in $ARGS; do case "$x" in route_name:=*) rn=${x#route_name:=};; esac; done
 ros2 launch minicar_sim sim.launch.py rviz:=false fusion:=true qualify_laps:=99 $ARGS $SIMSCAN > $D/launch_$tag.log 2>&1 &
 # ✎ 11/4: LiDAR は /scan_raw に出し、床除去のフィルタ (実機と同じノード) を挟む。FARGS でフィルタのパラメータ

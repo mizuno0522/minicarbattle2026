@@ -37,7 +37,7 @@ def cmd_record(a):
     args = dict(fusion='true', qualify_laps='99', rviz='false', use_lidar='true',
                 use_camera='false', narrow_divider='true', arrow_dir='center')
     if a.tof:                                  # LiDAR なし (ToF + 超音波 + カメラ) で記録する
-        args.update(use_lidar='false', use_camera='true')
+        args.update(use_lidar='false', range_sensors='all', use_camera='true')
     r = benchmark.run_one('qualify_tof' if a.tof else 'qualify_nocam', args, a.laps, 60 + 20 * a.laps, 'driven')
     rec.send_signal(signal.SIGINT)
     rec.wait(timeout=15)

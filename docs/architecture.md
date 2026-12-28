@@ -23,7 +23,7 @@
 │ ハードウェア層  minicar_hw                                      │
 │   arduino_bridge (100Hz) ─USB─ Arduino Nano V3 ─PWM─ ESC/サーボ│
 │   camera_node (30Hz)     ─CSI─ IMX219-222deg (222度魚眼)        │
-│   urg_node (40Hz)        ─LAN─ 北陽 UST-20LX-H01 ← 無制限部門  │
+│   rplidar_node (7.2Hz)   ─USB─ RPLIDAR A1M8     ← 無制限部門  │
 └──────────────┬───────────────────────────────────────────────┘
                │ /camera/image_raw, /sensors/*, /scan
 ┌──────────────▼───────────────────────────────────────────────┐
@@ -98,7 +98,8 @@ BTが `/active_controller` に名前を publish し、
 | `/sensors/tof_fl` `/tof_fr` | `sensor_msgs/Range` | arduino_bridge | VL53L0X 前方45度 (ヘアピンの先読み) |
 | `/sensors/sonar_front` | `sensor_msgs/Range` | arduino_bridge | HC-SR04 前方 |
 | `/sensors/sonar_rear` | `sensor_msgs/Range` | arduino_bridge | HC-SR04 後方 |
-| `/scan` | `sensor_msgs/LaserScan` | urg_node | 北陽 UST-20LX-H01。270度/0.125度/2161点/40Hz (無制限部門。sim は 0.5度) |
+| `/scan_a1` | `sensor_msgs/LaserScan` | rplidar_node | RPLIDAR A1M8 の生のスキャン。全周・1080点・7.2Hz (sim も同じ) |
+| `/scan` | `sensor_msgs/LaserScan` | scan_deskew | 1 周のあいだの車の動きによる歪みを直し、±95度に絞ったもの。走行はこちらを使う |
 | `/sensors/wheel_distance` | `Float32` | arduino_bridge | 区間走行距離 [m] |
 | `/vehicle_status` | `minicar_msgs/VehicleStatus` | arduino_bridge | アーム状態・リンクレート等 |
 

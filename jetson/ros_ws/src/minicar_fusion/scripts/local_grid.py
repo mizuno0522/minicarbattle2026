@@ -120,7 +120,7 @@ class LocalGrid:
         車体前方マウントなので、ビームの起点も当たった点もこのぶん平行移動
         させないと格子が前後にずれる (既定 0 = 車体中心マウント)。
 
-        min_range は LaserScan.range_min を渡すこと。UST-20LX の下限は
+        min_range は LaserScan.range_min を渡すこと。旧 LiDAR (UST-20LX) の下限は
         0.06m で、それ未満の値は「反射が返らなかった」印として出てくる。
         固定値で切ると機体の直近に幻の障害物を置くことになる。
         """

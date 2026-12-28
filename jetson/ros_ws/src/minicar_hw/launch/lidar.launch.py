@@ -3,9 +3,8 @@
 """
 LiDAR の起動。無制限部門のみ。
 
-lidar_model:=a1m8 (既定、2026-12-27 から) … RPLIDAR A1M8 (USB)。rplidar_ros が /scan_a1 に出し、
-    minicar_fusion/scan_deskew.py が 1 周ぶんの歪みを直して /scan に出す。
-lidar_model:=ust … 北陽 UST-20LX (有線 LAN、返却済み)。urg_node が /scan に出す。
+RPLIDAR A1M8 (USB)。rplidar_ros が /scan_a1 に出し、minicar_fusion/scan_deskew.py が
+1 周ぶんの歪みを直して /scan に出す。
 
 /scan の利用者:
   minicar_fusion/sensor_fusion … 占有格子 + 既知の壁地図へのスキャンマッチング
@@ -15,7 +14,7 @@ LiDAR を積まない構成では race.launch.py に use_lidar:=false を渡す�
 そのときフュージョンは ToF x4 + 超音波 x2 + カメラだけで格子を作り、
 スキャンマッチングは自動的に無効になる。
 
-**base_link → laser の静的 TF もここで出す。** 実機の urg_node は
+**base_link → laser の静的 TF もここで出す。** 実機の rplidar_node は
 frame_id='laser' で配信するので、TF が無いと RViz が /scan を描けない
 (sim の vehicle_sim は frame_id='base_link' で出すので TF 不要)。
 値は minicar_fusion/config/fusion.yaml の `lidar_mount_*` を読んで使う。
@@ -56,40 +55,9 @@ A1M8_PORT = ('/dev/serial/by-id/usb-Silicon_Labs_CP2102_USB_to_UART_Bridge_'
              'Controller_0001-if00-port0')
 
 
-def _ust(out):
-    # ドライバが入っていないと Node の解決で launch 全体が例外で落ち、
-    # 1 ノードも起動しない = 車がまったく動かない。当日それは最悪なので、
-    # 大きく警告したうえで LiDAR 抜きの構成で走り続ける。
-    # 走行スタックは /scan が無くても ToF x4 + 超音波 x2 + カメラで動く。
-    try:
-        get_package_share_directory('urg_node')
-    except PackageNotFoundError:
-        return [LogInfo(msg=[
-            '\n'
-            '*********************************************************\n'
-            '★ urg_node が見つかりません。LiDAR 無しで起動を続行します。\n'
-            '   導入: sudo apt install -y ros-humble-urg-node\n'
-            '   意図的に LiDAR を積まないなら use_lidar:=false を渡すこと\n'
-            '   (この警告が出なくなり、地図照合も明示的に切れる)。\n'
-            '*********************************************************'])]
-
-    params = os.path.join(get_package_share_directory('minicar_hw'), 'config', 'lidar.yaml')
-    return [
-        Node(package='urg_node', executable='urg_node_driver',
-             name='urg_node', output='screen',
-             parameters=[params, {'ip_address': LaunchConfiguration('lidar_ip')}],
-             # ★ 応急 (2026-10-10): LiDAR が前下がりで床を拾うあいだ、環境変数で出力先を
-             #    /scan_raw に変え、床の点を捨てるフィルタを挟めるようにする。未設定なら従来どおり /scan
-             remappings=[('scan', out)])]
-
-
 def _driver(context):
-    model = LaunchConfiguration('lidar_model').perform(context)
+    # 環境変数で出力先を /scan_raw に変え、床の点を捨てるフィルタを挟める (standby.sh)
     out = os.environ.get('MINICAR_SCAN_TOPIC', '/scan')
-    if model == 'ust':
-        return _ust(out)
-    if model != 'a1m8':
-        raise RuntimeError(f"lidar_model は a1m8 か ust: {model!r}")
     try:
         get_package_share_directory('rplidar_ros')
     except PackageNotFoundError:
@@ -112,12 +80,9 @@ def generate_launch_description():
     mx, my, myaw = _lidar_mount()
 
     actions = [
-        DeclareLaunchArgument('lidar_model', default_value='a1m8', description='a1m8 / ust'),
         DeclareLaunchArgument('lidar_port', default_value=A1M8_PORT, description='A1M8 のポート'),
         DeclareLaunchArgument('lidar_fov_deg', default_value='190.0',
                               description='A1M8 で使う画角 [度]。自車の写り込みを避けて ±95 度'),
-        DeclareLaunchArgument('lidar_ip', default_value='192.168.0.10',
-                              description='UST-20LX の IP アドレス'),
         # 高さは 2D スタックでは使わない (RViz の見た目だけ)。
         DeclareLaunchArgument('lidar_mount_z_m', default_value='0.10',
                               description='LiDAR の取付高さ (TF 表示用)'),

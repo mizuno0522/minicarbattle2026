@@ -86,7 +86,6 @@ def generate_launch_description():
     use_parking = LaunchConfiguration('use_parking')
     use_lidar = LaunchConfiguration('use_lidar')
     use_fusion = LaunchConfiguration('use_fusion')
-    lidar_ip = LaunchConfiguration('lidar_ip')
     route_name = LaunchConfiguration('route_name')
     use_mppi = LaunchConfiguration('use_mppi')
     v_max = LaunchConfiguration('v_max')
@@ -141,11 +140,7 @@ def generate_launch_description():
         DeclareLaunchArgument('use_parking', default_value='true',
                               description='駐車チャレンジ関連ノードを起動する'),
         DeclareLaunchArgument('use_lidar', default_value='true',
-                              description='LiDAR (lidar_model) を使う。いまの実機は距離を見るのがこれだけなので false では走れない'),
-        DeclareLaunchArgument('lidar_model', default_value='a1m8',
-                              description='a1m8 = RPLIDAR A1M8 (USB、2026-12-27 から) / ust = 北陽 UST-20LX (返却済み)'),
-        DeclareLaunchArgument('lidar_ip', default_value='192.168.0.10',
-                              description='UST-20LX の IP アドレス'),
+                              description='LiDAR (RPLIDAR A1M8、USB) を使う。いまの実機は距離を見るのがこれだけなので false では走れない'),
         DeclareLaunchArgument('use_fusion', default_value='true',
                               description='センサフュージョン + 経路計画を使う。'
                                           'false で反応制御だけの構成 (切り分け用)'),
@@ -207,7 +202,7 @@ def generate_launch_description():
                                          ["str(max(0.16, min(0.38, round(1.3 * float('", v_max, "' or 3.0) / 9.0 + 0.045, 3))))"])}),
 
         # LiDAR (無制限部門)。/scan の供給元。
-        include(hw, 'lidar.launch.py', {'lidar_ip': lidar_ip, 'lidar_model': LaunchConfiguration('lidar_model')},
+        include(hw, 'lidar.launch.py', {},
                 condition=IfCondition(use_lidar)),
 
         # スタート位置 (地図座標)。L1 の中心 y = 1.21 m で東向き。図面どおり 2.50 / 4.30 / 6.10 (1.80 m 間隔)。
@@ -247,7 +242,7 @@ def generate_launch_description():
                  'wheel_scale_learn_gain': LaunchConfiguration('wheel_scale_learn_gain'),
                  'obs_match_gain': LaunchConfiguration('obs_match_gain'),
                  'scan_latency_s': LaunchConfiguration('scan_latency_s'),
-                 'health_age_grace_s': PythonExpression(["'0.17' if '", LaunchConfiguration('lidar_model'), "' == 'a1m8' else '0.10' if '", LaunchConfiguration('profile'), "' == 'attack' else '0.0'"]),
+                 'health_age_grace_s': '0.17',
                  'use_keepout_areas': LaunchConfiguration('use_keepout_areas'),
                  'reloc_enable': LaunchConfiguration('reloc_enable'),
                  'zero_wheel_stop_s': PythonExpression(["'1.0' if '", LaunchConfiguration('rpm_model'), "' == 'true' else '0.0'"]),
