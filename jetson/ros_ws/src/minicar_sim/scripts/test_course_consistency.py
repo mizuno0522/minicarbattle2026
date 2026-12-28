@@ -41,10 +41,7 @@ MIN_ROUTE_CLEAR_M = 0.25      # make_route.py は 0.30 m を保証する。そ�
 MIN_TRACK_CLEAR_M = 0.15      # 記録・場面の車の中心 (車体の半幅 0.10 m + 余り)
 JUMP_M = 0.5
 # 作り直しを後回しにしているもの: {ファイル名: 理由}。ここに書いたものは失敗にせず警告にする
-_S14 = '前の黄の記録から作った動く場面。録り直した記録から作り直す (docs/regulation.md 9 章 #14)'
-KNOWN_STALE = {f'unity/scenarios/{n}.csv': _S14 for n in (
-    'follow_back_left', 'follow_back_narrow', 'follow_stop_left', 'follow_stop_narrow',
-    'oncoming', 'stop_l1', 'stop_l1_lap3', 'stop_narrow')}
+KNOWN_STALE = {}
 
 W = np.asarray(C.WALLS_M, float)
 WA, WB = W[:, :2], W[:, 2:]
