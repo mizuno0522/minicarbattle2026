@@ -37,7 +37,7 @@ from minicar_msgs.msg import DriveCommand, VehicleStatus
 # 古い FW (v3.0) は廃止した 0x19/0x1A も流してくるが、こちらは無視するので
 # 「後方45度 ToF が届かない」ではなく**バージョン不一致として警告**する。
 # v3.7 から舵の中立・左右の端をこのノードが Nano へ送る (Nano は EEPROM に保存し、起動時とフェイルセーフでその中立を出す)
-# v3.8: 後輪センサの短い点滅を除く・ブレーキだけの指令 (v3.7 は見積もり rpm_model:=true のときだけ走れる)
+# v3.8: 後輪センサの短い点滅を除く・後退の前に 1.2 秒ブレーキ (v3.7 は見積もり rpm_model:=true のときだけ走れる)
 FW_VERSION_EXPECTED = 0x0380
 FW_VERSION_COMPATIBLE = (0x0370, 0x0380)
 FW_VERSION_REAR_WHEEL = 0x0380   # 後輪センサで走るのに要る版
@@ -55,7 +55,6 @@ CMD_PING = 0x05
 CMD_STEER_CENTER = 0x06   # v3.7
 CMD_STEER_MIN = 0x07
 CMD_STEER_MAX = 0x08
-CMD_BRAKE_ONLY = 0x09     # v3.8: 1 = 負のスロットルを後退へ移らせず、ブレーキだけにする
 
 CH_TOF_LEFT = 0x11
 CH_TOF_RIGHT = 0x12
@@ -207,9 +206,8 @@ class ArduinoBridge(Node):
         self._pulse_total = 0
         self._yaw_rate, self._yaw_rate_t = 0.0, 0.0
         self.guard = WheelStopGuard()
-        self._guard_out = None        # アクセルを切っているとき (スロットル, ブレーキだけにするか)
+        self._guard_out = None        # アクセルを切っているときに出すスロットル
         self._cmd_thr_norm = 0.0
-        self._brake_only = False
         self._cmd_steer_norm = 0.0
         # 走行中に変えられる値 (tune.py)。スロットル上限と見積もりの上限は組で上げる
         live_params.attach(self, {
@@ -375,7 +373,6 @@ class ArduinoBridge(Node):
         self._rpm_lost = lost
         if lost:
             self.get_logger().error(f'Nano から車輪の本数が {RPM_LINK_TIMEOUT_S} 秒届きません (通信の故障)。アクセルを切ります')
-            self._set_brake_only(False)
             self._write_pwm(self.cur_steer_us, self.thr_neutral)
         else:
             self.get_logger().info('Nano からの車輪の本数が届きました')
@@ -561,13 +558,13 @@ class ArduinoBridge(Node):
                 self.get_logger().warn('/imu/yaw_rate が来ません。車体の中心へ直さず、後輪の距離をそのまま出します',
                                        throttle_duration_sec=5.0)
             dropped = self.rear.dropped
-            ds = self.rear.step(pulses, thr, wz, dt, self._brake_only)
+            ds = self.rear.step(pulses, thr, wz, dt)
             if self.rear.dropped != dropped:
                 self.get_logger().warn(f'あり得ない速さの本数を捨てました ({self.rear.dropped - dropped} 本)', throttle_duration_sec=1.0)
             self.wheel_speed_mps = self.rear.v
             old = self.guard.state
-            thr_out, brake_only = self.guard.step(pulses, self._cmd_thr_norm, self.rear, dt)
-            self._guard_out = (thr_out, brake_only) if self.guard.state != self.guard.OK else None
+            thr_out = self.guard.step(pulses, self._cmd_thr_norm, self.rear, dt)
+            self._guard_out = thr_out if self.guard.state != self.guard.OK else None
             if self.guard.state != old:
                 if self.guard.state == self.guard.CUT:
                     self.get_logger().warn('アクセルを開けても後輪が回っていません。アクセルを切ってブレーキにします')
@@ -609,14 +606,13 @@ class ArduinoBridge(Node):
         # 後輪センサがあっても上限を掛ける。融合の速さが実際より小さく出ると速度制御がスロットルを開け続けるため (2026-10-29 の衝突)
         thr = min(thr, self.rpm_model_max_thr)
         self._cmd_thr_norm = thr
-        brake_only = False
         if self._guard_out is not None:
-            thr, brake_only = self._guard_out
+            thr = self._guard_out
         if not self.rpm_model and self.fw_version < FW_VERSION_REAR_WHEEL:
-            thr, brake_only = 0.0, False          # ブレーキだけの指令が効かないので、後輪センサでは走らせない
+            thr = 0.0          # 古い FW はアクセルを切るときのブレーキの途中で後退へ移るので、後輪センサでは走らせない
 
         if self._rpm_lost:
-            thr, brake_only = 0.0, False
+            thr = 0.0
 
         # 左右で PWM レンジが非対称なサーボに対応するため片側ずつ補間する
         if steer >= 0.0:
@@ -630,14 +626,8 @@ class ArduinoBridge(Node):
             thr_us = self.thr_neutral + (-thr) * (self.thr_min - self.thr_neutral)
 
         self._cmd_steer_norm = steer
-        self._set_brake_only(brake_only)
         self._write_pwm(int(round(steer_us)), int(round(thr_us)))
         self.last_cmd_time = time.monotonic()
-
-    def _set_brake_only(self, on):
-        if on != self._brake_only:
-            self._brake_only = on
-            self.send_frame(CMD_BRAKE_ONLY, 1 if on else 0)
 
     def _write_pwm(self, steer_us, thr_us):
         self.cur_steer_us = steer_us

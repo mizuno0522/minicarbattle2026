@@ -158,6 +158,7 @@ class ParkingController(ControllerBase):
         d('diag_hold_max', 2)
         d('settle_doubt_max_s', 3.0)   # 自己位置が疑わしい (/fusion/loc_doubt) 間は完了を待つ上限 (解けたら姿勢を見直す)
         d('stall_time_s', 0.6)
+        d('stall_from_s', 1.0)         # 後退を始めてこの時間は「下がれない」とみなさない (実機は Nano が先に 1.2 秒ブレーキを掛ける)
         d('stop_speed_mps', 0.05)
         d('preset_s', 0.3)
         d('settle_time_s', 0.8)
@@ -225,6 +226,7 @@ class ParkingController(ControllerBase):
         self._hold_xy = None
         self._fix_xy = None
         self.stall_t = float(g('stall_time_s'))
+        self.stall_from = float(g('stall_from_s'))
         self.stop_v = float(g('stop_speed_mps'))
         self.preset_t = float(g('preset_s'))
         self.settle_t = float(g('settle_time_s'))
@@ -574,7 +576,7 @@ class ParkingController(ControllerBase):
                 reason = f"後軸が終点 x {self._x_end():.2f} に着いた"
             elif near_end and math.isfinite(self.rear_sonar) and self.rear_sonar < self.rear_stop:
                 reason = f"後ろの超音波 {self.rear:.2f} m"
-            elif t > 1.0 and abs(self.speed) < self.stall_v:
+            elif t > self.stall_from and abs(self.speed) < self.stall_v:
                 if self.t_stall is None:
                     self.t_stall = now
                 elif now - self.t_stall > self.stall_t:

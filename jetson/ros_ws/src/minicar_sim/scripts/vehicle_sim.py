@@ -1344,7 +1344,7 @@ class VehicleSim(Node):
         if self.rpm_model or self.rear_ir:
             thr_eff = min(thr_eff, self.rpm_model_max_thr)
         if self.rear_ir and self._guard_out is not None:
-            thr_eff = self._guard_out[0]      # アクセルを切っている (WheelStopGuard)
+            thr_eff = self._guard_out      # アクセルを切っている (WheelStopGuard)
         # arduino_bridge.py の rpm_model と同じ式 (実機 10/10 の床の実測)
         thr_real = thr_eff if self.armed else 0.0
         if thr_real > 0.0:
@@ -1688,8 +1688,7 @@ class VehicleSim(Node):
         self._ds_wheel_pending = 0.0
         if self.rear_ir:
             n, dt = self._band_n, self._rear_dt
-            ds = self._rear.step(n, self._rear_thr, self.yaw_rate + self.gyro_bias, dt,
-                                 self._guard_out is not None and self._guard_out[1])
+            ds = self._rear.step(n, self._rear_thr, self.yaw_rate + self.gyro_bias, dt)
             self._band_n, self._rear_dt, self._rear_v = 0, 0.0, self._rear.v
             old = self._guard.state
             out = self._guard.step(n, min(self.cmd_throttle, self.rpm_model_max_thr) if self.armed else 0.0, self._rear, dt)

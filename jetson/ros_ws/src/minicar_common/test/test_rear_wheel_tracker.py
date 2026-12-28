@@ -35,7 +35,7 @@ def run(profile, gain=1.0, seed=1, stop_at=None, dead_at=None, use_guard=False):
     real = ThrottleSpeedModel(kind='esc')
     wheel, tr, g = Bands(seed), RearWheelTracker(D), WheelStopGuard()
     t = x = est = 0.0
-    out, brake_only, log = 0.0, False, []
+    out, log = 0.0, []
     for dur, cmd in profile:
         for _ in range(int(round(dur / 0.05))):
             thr = out if use_guard and g.state != g.OK else cmd
@@ -46,8 +46,8 @@ def run(profile, gain=1.0, seed=1, stop_at=None, dead_at=None, use_guard=False):
             n = wheel.roll(v * 0.05)
             if dead_at is not None and t >= dead_at:
                 n = 0
-            est += tr.step(n, thr, 0.0, 0.05, use_guard and brake_only)
-            out, brake_only = g.step(n, cmd, tr, 0.05)
+            est += tr.step(n, thr, 0.0, 0.05)
+            out = g.step(n, cmd, tr, 0.05)
             t += 0.05
             log.append((t, v, tr.v, x, est, thr, g.state))
     return tr, g, log
@@ -83,8 +83,8 @@ def test_brake_is_not_reverse():
 def test_reverse_after_stop():
     tr, _, _ = run([(3, 0.25), (6, 0.0)])
     wheel, x, true = Bands(), 0.0, 0.0
-    for i in range(60):                                   # FW の手順 (約 0.25 秒) のあと 0.3 m/s で下がる
-        ds = 0.3 * 0.05 if i >= 5 else 0.0
+    for i in range(80):                                   # FW の手順 (約 1.35 秒) のあと 0.3 m/s で下がる
+        ds = 0.3 * 0.05 if i >= 27 else 0.0
         true += ds
         x += tr.step(wheel.roll(-ds), -0.3, 0.0, 0.05)
     assert tr.direction == -1 and tr.v < -0.1
@@ -144,14 +144,31 @@ def test_recovery_that_moves_clears_the_cut():
     tr, g, _ = run([(6, 0.35)], stop_at=4.0, use_guard=True)
     assert g.state == g.CUT
     wheel = Bands()
-    for i in range(60):
-        n = wheel.roll(-0.3 * 0.05 if i > 8 else 0.0)
+    for i in range(80):
+        n = wheel.roll(-0.3 * 0.05 if i > 28 else 0.0)
         tr.step(n, -0.3, 0.0, 0.05)
         g.step(n, -0.3, tr, 0.05)
     assert g.state == g.OK
     for i in range(10):
         out = g.step(1, 0.2, tr, 0.05)
-    assert out == (0.2, False)
+    assert out == 0.2
+
+
+def test_cut_never_becomes_reverse_drive():
+    """アクセルを切るときのブレーキは、Nano が後退へ移る前に終わる。後退中に切るときは中立"""
+    tr, _, log = run([(6, 0.35)], stop_at=4.0, use_guard=True)
+    assert not tr.in_reverse
+    brake = [a[0] for a in log if a[5] < 0.0]
+    assert 0.9 < brake[-1] - brake[0] < 1.15
+    tr, g, wheel = RearWheelTracker(D), WheelStopGuard(), Bands()
+    out = []
+    for i in range(80):                                   # 後退で走っている途中で動けなくなる
+        n = wheel.roll(-0.3 * 0.05 if 28 < i < 55 else 0.0)
+        tr.step(n, out[-1] if out and g.state != g.OK else -0.3, 0.0, 0.05)
+        out.append(g.step(n, -0.3, tr, 0.05))
+        if g.state == g.CUT:
+            assert tr.in_reverse and out[-1] == 0.0
+    assert g.state == g.CUT
 
 
 def test_noise_burst_is_clipped():
