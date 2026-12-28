@@ -12,7 +12,7 @@
 #   python3 tools/route_from_driven.py record --out <csv> --laps 4
 # で取り直す (1) だけの route.yaml で走らせて記録すること)。
 set -e
-WS=/home/jetson/ros_ws
+WS="$(cd "$(dirname "$0")/.." && pwd)"   # 前は /home/jetson/ros_ws 固定
 CFG=$WS/src/minicar_planning/config
 export PYTHONNOUSERSITE=1
 python3 $WS/src/minicar_planning/scripts/make_route.py --out $CFG/route.yaml

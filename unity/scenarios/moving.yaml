@@ -1,0 +1,17 @@
+# 回帰の動く場面の中身。jetson/ros_ws/tools/make_scenarios.py が、相手の記録 (base) からこの通りに CSV を作る。
+# 相手の記録を録り直したら make_scenarios.py を走らせ、test_course_consistency.py で壁との食い違いを確かめる。
+#   stop_near / after_s : 記録の走り出しから after_s 秒前後 (±8 s) で stop_near にいちばん近い点で急に止まる
+#   hold_rows           : 止まったあと 0.1 s ごとに同じ位置を出す行の数 (そのあと 2000 s 止まったまま)
+#   back_m              : 止まったあと、来た道を back_m だけ 0.5 m/s で下がる (下がった所で止まったまま)
+#   reverse             : 記録を最後から逆にたどる (向きは +180 度)。走り出すまでは記録の最後の位置で待つ
+# ✎ 2026-12-28 作った: 前の場面 (2026-10-01、9/28 の記録を手で切って足したもの) と同じ中身。stop_near・after_s は前の止まった位置と時刻
+base: ../ghosts/yellow_mppi_safe_line2_solo.csv
+scenarios:
+  stop_l1:            {stop_near: [4.015, 1.203], after_s: 28.9, hold_rows: 2}     # sl: L1 の途中で急に止まる
+  stop_l1_lap3:       {stop_near: [4.700, 5.760], after_s: 24.0, hold_rows: 2}
+  stop_narrow:        {stop_near: [6.676, 5.639], after_s: 23.1, hold_rows: 2}     # sn: ⑤の入口で急に止まる
+  follow_stop_left:   {stop_near: [0.437, 3.459], after_s: 26.7, hold_rows: 5}     # fsl (0.7 倍で再生)
+  follow_stop_narrow: {stop_near: [7.650, 5.600], after_s: 22.7, hold_rows: 5}     # fsn
+  follow_back_left:   {stop_near: [0.437, 3.459], after_s: 26.7, hold_rows: 5, back_m: 0.80}   # fbl
+  follow_back_narrow: {stop_near: [7.650, 5.600], after_s: 22.7, hold_rows: 5, back_m: 0.69}   # fbn
+  oncoming:           {reverse: true}                                              # oc: 3 周ずっと逆走

@@ -24,7 +24,7 @@ import sys
 import numpy as np
 import yaml
 
-WS = '/home/jetson/ros_ws'
+WS = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))   # ros_ws (前は /home/jetson/ros_ws 固定で Jetson でしか動かなかった)
 ROUTE = f'{WS}/src/minicar_planning/config/route.yaml'
 
 
@@ -120,7 +120,7 @@ def cmd_margin(a):
     import make_route as mr
     data = yaml.safe_load(open(a.route))
     x0, y0, x1, y1 = a.box
-    for name in ('shortcut', 'outer'):
+    for name in a.names.split(','):
         p = np.asarray(data[name]['waypoints'], float)
         idx = np.nonzero((p[:, 0] >= x0) & (p[:, 0] <= x1) & (p[:, 1] >= y0) & (p[:, 1] <= y1))[0]
         if idx.size == 0:
@@ -131,7 +131,15 @@ def cmd_margin(a):
         for j in range(len(q)):
             w = min(1.0, (j + 1) / k, (len(q) - j) / k)
             p[idx[j]] = (1 - w) * p[idx[j]] + w * q[j]
-        pts = mr.resample(mr.smooth(mr.resample([tuple(v) for v in p], 0.06), iters=4, w=0.2), 0.06)
+        # なめらかにするのは箱のまわり (前後 10 点) だけ。前は線の全部をなめらかにしていて、箱の外も最大 7 cm 動いていた
+        w0, w1 = max(0, idx[0] - 10), min(len(p), idx[-1] + 11)
+        for _ in range(4):
+            q = p.copy()
+            q[w0 + 1:w1 - 1] = p[w0 + 1:w1 - 1] + 0.2 * (0.5 * (p[w0:w1 - 2] + p[w0 + 2:w1]) - p[w0 + 1:w1 - 1])
+            p = q
+        # 参照線は 1 周で閉じた線。閉じる区間 (最後の点 → 最初の点) も入れて打ち直す。前は開いた線として打ち直していて、
+        # make_route.resample (endpoint=False) が 1 回ごとに線の終わりを 0.06〜0.15 m 削っていた
+        pts = mr.resample([tuple(v) for v in np.vstack([p, p[:1]])], 0.06)
         seg = np.hypot(*np.diff(np.asarray(pts), axis=0).T)
         data[name] = dict(waypoints=[[round(x, 3), round(y, 3)] for x, y in pts],
                           total_length_m=round(float(seg.sum()), 3), width_m=data[name]['width_m'])
@@ -157,6 +165,7 @@ def main():
     g.add_argument('--route', default=ROUTE); g.add_argument('--out', required=True)
     g.add_argument('--box', type=float, nargs=4, required=True, metavar=('X0', 'Y0', 'X1', 'Y1'))
     g.add_argument('--clear', type=float, required=True, help='箱の中での壁からの余裕 [m]')
+    g.add_argument('--names', default='shortcut,outer', help='直す線 (カンマ区切り)。既定は make_route.py が作る 2 本')
     a = ap.parse_args()
     {'record': cmd_record, '_odom': cmd_odom, 'build': cmd_build, 'margin': cmd_margin}[a.cmd](a)
 
