@@ -36,7 +36,7 @@ python3 jetson/ros_ws/tools/hw_check.py            # ROS を上げずに装置�
 
 `hw_check.py` は Jetson 本体 (温度・電源・ディスク)・ネットワーク・LiDAR (SCIP 直結、点数・周期・前方の写り込み)・
 IMU (I2C 直読、加速度ノルム・ジャイロ)・CSI カメラ・Nano 経由の ToF 4 本・超音波 2 本・RPM を見る。
-arduino_bridge・urg_node・camera_node が動いている間は使えない (同じ装置を掴む)。`--reset-nano` で Nano を再起動して
+arduino_bridge・rplidar_node・camera_node が動いている間は使えない (同じ装置を掴む)。`--reset-nano` で Nano を再起動して
 ToF の初期化からやり直す。ToF・超音波の値だけ見続けるなら `tools/sensor_watch.py` (ROS 不要)、
 サーボの限界を見るなら `tools/steer_step.py <us>:<秒> ...` (車体を浮かせて)。
 
@@ -89,7 +89,7 @@ ros2 launch minicar_bringup calibration.launch.py      # 別端末。LiDAR も�
 **測らないと、走行できても全部ずれる。** 占有格子・地図照合・後退判定の
 すべてが「センサが車体のどこに付いているか」を前提にしている。
 
-### LiDAR (北陽 UST-20LX)
+### LiDAR (RPLIDAR A1M8)
 
 `minicar_fusion/config/fusion.yaml`:
 
@@ -256,7 +256,7 @@ ros2 topic echo /distance --once
 > - メジャー: `python3 tools/calib/wheel_scale_calib.py tape --distance 5.0 --runs 2 --write`。始点と終点で Enter、
 >   その間の /sensors/wheel_distance を積分して上の式で `tire_diameter_m` を書く (手で押す。`--drive` で低速走行)。
 > - LiDAR: `python3 tools/calib/wheel_scale_calib.py lidar --runs 2 --write`。平らな壁に正対して 3〜5 m 離して置き、
->   壁までの距離 (点に当てた直線までの垂線) の変化を真の距離にする。メジャー不要。UST-20LX の誤差 ±40 mm が効くので 3 m 以上動かす。
+>   壁までの距離 (点に当てた直線までの垂線) の変化を真の距離にする。メジャー不要。LiDAR の誤差が効くので 3 m 以上動かす。
 >   `--drive` なら壁の手前 0.8 m (`--stop-dist`) で自動で止まる。
 > - 「今の値」は起動中の arduino_bridge の値 (yaml と違えば警告)。書いたら arduino_bridge を再起動。
 

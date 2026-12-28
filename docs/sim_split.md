@@ -59,7 +59,7 @@ cd ~/minicarbattle2026 && ./jetson/scripts/build.sh
 
 ## 2. 有線の IP (初回のみ)
 
-Jetson は docs/setup.md 5 章の LiDAR 用設定 (`192.168.0.15/24`) を**そのまま使う**。
+Jetson は docs/setup.md 6 章の設定 (`192.168.0.15/24`) を**そのまま使う**。
 分割 sim 中は LiDAR を sim が合成するので、実 LiDAR は繋がなくてよい
 (後で実機 LiDAR と同居させるならスイッチを挟めば同じサブネットで共存できる)。
 

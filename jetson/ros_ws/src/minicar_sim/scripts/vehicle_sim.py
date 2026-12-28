@@ -97,7 +97,7 @@ class VehicleSim(Node):
         # 後ろの左右の斜めの ToF (✎ 2026-10-01、ハード案の検証用。既定は無し)。後端の角から ±rear_diag_angle で外向き
         self.declare_parameter('rear_diag_tof', False)
         # 超音波・ToF を出すか (all / none / no_tof / no_sonar)。実機で不安定なときに外して走れるかの検証用 (✎ 2026-10-06)
-        self.declare_parameter('range_sensors', 'all')
+        self.declare_parameter('range_sensors', 'none')
         # 不安定なセンサの模擬 (✎ 2026-10-07): range_flaky の名前で始まるセンサは、1 回ごとに range_drop_p で出さない
         # (途切れ)、range_ghost_p で 0.03〜0.40 m の近い値 (誤検出・他車の超音波の混信) を出す
         # トンネルの漆黒シートの模擬 (✎ 2026-10-07、設計記録の未評価リスク①): lidar_black_area (x0,y0,x1,y1) の中の壁に
@@ -259,24 +259,24 @@ class VehicleSim(Node):
         # ⑤狭い道の中央仕切り。試走会/予選/決勝すべてで設置 (△3 p.30-31)。false は比較検証用
         self.declare_parameter('narrow_divider', True)
 
-        # --- LiDAR (北陽 UST-20LX 相当) ---
+        # --- LiDAR (RPLIDAR A1M8 相当) ---
         # 無制限クラス向け。use_lidar=True で /scan を配信し、そのスキャンから
         # 角度セクタ最小で仮想 ToF を切り出して既存の ToF トピックに流す
         # (制御側 wall_follow はそのまま流用できる)。
-        self.declare_parameter('use_lidar', False)
-        self.declare_parameter('lidar_fov_deg', 270.0)     # UST-20LX
-        self.declare_parameter('lidar_res_deg', 0.25)      # 角度分解能
-        self.declare_parameter('lidar_rate_hz', 40.0)      # 40Hz(25ms/scan)
-        self.declare_parameter('lidar_max_range_m', 20.0)
-        self.declare_parameter('lidar_min_range_m', 0.06)
+        self.declare_parameter('use_lidar', True)
+        self.declare_parameter('lidar_fov_deg', 359.666667)
+        self.declare_parameter('lidar_res_deg', 0.333333)  # 角度分解能 (1080 点/周)
+        self.declare_parameter('lidar_rate_hz', 7.2)       # 実測 7.2 Hz (0.14 s/周)
+        self.declare_parameter('lidar_max_range_m', 12.0)
+        self.declare_parameter('lidar_min_range_m', 0.15)
         # 取付位置 (base_link 基準)。実機は車体前方に載せるので、
         # sim もそこから射出しないと融合側の格子と食い違う。
         # ★ minicar_fusion/config/fusion.yaml の lidar_mount_* と必ず同じ値にすること。
         # 測ってから届くまでの遅れ [s] (実機 2026-10-11: 壁の端の見え方から約 0.11 s)。スキャンをこの時間だけ持ってから出す
         self.declare_parameter('lidar_latency_s', 0.0)
         # ✎ 2026-12-27 RPLIDAR A1M8: 1 周 (1/lidar_rate_hz 秒) をかけて ROS の角度 +180 → −180 度の順に測り、スタンプは 1 周の始まり
-        self.declare_parameter('lidar_rolling', False)
-        self.declare_parameter('lidar_noise_ratio', 0.0)
+        self.declare_parameter('lidar_rolling', True)
+        self.declare_parameter('lidar_noise_ratio', 0.005)
         self.declare_parameter('lidar_mount_x_m', 0.0)
         self.declare_parameter('lidar_mount_y_m', 0.0)
         self.declare_parameter('lidar_mount_yaw_rad', 0.0)
@@ -684,7 +684,7 @@ class VehicleSim(Node):
         self.pub_sonar_rear = self.create_publisher(
             Range, '/sensors/sonar_rear', sensor_qos)
         # ✎ 2026-11-04: 実機と同じく /scan_raw に出して床除去のフィルタを挟めるように (既定は従来どおり /scan)
-        self.declare_parameter('scan_topic', '/scan')
+        self.declare_parameter('scan_topic', '/scan_a1')
         self.pub_scan = self.create_publisher(LaserScan, str(self.get_parameter('scan_topic').value), sensor_qos)
         # Unity 描画時は Unity 側が /camera/image_raw の唯一の発行者になる
         if not self.unity_camera:
@@ -798,9 +798,16 @@ class VehicleSim(Node):
         self.get_logger().info(
             f"VehicleSim started. コース全長 {self.course.total_length:.2f}m, "
             f"矢印={_ARROW_DIR_NAMES[self.arrow_dir]}, "
-            f"測距={'LiDAR(UST-20LX相当)' if self.use_lidar else '固定ToF'}"
+            f"測距={self._lidar_desc() if self.use_lidar else '固定ToF'}, "
+            f"超音波・ToF={'なし' if set(self._range_off) >= {'sonar', 'tof'} else ('一部なし ' + '・'.join(self._range_off)) if self._range_off else 'あり'}"
             f"{', 合成カメラON' if self.use_camera else ''}"
         )
+
+    def _lidar_desc(self):
+        """起動ログ用: 実際の LiDAR の設定 (✎ 2026-12-28 前は固定の文字「UST-20LX相当」だった)。"""
+        return (f"LiDAR({self.lidar_rate:g} Hz・画角 {math.degrees(self.lidar_fov):.0f} 度・{math.degrees(self.lidar_res):.2f} 度刻み・"
+                f"{'1 周のあいだの動きでゆがむ' if self.lidar_rolling else 'ゆがみなし'}・"
+                f"距離のノイズ {self.lidar_noise_ratio * 100:g} %・{self.get_parameter('scan_topic').value})")
 
     # -----------------------------------------------------------------
     def cb_cmd(self, msg: DriveCommand):
@@ -2265,7 +2272,7 @@ class VehicleSim(Node):
 
     def publish_lidar(self):
         """
-        UST-20LX 相当の 2D スキャンを配信し、そこから角度セクタ最小で
+        A1M8 相当の 2D スキャンを配信し、そこから角度セクタ最小で
         仮想 ToF (左右/斜め/前方) を切り出して既存トピックへ流す。
 
         セクタ最小 = その方向±窓内の最近点。単一ペンシルビームの真横 ToF と違い、
@@ -2333,7 +2340,7 @@ class VehicleSim(Node):
                        np.maximum(self.lidar_min, noisy))
         msg = LaserScan()
         msg.header.stamp = stamp
-        # 実機の urg_node は frame_id='laser' で出し、lidar.launch.py が
+        # 実機の rplidar_node は frame_id='laser' で出し、lidar.launch.py が
         # base_link → laser の静的 TF を配る。sim は TF を増やさずに済むよう
         # base_link のまま出す (レイの起点には lidar_mount_* を既に適用済み
         # なので、sensor_fusion 側の扱いは実機と同じになる)。

@@ -37,7 +37,7 @@ vehicle_sim:
     # 摩擦限界 a=μg には質量が出てこないので、質量だけ入れても速度は変わらない。
     # 効くのは motor_force_n との組で「モーター律速」を作るところ。
     vehicle_mass_kg: 2.5      # ★素の M-05 は 1.1〜1.3kg。Jetson / 20Ah PDバッテリー /
-                              #  29V DC-DC / UST-20LX / センサ / プレート・ネジで
+                              #  29V DC-DC / LiDAR / センサ / プレート・ネジで
                               #  1.1〜1.6kg 増える見込み。組み上がったら実測する
     motor_force_n: 6.0        # ★駆動輪が路面に出せる力。直線で 0→2.0m/s の到達時間 t
                               #  を測り F = m・(2.0/t) で求める。
@@ -74,10 +74,11 @@ vehicle_sim:
     # 走行ルート: true=②坂道ショートカット経由(③ライトかく乱を通らない/28.3m)
     #             false=外周経路(③を通る/38.1m)
     use_shortcut: true
-    # LiDAR は 1081点/40Hz だと sim のレイキャストだけで CPU を食い切る。
-    # 実機の UST-20LX は 40Hz だが、検証では 20Hz / 0.5度 で十分。
-    lidar_rate_hz: 20.0
-    lidar_res_deg: 0.5
+    # LiDAR = RPLIDAR A1M8 (実測 7.2 Hz・1080 点/周、測距 0.15〜12 m)。launch の引数が上書きする
+    lidar_rate_hz: 7.2
+    lidar_res_deg: 0.333333
+    lidar_min_range_m: 0.15
+    lidar_max_range_m: 12.0
     # 取付位置。minicar_fusion/config/fusion.yaml の lidar_mount_* と
     # 必ず同じ値にすること (食い違うと融合側の格子が前後にずれる)。
     lidar_mount_x_m: 0.0
@@ -122,10 +123,8 @@ sim_viz:
     vehicle_length_m: 0.40    # ★M シャーシ + M ボディの実寸に合わせること
     vehicle_width_m: 0.19
     use_shortcut: true
-    # LiDAR は 1081点/40Hz だと sim のレイキャストだけで CPU を食い切る。
-    # 実機の UST-20LX は 40Hz だが、検証では 20Hz / 0.5度 で十分。
-    lidar_rate_hz: 20.0
-    lidar_res_deg: 0.5        # vehicle_sim と揃えること
+    lidar_rate_hz: 7.2
+    lidar_res_deg: 0.333333   # vehicle_sim と揃えること
     wheelbase_m: 0.210        # M-05。前輪の位置とタイヤ描画に使う
     max_steer_rad: 0.42       # 舵角いっぱい。前輪の傾きに反映
     speed_color_max_mps: 2.5  # 走行軌跡が赤になる速度 (これ以上は赤)

@@ -16,7 +16,7 @@ ov.SW = f'{WS}/scratchpad/sweep'
 ov.OUT = f'{ov.SW}/g0_results.jsonl'
 ov.YAML = f'{WS}/src/minicar_planning/config/planning.yaml'
 ov.YAML_BAK = f'{ov.SW}/planning.yaml.g0.bak'
-ov.SCEN['qualify_tof'] = dict(use_lidar='false', use_camera='true', narrow_divider='true', arrow_dir='center')
+ov.SCEN['qualify_tof'] = dict(use_lidar='false', range_sensors='all', use_camera='true', narrow_divider='true', arrow_dir='center')
 ov.SCEN['qualify_outer'] = dict(use_lidar='true', use_camera='true', narrow_divider='true', arrow_dir='center', use_shortcut='false')
 ov.SCEN['final_gate'] = dict(use_lidar='true', use_camera='true', narrow_divider='true', arrow_dir='random')
 ov.SCEN['nocam_pp'] = dict(use_lidar='true', use_camera='false', narrow_divider='true', arrow_dir='center', use_mppi='false')

@@ -27,7 +27,7 @@ ov.OUT = f'{ov.SW}/night2_results.jsonl'
 ov.YAML_BAK = f'{ov.SW}/planning.yaml.night2.bak'
 DIV = dict(use_lidar='true', narrow_divider='true', arrow_dir='center')
 ov.SCEN.update({
-    'qualify_tof':   dict(DIV, use_lidar='false', use_camera='true'),
+    'qualify_tof':   dict(DIV, use_lidar='false', range_sensors='all', use_camera='true'),
     'nocam_pp':      dict(DIV, use_camera='false', use_mppi='false'),
 })
 STUCK_XY = '4.20,5.75,15.0'      # ⑤外側レーンの中ほど、2 周目 (9/19 の寸法較正後の座標)

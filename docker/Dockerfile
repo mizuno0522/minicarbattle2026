@@ -15,7 +15,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       ros-humble-rviz2 \
       ros-humble-py-trees ros-humble-py-trees-ros \
       ros-humble-cv-bridge ros-humble-vision-opencv \
-      ros-humble-tf2-ros ros-humble-urg-node \
+      ros-humble-tf2-ros ros-humble-rplidar-ros \
       python3-colcon-common-extensions python3-rosdep \
       python3-numpy python3-opencv python3-scipy python3-yaml \
       python3-serial python3-smbus2 \

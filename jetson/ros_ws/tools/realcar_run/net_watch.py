@@ -3,7 +3,7 @@
 走行スタックには触らない (車の中はループバックだけなので、網の出入りで止まらない)。2026-10-15
 
 usage: net_watch.py [--ignore lo,docker0,l4tbr0] [--settle 2] [-- net_bridge.py の引数...]
-  アドレスは `ip -4 -o addr` を 1 s ごとに見る。LiDAR の有線 (enP8p1s0, 192.168.0.15) は固定なので、変わっても橋には関係ないが、
+  アドレスは `ip -4 -o addr` を 1 s ごとに見る。有線 (enP8p1s0, 192.168.0.15) は固定なので、変わっても橋には関係ないが、
   含めておいても害はない (変わらない)。
 """
 import argparse, os, signal, subprocess, sys, time

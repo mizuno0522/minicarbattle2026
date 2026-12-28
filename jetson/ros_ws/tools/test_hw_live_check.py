@@ -231,13 +231,15 @@ def test_range():
 
 
 # ---------------- LiDAR ----------------
-def scan(n=1081, r=2.0, near=None, sd=0.003):
-    a0, inc = -2.356194, 4.712389 / (n - 1)
+def scan(n=1080, r=2.0, near=None, sd=0.003):
+    a0, inc = -math.pi, 2 * math.pi / n
     rr = np.full(n, r) + RNG.normal(0, sd, n)
     if near is not None:
         ang = np.degrees(a0 + inc * np.arange(n))
-        rr[(ang >= near[0]) & (ang <= near[1])] = 0.08
-    return (a0, inc, rr.astype(np.float32), 0.02, 30.0)
+    rr[np.abs(a0 + inc * np.arange(n)) > math.radians(95.0)] = np.inf      # scan_deskew.py が捨てる
+    if near is not None:
+        rr[(ang >= near[0]) & (ang <= near[1])] = 0.17
+    return (a0, inc, rr.astype(np.float32), 0.15, 12.0)
 
 
 def test_lidar():
@@ -253,6 +255,22 @@ def test_lidar():
     bad = [(a, i, np.where(np.arange(len(r)) % 4 == 0, r, np.inf).astype(np.float32), lo, hi)
            for a, i, r, lo, hi in [scan() for _ in range(20)]]
     assert lv(H.judge_lidar(bad), 'LiDAR の有効点の割合') == H.NG
+
+
+def test_a1m8_parse():
+    # hw_check.py は読み込むと動き出すので、関数だけ取り出す
+    src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'hw_check.py')).read()
+    ns = {}
+    exec(src[src.index('def parse_a1m8'):src.index('def check_lidar')], ns)
+
+    def node(start, deg, m):
+        q, d = int(deg * 64), int(m * 4000)
+        return bytes([(15 << 2) | (1 if start else 2), ((q & 0x7f) << 1) | 1, q >> 7, d & 255, d >> 8])
+    rev = b''.join(node(k == 0, k, 1.0 + k / 1000) for k in range(360))
+    revs = ns['parse_a1m8'](b'\x00\x00' + rev[500:] + rev * 3)       # 途中から始まり、頭に余分なバイト
+    assert len(revs) == 2 and len(revs[0]) == 360
+    a, r = revs[0][90]                                          # 時計回り 90 度 = ROS の +90 度
+    assert abs(a - 90.0) < 0.02 and abs(r - 1.09) < 0.001
 
 
 def test_tf():

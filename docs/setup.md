@@ -26,18 +26,18 @@ sudo apt install -y python3-serial python3-smbus2 python3-yaml i2c-tools
 ```
 
 ```bash
-# 無制限部門: 北陽 LiDAR (UST-20LX) のドライバ
-sudo apt install -y ros-humble-urg-node
+# 無制限部門: LiDAR (RPLIDAR A1M8) のドライバ
+sudo apt install -y ros-humble-rplidar-ros
 ```
 
-> **`python3-serial` / `python3-smbus2` / `ros-humble-urg-node` は
+> **`python3-serial` / `python3-smbus2` / `ros-humble-rplidar-ros` は
 > 入れ忘れると起動時に初めて気付く**。前 2 つが無いと `arduino_bridge` と
 > `mpu9250_node` が `ModuleNotFoundError` で即死し、車は一切動かない。
 > 導入済みかは次で確認できる:
 >
 > ```bash
 > python3 -c "import serial, smbus2; print('OK')"
-> ros2 pkg prefix urg_node
+> ros2 pkg prefix rplidar_ros
 > ```
 
 ```bash
@@ -113,47 +113,33 @@ sudo jetson_clocks
 sudo nvpmodel -q
 ```
 
-### 5. LiDAR (北陽 UST-20LX) — 無制限部門のみ
+### 5. LiDAR (RPLIDAR A1M8) — 無制限部門のみ
 
-UST-20LX は **Ethernet 接続**。工場出荷の既定は `192.168.0.10:10940`。
-Jetson の有線 NIC を同じサブネットの固定 IP にする。
+USB でつなぐ。Nano も `/dev/ttyUSB*` になるので、番号ではなく名前で見分ける。
 
 ```bash
-# インタフェース名を確認 (Orin Nano の内蔵有線は enP8p1s0 等)
-ip -br addr
+ls -l /dev/serial/by-id/      # usb-Silicon_Labs_CP2102_… が A1M8
 ```
 
 ```bash
-# 固定 IP を割り当てる (インタフェース名は上で確認したものに置き換える)
-sudo nmcli con add type ethernet ifname enP8p1s0 con-name lidar \
-     ip4 192.168.0.15/24
-sudo nmcli con up lidar
-```
-
-> 実機 (2026-09-30) では有線 NIC `enP8p1s0` が PC との有線 (192.168.10.3) と
-> 兼用なので、既存の接続 `jetracer-link` に 192.168.0.15/24 を**追加**して
-> 恒久化した (別の接続を作ると切り替わって片方が落ちる)。
-
-```bash
-# 疎通確認
-ping -c 3 192.168.0.10
-```
-
-```bash
-# ドライバ単体で動かして /scan が出るか見る
+# ドライバ単体で動かして /scan_a1 (生) と /scan (歪みを直したもの) が出るか見る
 ros2 launch minicar_hw lidar.launch.py
 # 別ターミナルで
-ros2 topic hz /scan          # 40Hz 前後 (H01 は 1 スキャン 2161 点)
-ros2 topic echo /scan --once | head -20
+ros2 topic hz /scan_a1        # 7 Hz 前後 (1 周 1080 点)
+ros2 topic hz /scan
 ```
 
-センサ側の IP を変えている場合は `minicar_hw/config/lidar.yaml` の
-`ip_address` を直すか、起動時に `lidar_ip:=<アドレス>` を渡す。
+ポートの名前が違うときは、起動時に `lidar_port:=<パス>` を渡す。
 
 > **★ 取付位置を実測すること。** `minicar_fusion/config/fusion.yaml` の
 > `lidar_mount_x_m` / `lidar_mount_y_m` は base_link (車体中心) から見た
 > LiDAR の位置。ここがずれると占有格子と地図照合が丸ごと前後にずれる。
 > **sim 側 (`minicar_sim/config/sim.yaml`) と必ず同じ値にすること。**
+
+### 6. 分割 sim 用の有線 (PC とつなぐときだけ)
+
+実機では有線 NIC `enP8p1s0` の接続 `jetracer-link` に 192.168.0.15/24 を追加してある
+(元は UST-20LX 用。[sim_split.md](sim_split.md) が使うので残す)。
 
 ---
 

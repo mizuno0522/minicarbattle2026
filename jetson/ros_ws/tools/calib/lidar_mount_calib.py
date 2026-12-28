@@ -45,7 +45,7 @@ def collect(seconds=3.0):
         time.sleep(0.05)
     if not scans:
         ros.close()
-        sys.exit("/scan が届きません (lidar.launch.py / urg_node)。")
+        sys.exit("/scan が届きません (lidar.launch.py / rplidar_node)。")
     scans.clear()
     time.sleep(seconds)
     ros.close()
