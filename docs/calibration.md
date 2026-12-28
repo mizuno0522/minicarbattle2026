@@ -225,36 +225,38 @@ python3 ../sim_real1012/weave.py truth_*.npz                     # 直線ごと�
 
 オドメトリ・周回判定・スリップ検出のすべてがここに依存します。
 
-### 手順
+### 帯の読み取りの確認 (後輪センサ、組み立てた直後に 1 回)
 
-1. 床に **5.00 m** の直線をメジャーで引く
-2. 車を始点に置く
-
-```bash
-ros2 topic pub -1 /odom/reset std_msgs/Bool "data: true"
-```
-
-3. 手で押して (またはテレオペで) ゆっくり終点まで走らせる
+後輪の白い帯 6 本を赤外線センサで数える (Nano の D11)。タイヤを浮かせ、`arduino_bridge` だけを起動して行う。
 
 ```bash
-ros2 topic echo /distance --once
+ros2 launch minicar_hw hw.launch.py use_camera:=false      # 別の端末
+python3 tools/calib/rear_band_check.py turn                # 手で 1 回転 → ちょうど 6 本なら合格
+python3 tools/calib/rear_band_check.py still --seconds 30  # 触らずに 30 秒 → 0 本なら合格
+python3 tools/calib/rear_band_check.py spin                # 速く回す → 最高の本数/秒 (3 m/s = 約 100 本/秒)
 ```
 
-4. 表示された距離が実際の 5.00 m とずれていたら補正する
+- センサとの距離は 1・2・3 cm の順に試し、つまみで「白で点灯・黒で消灯」にする。前後 5 mm 動かしても変わらないこと
+- サスペンションを手で押し込んで `turn` をもう一度。センサがタイヤに当たらず、6 本のままであること
+- 7 本以上なら溝などを余分に数えている。足りなければ帯を 4 本に減らし `pulses_per_motor_rev: 4.0` に
+- `still` で数えたら、帯の境目で止まり、振動を数えている。車輪を少し回してやり直す。消えなければ FW の `RPM_DEBOUNCE_US` を見直す
+- 右の後輪に付ける前提で `hw_params.yaml` の `wheel_lateral_offset_m` は負。左に付けたら正にする。左右の後輪の間隔の半分を測って入れる
 
-```
-新しい tire_diameter_m = 現在値 × (5.00 / 表示された距離)
-```
+### 手順 (167 本進めて距離を測る)
 
-`gear_ratio_total` と `pulses_per_motor_rev` を個別に求める必要はなく、
+1. `python3 tools/calib/wheel_scale_calib.py count --runs 2 --write` を起動する (約 5 m の直線が要る)
+2. 車を少しずつ押し、センサの灯が点いた瞬間に止めて床に印を付け、Enter (ここが 0 本。始点の 1 本は数えない)
+3. 手でまっすぐ押し、**167 本目**が点いた所で止めて Enter。始点から同じ所までの距離 L をメジャーで測って入れる
+4. 2 回以上測り、差が 10 mm 以内なら合格。`tire_diameter_m = L × 6 ÷ (167 × π)` が書かれる。`arduino_bridge` を起動し直す
+
+5 m で本数を数えると 1 本の違いで 0.6 % ずれる。本数を決めて距離を読めば、読みが 5 mm ずれても 0.1 %。
+
+`gear_ratio_total` と `pulses_per_motor_rev` を個別に合わせる必要はなく、
 `tire_diameter_m` で吸収してよい (3つは積でしか効かないため)。
 
-> **旧構成では TT-02 の内部減速比 2.6 が抜けていたため、
-> 距離が約2.6倍に出ていました。** 必ずこの手順で実測してください。
-
 > **スクリプトでやるなら** (`calibrate.sh` の 8 / 9):
-> - メジャー: `python3 tools/calib/wheel_scale_calib.py tape --distance 5.0 --runs 2 --write`。始点と終点で Enter、
->   その間の /sensors/wheel_distance を積分して上の式で `tire_diameter_m` を書く (手で押す。`--drive` で低速走行)。
+> - 距離を先に決める従来の方式 (tape): `python3 tools/calib/wheel_scale_calib.py tape --distance 5.0 --runs 2 --write`。始点と終点で Enter、
+>   その間の本数 (/sensors/wheel_pulses) から `tire_diameter_m` を書く (手で押す。`--drive` で低速走行)。
 > - LiDAR: `python3 tools/calib/wheel_scale_calib.py lidar --runs 2 --write`。平らな壁に正対して 3〜5 m 離して置き、
 >   壁までの距離 (点に当てた直線までの垂線) の変化を真の距離にする。メジャー不要。LiDAR の誤差が効くので 3 m 以上動かす。
 >   `--drive` なら壁の手前 0.8 m (`--stop-dist`) で自動で止まる。
@@ -279,7 +281,7 @@ ros2 topic echo /vehicle_status --field wheel_speed_mps
 同時に `surface_estimator.expected_speed_per_throttle = speed / throttle_norm`
 も更新する (人工芝の検出に使う)。
 
-#### RPM センサなしのとき (✎ 10/11、実機は 10/10 夕から RPM なし)
+#### 車輪のセンサなし (`rpm_model:=true`) のとき (✎ 10/11、10/10 夕〜11/8 の車)
 
 `/vehicle_status` の車輪速は見積もりなので上の手順は使えない。正面の壁までの LiDAR の距離の減り方から速度を出す。
 

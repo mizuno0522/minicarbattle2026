@@ -4,9 +4,9 @@
 Arduino Nano V3 (ATmega328P) との USB シリアルブリッジ。
 
 Jetson → Arduino : ステアリング / スロットル PWM, アーム, ハートビート
-Arduino → Jetson : VL53L0X x4, HC-SR04 x2, RPM パルス, ステータス
+Arduino → Jetson : VL53L0X x4, HC-SR04 x2, 後輪の帯のパルス, ステータス
 
-Arduino に載るのは測距 (ToF x4 / 超音波 x2) と RPM だけ。
+Arduino に載るのは測距 (ToF x4 / 超音波 x2) と、後輪の白い帯を数える赤外線センサ (D11) だけ。
 IMU (MPU-9250) とカメラ (IMX219 魚眼) は Jetson に直結しており本ノードは扱わない。
 
 ファームウェア: arduino/minicar_fw_2026/minicar_fw_2026.ino (プロトコル v3.1)
@@ -20,6 +20,7 @@ import time
 import rclpy
 import minicar_common.rclpy_lean  # noqa: F401  QoS イベントを作らない (rclpy の CPU 対策)
 from minicar_common import live_params
+from minicar_common.rear_wheel_tracker import RearWheelTracker, WheelStopGuard
 from minicar_common.wheel_speed_model import ThrottleSpeedModel
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy
@@ -27,7 +28,7 @@ from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy
 import serial
 
 from sensor_msgs.msg import Range
-from std_msgs.msg import Float32, Bool
+from std_msgs.msg import Float32, Bool, UInt32
 from minicar_msgs.msg import DriveCommand, VehicleStatus
 
 
@@ -36,7 +37,12 @@ from minicar_msgs.msg import DriveCommand, VehicleStatus
 # 古い FW (v3.0) は廃止した 0x19/0x1A も流してくるが、こちらは無視するので
 # 「後方45度 ToF が届かない」ではなく**バージョン不一致として警告**する。
 # v3.7 から舵の中立・左右の端をこのノードが Nano へ送る (Nano は EEPROM に保存し、起動時とフェイルセーフでその中立を出す)
-FW_VERSION_EXPECTED = 0x0370
+# v3.8: 後輪センサの短い点滅を除く・ブレーキだけの指令 (v3.7 は見積もり rpm_model:=true のときだけ走れる)
+FW_VERSION_EXPECTED = 0x0380
+FW_VERSION_COMPATIBLE = (0x0370, 0x0380)
+FW_VERSION_REAR_WHEEL = 0x0380   # 後輪センサで走るのに要る版
+RPM_LINK_TIMEOUT_S = 0.3         # 本数 (0x14、50 ms ごと) がこれだけ来なければ通信の故障
+YAW_RATE_TIMEOUT_S = 0.2
 
 STX = 0x02
 ETX = 0x03
@@ -49,6 +55,7 @@ CMD_PING = 0x05
 CMD_STEER_CENTER = 0x06   # v3.7
 CMD_STEER_MIN = 0x07
 CMD_STEER_MAX = 0x08
+CMD_BRAKE_ONLY = 0x09     # v3.8: 1 = 負のスロットルを後退へ移らせず、ブレーキだけにする
 
 CH_TOF_LEFT = 0x11
 CH_TOF_RIGHT = 0x12
@@ -147,6 +154,9 @@ class ArduinoBridge(Node):
         # ✎ 2026-11-07: esc の式の傾き (0 = wheel_speed_model.ESC_DEFAULTS の 10.5)。sim の車 (11/4 に 10/29 の録画 13 本へ
         #   合わせた 12.0×(thr−0.045)・τ0.83・加速 2.8) と同じ式で見積もるとき 12.0
         self.declare_parameter('rpm_model_esc_gain', 0.0)
+        # 後輪の帯を数えるセンサ (rpm_model が false のとき。minicar_common/rear_wheel_tracker.py)。
+        # センサを付けた後輪の横位置 [m]。左が正。車体の中心の距離へ直すのに使う (0 = 直さない)
+        self.declare_parameter('wheel_lateral_offset_m', 0.0)
         self.declare_parameter('publish_rate_hz', 100.0)
         # 使わない距離センサ (frame 名の頭、例 ['tof', 'sonar_front'])。不安定なセンサを外したのと同じにする
         # (出さない)。sim の 3 台戦で前の超音波と ToF は外してよく、後ろの超音波は駐車に要る (✎ 2026-10-07、
@@ -190,6 +200,16 @@ class ArduinoBridge(Node):
             brake_gain=self.rpm_model_brake_gain, brake_max=self.rpm_model_brake_max,
             reverse_wait_s=self.rpm_model_rev_wait,
             esc=({'gain': float(p('rpm_model_esc_gain').value)} if float(p('rpm_model_esc_gain').value) > 0.0 else None))
+        self.rear = RearWheelTracker(self.tire_circ_m / (self.ppr * self.gear_ratio),
+                                     lateral_offset_m=float(p('wheel_lateral_offset_m').value))
+        self._rpm_lost = False        # 本数の通信 (0x14) が途絶えている
+        self._t_start = time.monotonic()
+        self._pulse_total = 0
+        self._yaw_rate, self._yaw_rate_t = 0.0, 0.0
+        self.guard = WheelStopGuard()
+        self._guard_out = None        # アクセルを切っているとき (スロットル, ブレーキだけにするか)
+        self._cmd_thr_norm = 0.0
+        self._brake_only = False
         self._cmd_steer_norm = 0.0
         # 走行中に変えられる値 (tune.py)。スロットル上限と見積もりの上限は組で上げる
         live_params.attach(self, {
@@ -201,6 +221,10 @@ class ArduinoBridge(Node):
         if self.rpm_model:
             self.get_logger().warn('RPM を使わず、スロットルから車輪速を見積もります '
                                    f'(スロットル上限 {self.rpm_model_max_thr:.2f}、式 {self.rpm_model_kind}、esc 傾き {self._model.esc["gain"]:.1f})')
+
+        else:
+            self.get_logger().info(f'後輪の帯を数えます: 1 本 {self.rear.d * 1000:.1f} mm、横位置 {self.rear.y_w:+.3f} m、'
+                                   f'スロットル上限 {self.rpm_model_max_thr:.2f}、速さは直近 {self.rear.window_s:.1f} 秒の本数')
 
         self.tof_offset = float(p('tof_side_offset_m').value)
         self.sonar_offset = float(p('sonar_forward_offset_m').value)
@@ -251,11 +275,15 @@ class ArduinoBridge(Node):
         self.pub_sonar_rear = self.create_publisher(
             Range, '/sensors/sonar_rear', sensor_qos)
         self.pub_wheel = self.create_publisher(Float32, '/sensors/wheel_distance', 10)
+        # 数えた本数の合計 (加工なし)。帯の読み取りの確認と 5 m の較正に使う
+        self.pub_pulses = self.create_publisher(UInt32, '/sensors/wheel_pulses', 10)
         self.pub_status = self.create_publisher(VehicleStatus, '/vehicle_status', 10)
 
         # ---------------- Subscriber ----------------
         self.create_subscription(DriveCommand, '/actuator_cmd', self.cb_actuator, 10)
         self.create_subscription(Bool, '/arm', self.cb_arm, 10)
+        if not self.rpm_model and self.rear.y_w:
+            self.create_subscription(Float32, '/imu/yaw_rate', self.cb_yaw_rate, 1)
 
         # ---------------- タイマー ----------------
         self.create_timer(1.0 / rate, self.spin_serial)
@@ -335,6 +363,22 @@ class ArduinoBridge(Node):
             self._write_pwm(self.steer_center, self.thr_neutral)
 
         self._parse_buffer()
+        self._check_rpm_link(now)
+
+    def _check_rpm_link(self, now):
+        """本数の通信が途絶えたらアクセルを切る。「0 本」(止まっている) とは別の故障で、また届けば戻る"""
+        if self.rpm_model:
+            return
+        lost = now - (self.last_rpm_time or self._t_start) > RPM_LINK_TIMEOUT_S
+        if lost == self._rpm_lost:
+            return
+        self._rpm_lost = lost
+        if lost:
+            self.get_logger().error(f'Nano から車輪の本数が {RPM_LINK_TIMEOUT_S} 秒届きません (通信の故障)。アクセルを切ります')
+            self._set_brake_only(False)
+            self._write_pwm(self.cur_steer_us, self.thr_neutral)
+        else:
+            self.get_logger().info('Nano からの車輪の本数が届きました')
 
     def _drop_backlog(self, n):
         """実時間より速く届いたデータ (溜まっていた古いデータ) なら True。
@@ -433,6 +477,12 @@ class ArduinoBridge(Node):
                 self._send_steer_config()
             if value == FW_VERSION_EXPECTED:
                 self.get_logger().info(f"Arduino FW version: 0x{value:04X}")
+            elif value in FW_VERSION_COMPATIBLE and self.rpm_model:
+                self.get_logger().warn(f"Arduino FW は 0x{value:04X}。見積もり (rpm_model) では今までどおり動く。"
+                                       f"後輪センサで走るには 0x{FW_VERSION_REAR_WHEEL:04X} が要る")
+            elif value in FW_VERSION_COMPATIBLE:
+                self.get_logger().error(f"Arduino FW が 0x{value:04X} なので、後輪センサでは走らせません (スロットル 0)。"
+                                        f"minicar_fw_2026.ino (0x{FW_VERSION_REAR_WHEEL:04X}) を書き込むこと")
             else:
                 self.get_logger().error(
                     f"Arduino FW のバージョンが違う: 0x{value:04X} "
@@ -486,34 +536,44 @@ class ArduinoBridge(Node):
         msg.range = float('inf') if mm == INVALID else mm / 1000.0
         pub.publish(msg)
 
-    def _handle_rpm(self, pulses):
-        motor_rev = pulses / self.ppr
-        wheel_rev = motor_rev / self.gear_ratio
-        ds = wheel_rev * self.tire_circ_m
+    def cb_yaw_rate(self, msg: Float32):
+        self._yaw_rate = float(msg.data)
+        self._yaw_rate_t = time.monotonic()
 
+    def _handle_rpm(self, pulses):
         now = time.monotonic()
-        if self.rpm_model:
-            # 実測 (2026-10-10 の床): スロットル 0.10〜0.12 で 0.34〜0.40 m/s、後退 0.26 で 0.27 m/s。
-            # 式は rpm_model_kind (minicar_common/wheel_speed_model.py)。パルスは使わない
-            dt = min(0.2, now - self.last_rpm_time) if self.last_rpm_time is not None else 0.0
-            self.last_rpm_time = now
-            span = float(self.thr_max - self.thr_neutral)
-            thr = (self.cur_thr_us - self.thr_neutral) / span if span else 0.0
-            self._model_v = self._model.step(thr, self._cmd_steer_norm, dt)
-            self.wheel_speed_mps = self._model_v
-            msg = Float32()
-            msg.data = float(self._model_v * dt)
-            self.pub_wheel.publish(msg)
-            return
-        if self.last_rpm_time is not None:
-            dt = now - self.last_rpm_time
-            if dt > 1e-3:
-                # RPM センサは回転方向を判別できないため、
-                # 指令スロットルの符号で前後を推定する。
-                sign = -1.0 if self.cur_thr_us < self.thr_neutral - 25 else 1.0
-                self.wheel_speed_mps = sign * ds / dt
-                ds = sign * ds
+        dt = min(0.2, now - self.last_rpm_time) if self.last_rpm_time is not None else 0.0
         self.last_rpm_time = now
+        self._pulse_total = (self._pulse_total + pulses) & 0xFFFFFFFF
+        self.pub_pulses.publish(UInt32(data=self._pulse_total))
+
+        span = float(self.thr_max - self.thr_neutral)
+        thr = (self.cur_thr_us - self.thr_neutral) / span if span else 0.0
+        if self.rpm_model:
+            # スロットルからの見積もり。式は rpm_model_kind (minicar_common/wheel_speed_model.py)
+            model_v = self._model.step(thr, self._cmd_steer_norm, dt)
+            self.wheel_speed_mps = model_v
+            ds = model_v * dt
+        else:
+            wz = self._yaw_rate
+            if self.rear.y_w and now - self._yaw_rate_t > YAW_RATE_TIMEOUT_S:
+                wz = 0.0
+                self.get_logger().warn('/imu/yaw_rate が来ません。車体の中心へ直さず、後輪の距離をそのまま出します',
+                                       throttle_duration_sec=5.0)
+            dropped = self.rear.dropped
+            ds = self.rear.step(pulses, thr, wz, dt, self._brake_only)
+            if self.rear.dropped != dropped:
+                self.get_logger().warn(f'あり得ない速さの本数を捨てました ({self.rear.dropped - dropped} 本)', throttle_duration_sec=1.0)
+            self.wheel_speed_mps = self.rear.v
+            old = self.guard.state
+            thr_out, brake_only = self.guard.step(pulses, self._cmd_thr_norm, self.rear, dt)
+            self._guard_out = (thr_out, brake_only) if self.guard.state != self.guard.OK else None
+            if self.guard.state != old:
+                if self.guard.state == self.guard.CUT:
+                    self.get_logger().warn('アクセルを開けても後輪が回っていません。アクセルを切ってブレーキにします')
+                elif self.guard.state == self.guard.FAULT:
+                    self.get_logger().error('脱出でも後輪が 1 本も数えられません。故障とみて走行をやめます '
+                                            '(センサの向き・配線・帯を確認。直したら disarm かブリッジの起動し直しで戻る)')
 
         msg = Float32()
         msg.data = float(ds)
@@ -530,6 +590,9 @@ class ArduinoBridge(Node):
     def cb_actuator(self, msg: DriveCommand):
         if msg.disarm:
             self.armed = False
+            self.guard.reset()
+            self._guard_out = None
+            self._cmd_thr_norm = 0.0
             self.send_frame(CMD_ARM, 0)
             self._write_pwm(self.steer_center, self.thr_neutral)
             self.last_cmd_time = time.monotonic()
@@ -543,8 +606,17 @@ class ArduinoBridge(Node):
         thr = max(-1.0, min(1.0, float(msg.throttle_norm)))
         if msg.brake:
             thr = 0.0
-        if self.rpm_model:
-            thr = min(thr, self.rpm_model_max_thr)
+        # 後輪センサがあっても上限を掛ける。融合の速さが実際より小さく出ると速度制御がスロットルを開け続けるため (2026-10-29 の衝突)
+        thr = min(thr, self.rpm_model_max_thr)
+        self._cmd_thr_norm = thr
+        brake_only = False
+        if self._guard_out is not None:
+            thr, brake_only = self._guard_out
+        if not self.rpm_model and self.fw_version < FW_VERSION_REAR_WHEEL:
+            thr, brake_only = 0.0, False          # ブレーキだけの指令が効かないので、後輪センサでは走らせない
+
+        if self._rpm_lost:
+            thr, brake_only = 0.0, False
 
         # 左右で PWM レンジが非対称なサーボに対応するため片側ずつ補間する
         if steer >= 0.0:
@@ -558,8 +630,14 @@ class ArduinoBridge(Node):
             thr_us = self.thr_neutral + (-thr) * (self.thr_min - self.thr_neutral)
 
         self._cmd_steer_norm = steer
+        self._set_brake_only(brake_only)
         self._write_pwm(int(round(steer_us)), int(round(thr_us)))
         self.last_cmd_time = time.monotonic()
+
+    def _set_brake_only(self, on):
+        if on != self._brake_only:
+            self._brake_only = on
+            self.send_frame(CMD_BRAKE_ONLY, 1 if on else 0)
 
     def _write_pwm(self, steer_us, thr_us):
         self.cur_steer_us = steer_us
@@ -581,7 +659,7 @@ class ArduinoBridge(Node):
         m.tof_left_ok = bool(self.status_bits & ST_TOF_L_OK)
         m.tof_right_ok = bool(self.status_bits & ST_TOF_R_OK)
         m.sonar_ok = bool(self.status_bits & ST_SONAR_OK)
-        m.rpm_ok = bool(self.status_bits & ST_RPM_OK)
+        m.rpm_ok = bool(self.status_bits & ST_RPM_OK) and (self.rpm_model or (self.guard.state != self.guard.FAULT and not self._rpm_lost))
         m.tof_fl_ok = bool(self.status_bits & ST_TOF_FL_OK)
         m.tof_fr_ok = bool(self.status_bits & ST_TOF_FR_OK)
         m.sonar_rear_ok = bool(self.status_bits & ST_SONAR_R_OK)

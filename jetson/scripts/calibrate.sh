@@ -28,7 +28,7 @@ ITEMS=(
 "5|地磁気のモーター乱れ motor|車輪を浮かせる台。車体は動かさない|python3 $CAL/mag_calib.py motor"
 "6|ステアの PWM (中央・左右端)|前輪を浮かせる。定規 (前輪がまっすぐか)|python3 $CAL/steer_calib.py pwm"
 "7|スロットル・ESC (デッドバンド・向き)|駆動輪を浮かせる。ESC の電源|python3 $CAL/throttle_calib.py"
-"8|車輪速の縮尺 (メジャー 5 m)|床に 5.00 m の直線。手で押す (--drive で走らせる)|python3 $CAL/wheel_scale_calib.py tape"
+"8|車輪速の縮尺 (後輪センサ 167 本)|約 5 m の直線。手で押してメジャーで測る|python3 $CAL/wheel_scale_calib.py count"
 "9|車輪速の縮尺 (LiDAR で前の壁)|平らな壁に正対して 3〜5 m の直線|python3 $CAL/wheel_scale_calib.py lidar"
 "10|LiDAR の取付 (yaw・横・前後)|まっすぐな板の横に平行に (角なら前も)。メジャー|python3 $CAL/lidar_mount_calib.py"
 "11|ToF・超音波 (ずれ・不安定さ)|白い板 30 cm 角、メジャー (0.2 / 0.5 / 1.0 m)|python3 $CAL/range_calib.py measure --open"

@@ -601,6 +601,7 @@ class SensorFusion(Node):
         self.t_gs = 0.0
         self.gyro = 0.0
         self.wheel_speed = 0.0
+        self._w_ds, self._w_n, self._w_used = 0.0, 0, True   # 前回の update() からの車輪の距離・個数
         self.wheel_period = 0.05          # /sensors/wheel_distance の公称周期 (20 Hz)
         self.ground_speed = 0.0
         self.ranges = {}          # name -> (angle, distance, max_range, radius)
@@ -775,7 +776,14 @@ class SensorFusion(Node):
             #   メッセージ 1 つが受け持つ時間 (平滑した受信周期) × 個数で割る
             self.wheel_speed = sum(x[1] for x in h) / max(1e-3, len(h) * self.wheel_period)
         else:
-            self.wheel_speed = float(msg.data) / max(1e-3, self.wheel_period)
+            # 前回の update() のあとに届いたメッセージをまとめて速度にする (15 Hz の周期に 20 Hz で 1〜2 個届く)。
+            # ✎ 2026-12-28: 最後の 1 個だけを使っていた。1 個ごとの距離は送り側の周期の揺れで ±3 割ばらつくので、
+            #   小さい回ばかりを拾う時間が続くと低く偏った (sim の後輪センサで 真 2.4 m/s に −0.13)
+            if self._w_used:
+                self._w_ds, self._w_n, self._w_used = 0.0, 0, False
+            self._w_ds += float(msg.data)
+            self._w_n += 1
+            self.wheel_speed = self._w_ds / max(1e-3, self._w_n * self.wheel_period)
         if self.wheel_speed > 0.0:
             self.wheel_speed *= self.ws_k
 
@@ -965,6 +973,7 @@ class SensorFusion(Node):
     def update(self):
         now = self._now()
         dt = 1.0 / self.rate
+        self._w_used = True               # 次に届く車輪のメッセージから数え直す
 
         ok_imu = self._fresh(self.t_gyro)
         ok_wheel = self._fresh(self.t_wheel)

@@ -7,7 +7,7 @@
  *    - VL53L0X x4 の距離計測 (すべて前方側)
  *        左前45度 / 右前45度 / 左90度 / 右90度
  *    - HC-SR04 x2 (前方 / 後方) の距離計測 (ノンブロッキング・交互発振)
- *    - RPM センサ (HOBBYWING ブラシレス用) のパルスカウント
+ *    - 後輪の白い帯 (1 周 6 本) を数える赤外線センサのパルスカウント
  *    - 指令途絶時のフェイルセーフ (自律停止)
  *    - ESC 逆転シーケンス (駐車チャレンジのバック用)
  *
@@ -30,6 +30,8 @@
  *  マウントの陰で見えないため FW 側で合わせる。プロトコル上の意味
  *  (1500us より長い = 前進) は変えていないので Jetson 側は変更不要。
  *
+ *  v3.8: 後輪センサ (白い帯) 用 (2026-12-28)。2 ms より短い点滅を数えない (帯の境目で止まったときの振動)。
+ *  CMD_BRAKE_ONLY: 負のスロットルを後退へ移らせず、ブレーキだけにする (Jetson がアクセルを切るときに使う)。
  *  v3.7: 舵の中立と左右の端を Jetson から設定し EEPROM に保存する (2026-10-28)。ステアリングの機械を
  *  いじったら中立が 1790us になり、定数の中立 1500us は右の突き当たり (1490us でサーボが鳴る) になった。
  *  v3.6 までは起動時とフェイルセーフで必ず 1500us を出していたので、通信が切れると右いっぱいに押し付けていた。
@@ -56,10 +58,10 @@
  *    D8  : HC-SR04 前 ECHO  (PB0 / PCINT0)
  *    A0  : HC-SR04 後 TRIG  (デジタル出力として使用)
  *    D10 : HC-SR04 後 ECHO  (PB2 / PCINT2)
- *    D11 : RPM センサ入力   (PB3 / PCINT3)
- *          HOBBYWING のブラシレス用 RPM センサ。オープンドレイン出力なので
- *          INPUT_PULLUP で受ける。1 回転あたりのパルス数はモータの極対数で
- *          決まるため、Jetson 側 pulses_per_motor_rev を実測で合わせること。
+ *    D11 : 後輪センサ入力   (PB3 / PCINT3)
+ *          Grove の赤外線センサ (デジタル出力) の SIG。後輪の白い帯 6 本を数える。
+ *          INPUT_PULLUP で受ける。立ち上がりだけを数えるので、帯 1 本 = 1 カウント。
+ *          (2026-10-10 までは HOBBYWING のブラシレス用 RPM センサ)
  *    D12 : ステアリングサーボ 信号
  *    D13 : ESC 信号
  *    A4  : I2C SDA (VL53L0X x4)
@@ -80,7 +82,7 @@
 
 // ============================ 設定 ==================================
 
-#define FW_VERSION            0x0370   // v3.7 (舵の中立・左右の端を Jetson から設定して EEPROM に保存)
+#define FW_VERSION            0x0380   // v3.8 (後輪センサの短い点滅を除く・ブレーキだけの指令)
 
 // --- ピン定義 ---
 // ToF の XSHUT。配列の並びは TOF_* の index と一致させること。
@@ -139,6 +141,8 @@ static const uint16_t REVERSE_BRAKE_NO_RPM_MS = 1200;
 static const uint16_t REVERSE_BRAKE_MAX_MS = 2000;
 static const uint16_t REVERSE_STOPPED_MS   = 150;
 static const uint16_t REVERSE_NEUTRAL_MS   = 100;
+// これより短い点滅は数えない (仮の値)。3 m/s で白・黒が約 5 ms ずつなので、その半分より短くする
+static const uint16_t RPM_DEBOUNCE_US      = 2000;
 
 // HC-SR04 タイムアウト (往復) : 4m ≒ 23200us
 static const uint32_t SONAR_TIMEOUT_US = 23200UL;
@@ -157,6 +161,7 @@ static const uint8_t CMD_HEARTBEAT = 0x04;  // 任意カウンタ
 static const uint8_t CMD_PING      = 0x05;  // → VERSION と舵の設定を返信
 static const uint8_t CMD_STEER_CENTER = 0x06;  // 舵の中立 us (EEPROM に保存)
 static const uint8_t CMD_STEER_MIN    = 0x07;  // 舵の短い側の端 us (EEPROM に保存)
+static const uint8_t CMD_BRAKE_ONLY   = 0x09;  // v3.8: 1 = 負のスロットルを後退へ移らせない
 static const uint8_t CMD_STEER_MAX    = 0x08;  // 舵の長い側の端 us (EEPROM に保存)
 
 // Arduino → Jetson
@@ -254,6 +259,9 @@ static bool       sonar_r_ok      = false;  // 後方
 volatile uint32_t rpm_pulses = 0;
 static uint32_t   rpm_last_total = 0;
 static uint32_t   rpm_last_pulse_ms = 0;   // 最後にパルスを数えた時刻 (停止判定用)
+volatile uint32_t rpm_edge_us = 0;         // 直前に向きが変わった時刻
+volatile bool     rpm_level = false;       // 点滅を除いたあとの明るさ
+static bool       brake_only = false;      // 負のスロットルを後退へ移らせない
 static bool       rpm_seen = false;        // 起動してからパルスを見たか (センサの有無)
 static bool       rpm_ok = false;
 
@@ -287,6 +295,14 @@ static void sendFrame(uint8_t ch, uint16_t value) {
 
 // ============ PCINT0 (PB0=D8 前ECHO, PB2=D10 後ECHO, PB3=D11 RPM) =====
 
+// 続いた明るさを受け入れる。暗 → 明 に変わったら 1 本 (割り込みの中か、割り込みを止めて呼ぶ)
+static inline void acceptRpmLevel(bool level, uint32_t lasted_us) {
+  if (lasted_us >= RPM_DEBOUNCE_US && level != rpm_level) {
+    rpm_level = level;
+    if (level) rpm_pulses++;
+  }
+}
+
 ISR(PCINT0_vect) {
   uint8_t now_b = PINB;
   uint8_t changed = now_b ^ pinb_prev;
@@ -316,9 +332,12 @@ ISR(PCINT0_vect) {
     }
   }
 
-  // --- RPM (PB3) 立ち上がりのみカウント ---
-  if ((changed & (1 << PB3)) && (now_b & (1 << PB3))) {
-    rpm_pulses++;
+  // --- 後輪センサ (PB3) ---
+  // 明るさが変わったとき、直前の明るさが RPM_DEBOUNCE_US 以上続いていたものだけを本物とみなす
+  if (changed & (1 << PB3)) {
+    uint32_t t = micros();
+    acceptRpmLevel(!(now_b & (1 << PB3)), t - rpm_edge_us);
+    rpm_edge_us = t;
   }
 }
 
@@ -473,6 +492,7 @@ static uint16_t sequenceThrottle(uint16_t desired_us, uint32_t now) {
       uint32_t elapsed = now - esc_phase_start_ms;
       bool stopped = rpm_seen ? (now - rpm_last_pulse_ms >= REVERSE_STOPPED_MS)
                               : (elapsed >= REVERSE_BRAKE_NO_RPM_MS);
+      if (brake_only) return desired_us;     // ブレーキのまま保つ
       if ((elapsed >= REVERSE_BRAKE_MIN_MS && stopped) ||
           elapsed >= REVERSE_BRAKE_MAX_MS) {
         esc_phase = ESC_REV_NEUTRAL;
@@ -505,6 +525,7 @@ static void applyOutputs(uint32_t now) {
     out_steer_us    = steerCenter();
     esc_phase = ESC_NORMAL;
     esc_last_forward = true;
+    brake_only = false;
   } else {
     out_steer_us    = clampU16(cmd_steer_us, steer_min_us, steer_max_us);
     uint16_t th     = clampU16(cmd_throttle_us, THROTTLE_MIN_US, THROTTLE_MAX_US);
@@ -559,6 +580,10 @@ static void handleCommand(uint8_t cmd, uint16_t value, uint32_t now) {
       sendSteerConfig();
       break;
     // 舵の設定はフェイルセーフの計時 (last_cmd_ms) を更新しない
+    case CMD_BRAKE_ONLY:
+      brake_only = (value != 0);
+      break;
+
     case CMD_STEER_CENTER: setSteerValue(&steer_center_us, EE_ADDR_CENTER, value); break;
     case CMD_STEER_MIN:    setSteerValue(&steer_min_us,    EE_ADDR_MIN,    value); break;
     case CMD_STEER_MAX:    setSteerValue(&steer_max_us,    EE_ADDR_MAX,    value); break;
@@ -689,6 +714,7 @@ static void updateRpm(uint32_t now) {
   t_rpm = now;
 
   noInterrupts();
+  acceptRpmLevel(pinb_prev & (1 << PB3), micros() - rpm_edge_us);   // いま続いている明るさ (止まる直前の 1 本を遅らせない)
   uint32_t total = rpm_pulses;
   interrupts();
 

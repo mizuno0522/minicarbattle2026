@@ -169,6 +169,9 @@ def generate_launch_description():
         DeclareLaunchArgument('wheel_pulse_coast', default_value='false', description='true で惰行中は車輪のパルスが出ない'),
         DeclareLaunchArgument('rpm_model', default_value='false',
                               description='true で RPM センサなし (実機 10/10 夕): 前進スロットルを 0.16 で頭打ち、車輪の距離はスロットルからの見積もり'),
+        DeclareLaunchArgument('wheel_sensor', default_value='ideal',
+                              description='車輪速のセンサ: ideal (連続値) / rear_ir (後輪の白い帯 6 本を数える。rpm_model:=false のとき)'),
+        DeclareLaunchArgument('wheel_fault', default_value='', description='rear_ir の故障の模擬: dead@秒 / third@秒 / chatter'),
         DeclareLaunchArgument('throttle_map', default_value='linear',
                               description='linear (既定) / real (実機 10/10 の床の実測の式で速度が決まる)'),
         # rpm_model のスロットル上限と、throttle_map:=real の実際の速度の式 (real_*)・見積もりの式 (rpm_model_fwd_*)
@@ -231,6 +234,8 @@ def generate_launch_description():
                                       'throttle_deadband_fwd': ParameterValue(LaunchConfiguration('throttle_deadband_fwd'), value_type=float),
                                       'wheel_pulse_coast': ParameterValue(LaunchConfiguration('wheel_pulse_coast'), value_type=bool),
                                       'rpm_model': ParameterValue(LaunchConfiguration('rpm_model'), value_type=bool),
+                                      'wheel_sensor': LaunchConfiguration('wheel_sensor'),
+                                      'wheel_fault': ParameterValue(LaunchConfiguration('wheel_fault'), value_type=str),
                                       'throttle_map': LaunchConfiguration('throttle_map'),
                                       'lidar_latency_s': ParameterValue(LaunchConfiguration('lidar_latency_s'), value_type=float),
                                       'scan_topic': LaunchConfiguration('scan_topic'),

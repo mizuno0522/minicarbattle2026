@@ -40,6 +40,7 @@ import numpy as np
 
 import rclpy
 import minicar_common.rclpy_lean  # noqa: F401  QoS イベントを作らない (rclpy の CPU 対策)
+from minicar_common.rear_wheel_tracker import RearWheelTracker, WheelStopGuard
 from minicar_common.wheel_speed_model import ThrottleSpeedModel
 from rclpy.node import Node
 from rclpy.qos import (QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy,
@@ -119,6 +120,14 @@ class VehicleSim(Node):
         #   (前進 v=10*(thr-0.075)、後退 v=1.5*(|thr|-0.08)、一次遅れ 0.3 s) を出す。壁で止まっても見積もりは進む
         #   throttle_map: linear (既定、スロットル x max_speed_mps) / real (実機 10/10 の床の実測と同じ式で目標速度を決める)
         self.declare_parameter('rpm_model', False)
+        # 車輪速のセンサ (rpm_model が False のとき)。ideal = 従来の連続値、rear_ir = 後輪の白い帯 6 本を数える赤外線センサ。
+        #   rear_ir は駆動しない右の後輪の回転を 1 本 (約 30 mm) ずつ数え、arduino_bridge.py と同じ RearWheelTracker に通す。
+        #   スロットルの上限は rpm_model_max_throttle を使う。帯の間隔には ±15% のむらを付ける
+        self.declare_parameter('wheel_sensor', 'ideal')
+        self.declare_parameter('rear_wheel_y_m', -0.07)            # 模擬する車輪の本当の横位置 (左が正)
+        self.declare_parameter('wheel_lateral_offset_m', -0.07)    # 計算側が思っている横位置 (hw_params と同じ)
+        # 故障の模擬: '' / dead@秒 (数えなくなる) / third@秒 (3 本に 1 本) / chatter (止まっている間、毎秒 60 本数える)
+        self.declare_parameter('wheel_fault', '')
         self.declare_parameter('rpm_model_max_throttle', 0.16)
         self.declare_parameter('throttle_map', 'linear')
         # throttle_map: real のときの車の実際の速度 v = gain * (thr - offset)、上限 real_v_max。
@@ -403,6 +412,20 @@ class VehicleSim(Node):
         self.pulse_coast = bool(p('wheel_pulse_coast').value)
         self.rpm_model = bool(p('rpm_model').value)
         self.rpm_model_max_thr = float(p('rpm_model_max_throttle').value)
+        self.rear_ir = str(p('wheel_sensor').value) == 'rear_ir' and not self.rpm_model
+        self.wheel_y = float(p('wheel_lateral_offset_m').value)
+        self.wheel_y_true = float(p('rear_wheel_y_m').value)
+        _wf = str(p('wheel_fault').value).split('@')
+        self.wheel_fault, self.wheel_fault_t = _wf[0], float(_wf[1]) if len(_wf) > 1 else 0.0
+        if self.rear_ir:
+            circ = math.pi * 0.0572
+            gaps = np.array([1.10, 0.88, 1.05, 0.93, 1.15, 0.89]); gaps *= circ / gaps.sum()
+            self.rng_chatter = np.random.default_rng(7)
+            self._band_edges, self._band_circ = np.cumsum(gaps), circ
+            self._band_s, self._band_n, self._band_third = 0.013, 0, 0
+            self._rear = RearWheelTracker(circ / 6, lateral_offset_m=self.wheel_y)
+            self._rear_dt, self._rear_v, self._rear_thr = 0.0, 0.0, 0.0
+            self._guard, self._guard_out = WheelStopGuard(), None
         self.throttle_map = str(p('throttle_map').value)
         self.real_map = tuple(float(p(k).value) for k in ('real_fwd_gain', 'real_fwd_offset', 'real_v_max'))
         _ct = [float(v) for v in p('real_fwd_curve_thr').value]; _cv = [float(v) for v in p('real_fwd_curve_v').value]
@@ -819,10 +842,34 @@ class VehicleSim(Node):
         self.cmd_steer = msg.steer_norm
         self.armed = not msg.disarm
 
+    def _count_bands(self, ds, thr, dt):
+        """後輪が ds [m] 転がる間に、センサの前を通った白い帯の本数を足す"""
+        def count(s):
+            turns = math.floor(s / self._band_circ)
+            return turns * 6 + int(np.searchsorted(self._band_edges, s - turns * self._band_circ, side='right'))
+        n0 = count(self._band_s)
+        self._band_s += ds
+        n = abs(count(self._band_s) - n0)
+        if self.wheel_fault == 'dead' and self.sim_time >= self.wheel_fault_t:
+            n = 0
+        elif self.wheel_fault == 'third' and self.sim_time >= self.wheel_fault_t:
+            self._band_third += n
+            n = self._band_third // 3
+            self._band_third -= 3 * n
+        elif self.wheel_fault == 'chatter' and abs(self.v) < 0.02 and self.rng_chatter.random() < 60.0 * dt:
+            n += 1
+        self._band_n += n
+        self._rear_dt += dt
+        self._rear_thr = thr
+
     def cb_reset(self, msg: Bool):
         if msg.data:
             self.distance = 0.0
             self.sim_time = 0.0
+            if self.rear_ir:
+                self._rear.reset()
+                self._guard.reset()
+                self._guard_out = None
             # 配信スケジュールも一緒に戻す。これを忘れると sim_time だけが
             # 巻き戻り、publish_odom の間引き判定
             #   sim_time - _t_odom_pub < odom_period
@@ -1294,8 +1341,10 @@ class VehicleSim(Node):
             self.cmd_throttle = 0.0
             self.get_logger().warn(f'指令が {self.cmd_timeout:.1f} s 来ない: スロットルを 0 に (失効)')
         thr_eff = self.cmd_throttle
-        if self.rpm_model:
+        if self.rpm_model or self.rear_ir:
             thr_eff = min(thr_eff, self.rpm_model_max_thr)
+        if self.rear_ir and self._guard_out is not None:
+            thr_eff = self._guard_out[0]      # アクセルを切っている (WheelStopGuard)
         # arduino_bridge.py の rpm_model と同じ式 (実機 10/10 の床の実測)
         thr_real = thr_eff if self.armed else 0.0
         if thr_real > 0.0:
@@ -1338,6 +1387,8 @@ class VehicleSim(Node):
         self.distance += abs(ds_ground)
         if self.rpm_model:
             ds_wheel = self._model_v * dt          # パルスは無い。スロットルからの見積もりだけ
+        if self.rear_ir:
+            self._count_bands(0.0 if stuck else ds_ground - self.yaw_rate * self.wheel_y_true * dt, thr_real, dt)
         self._ds_wheel_pending += ds_wheel       # 配信までの全ステップを足す
         self._gimmick = gim
         self._slip = slip
@@ -1635,6 +1686,16 @@ class VehicleSim(Node):
 
         ds = self._ds_wheel_pending
         self._ds_wheel_pending = 0.0
+        if self.rear_ir:
+            n, dt = self._band_n, self._rear_dt
+            ds = self._rear.step(n, self._rear_thr, self.yaw_rate + self.gyro_bias, dt,
+                                 self._guard_out is not None and self._guard_out[1])
+            self._band_n, self._rear_dt, self._rear_v = 0, 0.0, self._rear.v
+            old = self._guard.state
+            out = self._guard.step(n, min(self.cmd_throttle, self.rpm_model_max_thr) if self.armed else 0.0, self._rear, dt)
+            self._guard_out = out if self._guard.state != self._guard.OK else None
+            if self._guard.state != old:
+                self.get_logger().warn(f'後輪センサ: {old} → {self._guard.state} (t={self.sim_time:.1f}, v={self.v:.2f})')
         m = Float32()
         if self.pulse_coast and abs(self.cmd_throttle) < 0.05:
             ds = 0.0                                   # 惰行中はパルスが出ない (実機の疑い)
@@ -1656,6 +1717,9 @@ class VehicleSim(Node):
             st.wheel_speed_mps = float(self.v * (1.0 - slip))      # 制動中は車輪が遅くなる
         else:
             st.wheel_speed_mps = float(self.v / max(1e-6, 1.0 - slip))
+        if self.rear_ir:
+            st.wheel_speed_mps = float(self._rear_v)
+            st.rpm_ok = self._guard.state != self._guard.FAULT
         st.wheel_speed_mps *= self.wheel_scale
         st.link_hz = 60.0
         self.pub_status.publish(st)
