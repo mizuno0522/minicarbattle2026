@@ -68,8 +68,12 @@ ros2 launch minicar_sim sim.launch.py use_lidar:=true use_camera:=true camera_ba
 ```bash
 ros2 launch minicar_sim sim.launch.py use_lidar:=true use_camera:=true camera_backend:=unity \
      venue:=$HOME/venue.ply car:=b787 rival_car:=ae86 rival2_car:=rx7
-UNITY_ARGS="-gsply $HOME/venue.ply -owncar b787" ./unity/race3.sh      # レースのスクリプトでは UNITY_ARGS で渡す
+UNITY_ARGS="-force-vulkan -gsply $HOME/venue.ply -owncar b787" ./unity/race3.sh      # レースのスクリプトでは UNITY_ARGS で渡す
 ```
+
+**Linux で立体の会場を描くには Vulkan が要る。** プレイヤーは既定では OpenGL Core で起動し、OpenGL では会場を描けない。
+`venue:=` を付けた launch は `-force-vulkan` を自動で渡す。`UNITY_ARGS` やプレイヤーの直接起動では、自分で付ける。
+付け忘れるとログに `[GsVenue] OpenGLCore では描けない` と出て、従来の見た目で動く。会場なしは従来どおり OpenGL。
 
 | launch 引数 | Unity の引数 | 内容 |
 |---|---|---|

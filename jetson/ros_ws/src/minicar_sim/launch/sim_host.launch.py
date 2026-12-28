@@ -26,14 +26,34 @@ vehicle_stack.launch.py を両方 include している)。
 """
 
 import os
+import sys
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, ExecuteProcess
 from launch.conditions import IfCondition
+from launch.substitution import Substitution
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, PythonExpression
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
+
+
+class VenueGfxArg(Substitution):
+    """venue:= のとき、Linux では Vulkan で起動させる (-force-vulkan)。
+
+    Linux のプレイヤーは何も指定しないと OpenGL Core で起動し、立体の会場 (GaussianSplatting の compute) が描けない (docs/unity_sim.md)。
+    会場なしは従来どおり (OpenGL) にして、センサ画像と速さを変えない。
+    """
+
+    def __init__(self, venue):
+        super().__init__()
+        self._venue = venue
+
+    def describe(self):
+        return 'VenueGfxArg()'
+
+    def perform(self, context):
+        return '-force-vulkan' if context.perform_substitution(self._venue) and sys.platform.startswith('linux') else ''
 
 
 def generate_launch_description():
@@ -272,6 +292,7 @@ def generate_launch_description():
         ExecuteProcess(
             cmd=[unity_player, '-rosip', '127.0.0.1', '-rosport', '10000',
                  '-gsply', LaunchConfiguration('venue'), '-gschase', LaunchConfiguration('venue_chase'),
+                 VenueGfxArg(LaunchConfiguration('venue')),
                  '-owncar', LaunchConfiguration('car'), '-rivalcar', LaunchConfiguration('rival_car'),
                  '-rival2car', LaunchConfiguration('rival2_car'), '-sound', LaunchConfiguration('sound'),
                  '-logFile', os.path.expanduser('~/.ros/log/minicar_unity_player.log')],
