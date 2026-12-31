@@ -140,6 +140,7 @@ def generate_launch_description():
                               description='速度上限 [m/s] の一括上書き (race.launch と同じ。空なら yaml のまま)'),
         DeclareLaunchArgument('use_mag', default_value='true',
                               description='false で地磁気を向きの補正に使わない (実機の既定は false)'),
+        DeclareLaunchArgument('wheel_sensor', default_value='ideal', description='sim_host の wheel_sensor と揃えること'),
         DeclareLaunchArgument('rpm_model', default_value='false',
                               description='true で RPM センサなしの実機と同じ融合の設定 (stall_flag・zero_wheel_stop_s 1.0)。'
                                           'sim_host の rpm_model と揃えること'),
@@ -325,13 +326,14 @@ def _tunable_nodes(context):
         arb_over['traction_control'] = flag('traction_control', 'true')
     rf = cfg.get('route_file', '').strip()      # 空なら planning.yaml / profile の値
     rpm_model = flag('rpm_model', 'false')
+    rear_ir = cfg.get('wheel_sensor', '').strip() == 'rear_ir'
     fus_over = {'use_magnetometer': flag('use_mag', 'true'),
                 'use_accel_speed': flag('use_accel_speed', 'true'),
                 'reloc_enable': flag('reloc_enable', 'true'),
                 'stall_flag': rpm_model,
                 # RViz2 の車・点群・格子を LiDAR で直した位置に描く (odometry_node の積算だけだと走るほど壁とずれて見える)
                 'publish_tf': not flag('truth_topics', 'false'),
-                'zero_wheel_stop_s': 1.0 if rpm_model else 0.0}
+                'zero_wheel_stop_s': 1.0 if rpm_model or rear_ir else 0.0}
     for arg in ('map_wall_tol_m', 'scan_latency_s', 'health_age_grace_s', 'wheel_speed_window_s', 'match_front_far_m', 'match_along_min_gain', 'match_along_search_m', 'front_along_gain', 'wheel_scale_learn_gain', 'obs_spin_max_s', 'obs_min_ratio_nowheel', 'obs_match_gain'):
         if cfg.get(arg, '').strip():
             fus_over[arg] = float(cfg[arg])

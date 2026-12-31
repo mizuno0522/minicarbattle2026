@@ -9,12 +9,12 @@
 決勝ラウンド (3分レース + 駐車チャレンジ):
     ros2 launch minicar_bringup race.launch.py mode:=final start_lane:=2
 
-★ 2026-10-10 夕〜 実機のセンサは LiDAR と IMU だけ (ToF・超音波・カメラ・RPM センサは外した)。
-   既定をそれに合わせてある: use_camera:=false / rpm_model:=true、距離センサは hw_params.yaml の ranges_off。
-   速度は スロットルからの見積もり + IMU の加速度、位置は LiDAR の地図照合で締める。
-   rpm_model の間はスロットルを 0.16 (約 0.85 m/s) で頭打ちにする (見積もりを較正した範囲)。
-   センサを積み直したら:
-    ros2 launch minicar_bringup race.launch.py use_camera:=true rpm_model:=false
+★ これから作る車のセンサは LiDAR・IMU・後輪センサ (右の後輪の白い帯 6 本を赤外線センサで数える、Nano の D11)。
+   rpm_model:=false (既定) で後輪センサを使う。後輪が回っていないのにアクセルが開き続けるときは、アクセルを切る。
+   付いていないと走らない (1 本も数えられず、故障とみて止まる)。
+   はじめから見積もりだけで走るとき (11/8 までの車と同じ):
+    ros2 launch minicar_bringup race.launch.py rpm_model:=true
+   どちらでもスロットルの上限は v_max から決める。カメラは use_camera:=true、距離センサは hw_params.yaml の ranges_off。
 
 反応制御だけの従来構成に戻す (フュージョンとプランナを止める。切り分け用):
     ros2 launch minicar_bringup race.launch.py use_fusion:=false
@@ -115,9 +115,9 @@ def generate_launch_description():
         #    実機では使わない。使うなら IMU をモータから離し、ハードアイアン補正の成立条件を直してから
         DeclareLaunchArgument('use_mag', default_value='false',
                               description='地磁気を向きの補正に使う (実機の既定は使わない)'),
-        DeclareLaunchArgument('rpm_model', default_value='true',
-                              description='RPM センサなし (既定): スロットルから車輪速を見積もる + LiDAR でスタック判定。'
-                                          'RPM センサを積んだら false'),
+        DeclareLaunchArgument('rpm_model', default_value='false',
+                              description='false (既定): 後輪センサで数える。'
+                                          'true: センサを使わず、スロットルから車輪速を見積もる'),
         DeclareLaunchArgument('rpm_model_kind', default_value='lag', description='見積もりの式: lag (2026-10-10〜の一次遅れ) / esc (2026-10-12 の録画から取り出した車の式)'),
         DeclareLaunchArgument('rpm_model_fwd_offset', default_value='0.045', description='見積もりの式の切片 (hw_params と同じ 0.045 が既定。11/7: 実機 10/29 の定常は 12×(thr−0.060))'),
         DeclareLaunchArgument('rpm_model_esc_gain', default_value='0.0', description='esc の見積もりの傾き (0 = 既定 10.5、sim の車と同じにするなら 12.0)'),
@@ -180,7 +180,7 @@ def generate_launch_description():
 
         LogInfo(msg=['起動モード: ', mode, ' / スタートレーン: ', start_lane,
                      ' / LiDAR: ', use_lidar, ' / カメラ: ', LaunchConfiguration('use_camera'),
-                     ' / RPM なし: ', LaunchConfiguration('rpm_model'), ' / フュージョン: ', use_fusion,
+                     ' / 車輪速は見積もりだけ: ', LaunchConfiguration('rpm_model'), ' / フュージョン: ', use_fusion,
                      ' / MPPI: ', use_mppi, '(空=yaml) / v_max: ', v_max,
                      '(空=yaml) / 録画: ', record]),
 
@@ -231,7 +231,7 @@ def generate_launch_description():
         # ローカル占有格子を作る。スキャンマッチングは LiDAR がある時だけ。
         include(fus, 'fusion.launch.py',
                 {'use_scan_matching': PythonExpression(["'", use_lidar, "' if '", LaunchConfiguration('scan_match'), "' == 'true' else 'false'"]),
-                 'stall_flag': LaunchConfiguration('rpm_model'),
+                 'stall_flag': LaunchConfiguration('rpm_model'),   # 見積もりは止められたことが分からないので LiDAR で見る。後輪センサなら要らない
                  'use_accel_speed': LaunchConfiguration('use_accel_speed'),
                  'use_magnetometer': LaunchConfiguration('use_mag'),
                  'map_wall_tol_m': LaunchConfiguration('map_wall_tol_m'),
@@ -245,11 +245,11 @@ def generate_launch_description():
                  'health_age_grace_s': '0.17',
                  'use_keepout_areas': LaunchConfiguration('use_keepout_areas'),
                  'reloc_enable': LaunchConfiguration('reloc_enable'),
-                 'zero_wheel_stop_s': PythonExpression(["'1.0' if '", LaunchConfiguration('rpm_model'), "' == 'true' else '0.0'"]),
+                 'zero_wheel_stop_s': '1.0',
                  'stall_check': 'false',             # ★ 2026-10-10 無効化: 待機中に立った「止められている」が直線で解除されず、車輪速 0 のまま急加速した
                  # ✎ 2026-11-07 夜 (なぜ 5 回): 0.3 s の移動平均は RPM センサ (1 パルス 3 cm) 用。10/10 にセンサを外して車輪速は
                  #   スロットルからの見積もり (なめらか) になったのに窓が残り、融合の速度が 0.10〜0.20 s 遅れていた (sim 段 3 で
-                 #   強制ブレーキ・角の手前の減速の遅れ)。rpm_model (センサなし) なら窓を使わない
+                 #   強制ブレーキ・角の手前の減速の遅れ)。後輪センサ (1 本 3 cm) は 0.3 s の平均が要る
                  'wheel_speed_window_s': PythonExpression(["'0.0' if '", LaunchConfiguration('rpm_model'), "' == 'true' else '0.3'"]),
                  'profile': LaunchConfiguration('profile')},
                 condition=IfCondition(use_fusion)),

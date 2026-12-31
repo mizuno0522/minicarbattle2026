@@ -153,6 +153,8 @@ class RecoveryController(ControllerBase):
         # ④ 後退中のストール見張り: 後退を始めて 0.3 s 後から、|v| < 0.05 m/s がこの秒数続いたら
         #    後退を打ち切って MPPI へ (壁や車に押し付けたまま駆動しない。モーター保護)。0 で無効
         self.declare_parameter('back_stall_s', 0.0)
+        #    実機の Nano は後退の前に 1.2 秒ブレーキを掛けるので、実機の設定では動き出すまで待ってから見張る
+        self.declare_parameter('back_stall_from_s', 0.3)
         # ⑤ 下がった距離を /odom と /fusion/odom の速さの大きい方で数える (✎ 2026-10-29 実機)。回転センサの無い実機の
         #    /odom はスロットルからの見積もりで、後退は実際の 1/2〜1/3 (-0.25 に対し実 -0.8 m/s、LiDAR の正面距離で確認) と
         #    出て、0.6〜1.0 m の目標で 1.2〜2.4 m 下がっていた
@@ -211,6 +213,7 @@ class RecoveryController(ControllerBase):
         self.declare_parameter('rear_diag_angle_deg', 35.0)
         self._diag_ang = math.radians(float(p('rear_diag_angle_deg').value))
         self.back_stall = float(p('back_stall_s').value)
+        self.back_stall_from = float(p('back_stall_from_s').value)
         self.back_count_fusion = bool(p('back_count_fusion').value)
         self.back_count_lidar = bool(p('back_count_lidar').value)
         self._scan_fwd = None             # (時刻, 前方 ±45 度の距離, cos)
@@ -569,7 +572,7 @@ class RecoveryController(ControllerBase):
                 rear_blocked = True
             t_max = max(self.sb_max, self.sb_target / max(0.1, abs(self.back_speed)) + 0.4)
             stalled = False
-            if self.back_stall > 0.0 and t > 0.3:
+            if self.back_stall > 0.0 and t > self.back_stall_from:
                 if abs(self.speed) < 0.05:
                     self._still_since = self._still_since or now
                     stalled = now - self._still_since >= self.back_stall

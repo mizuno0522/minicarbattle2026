@@ -71,6 +71,8 @@ HOST_ARGS = {
     'lidar_mount_y_m': '0.0',
     'lidar_mount_yaw_rad': '0.0',
     'rpm_model': 'false',
+    'wheel_sensor': 'ideal',
+    'wheel_fault': '',
     'throttle_map': 'linear',
     'lidar_latency_s': '0.0',
     # LiDAR は実車と同じ RPLIDAR A1M8 (7.2 Hz・全周・1 周のあいだの動きで歪む)。/scan_a1 → scan_deskew.py → /scan
@@ -118,6 +120,7 @@ VEHICLE_ARGS = {
     'v_max': '',
     'use_mag': 'true',
     'rpm_model': 'false',
+    'wheel_sensor': 'ideal',
     'use_accel_speed': 'true',
     'reloc_enable': 'true',
     'lap_length_m': '28.3',

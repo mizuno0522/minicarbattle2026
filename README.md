@@ -51,9 +51,9 @@ minicarbattle2026/
 | 前後測距 | HC-SR04 超音波 × 2 | Arduino 前 D7/D8・後 A0/D10 |
 | 近接測距 | **VL53L1X × 4** (前45°×2 / 横90°×2) | Arduino I2C (0x30〜0x33) |
 | 姿勢 | MPU-9250 (地磁気内蔵) | **Jetson I2C 直結** (0x68) |
-| 車輪速 | HOBBYWING RPMセンサ (ブラシレス用) | Arduino D11 |
+| 車輪速 | Grove 赤外線センサ (駆動しない後輪の白い帯 6 本を数える) | Arduino D11 |
 
-カメラと IMU は Jetson へ直結、測距と RPM は Arduino Nano 経由で
+カメラと IMU は Jetson へ直結、測距と後輪センサは Arduino Nano 経由で
 USB シリアル (`/dev/ttyUSB0`) から Jetson へ入る。
 
 > **車両規定**: 全長470mm × 全幅220mm × 全高300mm 以内
