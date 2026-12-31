@@ -47,6 +47,11 @@ def generate_launch_description():
                               description='測距がこの秒数より古いときだけ健全度を下げて減速する。A1M8 は正常でも次のスキャンまで 0.14 s 空くので 0.17'),
         DeclareLaunchArgument('scan_latency_s', default_value='0.0',
                               description='スキャンが姿勢より古いぶん [s] (地図の壁の印だけ補正。実機 0.11)'),
+        DeclareLaunchArgument('grid_motion_comp', default_value='false', description='LiDAR の点を測った時の車の位置から今の位置へずらす (12/31、実車は未走行)'),
+        DeclareLaunchArgument('pose_confirm', default_value='false', description='位置が怪しいかを、確かめてから進んだ距離で決めて /fusion/pose_sure に出す (12/31)'),
+        DeclareLaunchArgument('pose_speed_err', default_value='0.14', description='速さの見積もりの誤差 (回転センサなし 0.14、後輪センサは実測値。12/31)'),
+        DeclareLaunchArgument('match_rate_hz', default_value='5.0', description='地図照合の回数 [回/秒]。8.0 で A1M8 の 1 回転ごと (12/31)'),
+        DeclareLaunchArgument('oncoming_detect', default_value='false', description='向かってくる車を /fusion/oncoming に出す (決勝用、12/31)'),
         DeclareLaunchArgument('match_front_far_m', default_value='0.0'),
         DeclareLaunchArgument('match_along_min_gain', default_value='0.0'),
         DeclareLaunchArgument('front_along_gain', default_value='0.0',
@@ -80,6 +85,16 @@ def generate_launch_description():
                               LaunchConfiguration('health_age_grace_s'), value_type=float),
                           'scan_latency_s': ParameterValue(
                               LaunchConfiguration('scan_latency_s'), value_type=float),
+                          'grid_motion_comp': ParameterValue(
+                              LaunchConfiguration('grid_motion_comp'), value_type=bool),
+                          'match_rate_hz': ParameterValue(
+                              LaunchConfiguration('match_rate_hz'), value_type=float),
+                          'oncoming_detect': ParameterValue(
+                              LaunchConfiguration('oncoming_detect'), value_type=bool),
+                          'pose_confirm': ParameterValue(
+                              LaunchConfiguration('pose_confirm'), value_type=bool),
+                          'pose_speed_err': ParameterValue(
+                              LaunchConfiguration('pose_speed_err'), value_type=float),
                           'obs_match_gain': ParameterValue(
                               LaunchConfiguration('obs_match_gain'), value_type=float),
                           'match_along_min_gain': ParameterValue(

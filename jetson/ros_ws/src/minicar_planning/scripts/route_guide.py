@@ -35,12 +35,14 @@ import rclpy
 import minicar_common.rclpy_lean  # noqa: F401  QoS イベントを作らない (rclpy の CPU 対策)
 from rclpy.node import Node
 
-from nav_msgs.msg import Odometry, Path
+from nav_msgs.msg import Odometry, OccupancyGrid, Path
 from geometry_msgs.msg import PoseStamped
 from ament_index_python.packages import get_package_share_directory
 
 from std_msgs.msg import Int8
 from minicar_msgs.msg import PlanStatus, ArrowSign, RaceStatus
+
+from opening_select import OpeningSelect
 
 
 def route_turn_curvature(waypoints, window_m=1.0, step_m=0.02):
@@ -88,6 +90,7 @@ class RouteGuide(Node):
         d('route_file', 'route.yaml')
         d('route_name', 'shortcut')       # shortcut / outer
         d('preview_m', 2.5)               # 参照として出す前方距離
+        d('far_preview_m', 0.0)           # 0 より大きければ、この長さの参照線を /route/reference_far にも出す (MPPI の line_sight 用、12/31)
         d('sample_step_m', 0.15)
         d('odom_topic', '/odom')
         d('fallback_odom_topic', '/fusion/odom')
@@ -129,12 +132,21 @@ class RouteGuide(Node):
         d('zone_decel', 4.0)
         # 曲がれない経路では起動しない (✎ 2026-10-29)。outer (L2 西端の右 1.99 1/m) を v 2.0 で出して北東・西端で壁に
         # 当たり続け、車が壊れかけた。0 で検査しない (sim の既定)。実機は vehicle_m05real.yaml で入れる
+        # 近道の開口に止まった車がいるとき: 寄せて抜ける線 → だめなら外周へ回る (✎ 2026-12-27)。opening_outer が空で無効
+        d('opening_outer', '')            # 塞がっていたときに回る線 (外周)
+        d('opening_routes', '')           # 開口の中で寄せた線 (カンマ区切り、無くてもよい)
+        d('opening_point', '6.86,3.3')    # 本線が開口を通る点 (地図の座標)
+        d('opening_box', '5.7,2.65,8.0,4.2')   # 止まった車を探す範囲
+        d('opening_need_m', 0.15)         # 車体と相手のすき間がこれ未満の線は使わない。0.10 は計算で 1/6 本当たった
+        d('opening_look_m', 3.2)          # 開口のこれだけ手前から見る
+        d('opening_commit_m', 0.7)        # これより近づいたら線を変えない (外周との分かれ目は開口の約 0.6 m 手前)
         d('max_route_curvature_1pm', 0.0)
         d('route_curvature_window_m', 1.0)
 
         p = self.get_parameter
         self.rate = float(p('rate_hz').value)
         self.preview = float(p('preview_m').value)
+        self.far = float(p('far_preview_m').value)
         self.step = float(p('sample_step_m').value)
         self.lost_dist = float(p('lost_distance_m').value)
         self.timeout = float(p('odom_timeout_s').value)
@@ -181,6 +193,39 @@ class RouteGuide(Node):
         self.arrow_stable = (0, -1e9)   # 直近の矢印確定 (向き, 時刻)。票が同数のときに使う
         self.is_final = False
 
+        # 近道の開口
+        self.op = None
+        self.op_track = None              # 本線の代わりに使っている線
+        out = str(p('opening_outer').value)
+        if out:
+            names = [n.strip() for n in str(p('opening_routes').value).split(',') if n.strip()]
+            for n in names + [out]:
+                if n not in data:
+                    raise RuntimeError(f"opening のルート '{n}' が {path} にありません")
+                why = check_route_curvature(data[n]['waypoints'], float(p('max_route_curvature_1pm').value),
+                                            float(p('route_curvature_window_m').value))
+                if why:
+                    raise RuntimeError(f"route '{n}': {why}")
+            self.op_look = float(p('opening_look_m').value)
+            self.op_commit = float(p('opening_commit_m').value)
+            pt = [float(v) for v in str(p('opening_point').value).split(',')]
+            self.op = OpeningSelect(tuple(float(v) for v in str(p('opening_box').value).split(',')),
+                                    need_m=float(p('opening_need_m').value))
+            self.op_tracks = {}
+            for n in [name] + names + [out]:
+                tr = self.main if n == name else self._make_track(n, data[n]['waypoints'])
+                if tr is not self.main:
+                    tr['map_s'] = self._map_to_main(tr)
+                    if tr['map_s'] is None:
+                        raise RuntimeError(f"opening のルート '{n}' が本線と重ならない")
+                self.op_tracks[n] = tr
+                if n != out:
+                    tr['s_open'] = float(tr['cum'][int(np.argmin(np.hypot(tr['route'][:, 0] - pt[0], (tr['route'][:, 1] - pt[1]) * 3.0)))])
+                    self.op.add_line(n, [self._point_at(tr['s_open'] + v, tr) for v in np.arange(-1.0, 1.0, 0.1)])
+            self.op_outer = out
+            self.op_grid = None
+            self.create_subscription(OccupancyGrid, '/fusion/local_map', self.cb_grid, 1)
+
         self.x = self.y = self.yaw = 0.0
         self.t_odom = 0.0
         self._primary = False
@@ -214,6 +259,7 @@ class RouteGuide(Node):
                 f"その手前 {self.arrow_window:.1f} m の検出で決める")
 
         self.pub_ref = self.create_publisher(Path, '/route/reference', 1)
+        self.pub_far = self.create_publisher(Path, '/route/reference_far', 1) if self.far > 0.0 else None
         self.pub_status = self.create_publisher(PlanStatus, '/route/status', 10)
 
         self.create_timer(1.0 / self.rate, self.update)
@@ -290,7 +336,7 @@ class RouteGuide(Node):
         # 限った探索をやめて全域から取り直す。窓 (±search_window_m) のままだと
         # 飛ぶ前の誤った弧長の近くに吸着し続ける
         if math.hypot(x - self.x, y - self.y) > self.jump_reset:
-            for tr in (self.main, self.alt):
+            for tr in (self.main, self.alt, self.op_track):
                 if tr is not None:
                     tr['s_prev'] = None
         self.x, self.y = x, y
@@ -365,6 +411,52 @@ class RouteGuide(Node):
             self.get_logger().warn(
                 f"狭い道の入り直し: {'左の車線 (分岐)' if msg.data > 0 else '右の車線 (本線)'} へ乗り換える")
 
+    def cb_grid(self, msg):
+        """地図の壁ではない点 (100) だけを、地図の座標にして渡す。同じ走査の作り直しは 1 回と数える"""
+        m = np.asarray(msg.data, dtype=np.int8).reshape(msg.info.height, msg.info.width)
+        if self.op_grid is not None and np.array_equal(m, self.op_grid):
+            return
+        self.op_grid = m
+        j, i = np.nonzero(m == 100)
+        r = msg.info.resolution
+        px = msg.info.origin.position.x + (i + 0.5) * r
+        py = msg.info.origin.position.y + (j + 0.5) * r
+        c, s = math.cos(self.yaw), math.sin(self.yaw)
+        self.op.observe(self._now(), np.c_[self.x + px * c - py * s, self.y + px * s + py * c],
+                        (self.x, self.y))
+
+    def _opening_choose(self):
+        """開口の前で線を選ぶ。本線のままなら None、代わりの線なら (ルート, 弧長, 距離, 方位)"""
+        tr = self.op_track or self.main
+        s, dist, psi = self._nearest(tr)
+        so = self.main['s_open']
+        if self.op_track is not None:
+            sm = self._progress(tr, s) * self.total
+            past = (sm - so + self.total * 0.5) % self.total - self.total * 0.5
+            self.main['s_prev'] = sm
+            if past > 0.3:                             # 開口 (か外周の寄り道) を過ぎて、本線に重なったら戻る
+                sn, dn, pn = self._nearest(self.main)
+                if dn < 0.15:
+                    self.op_track = None
+                    self.op.reset()
+                    self.get_logger().info(f"開口を過ぎた: 本線 '{self.main['name']}' に戻る")
+                    return None
+        if tr['name'] != self.op_outer:
+            rem = (tr['s_open'] - s) % tr['total']
+            if self.op_commit < rem < self.op_look:
+                n, gaps = self.op.choose(tr['name'])
+                n = n or self.op_outer
+                if n != tr['name']:
+                    self.get_logger().warn(f"開口に止まった車: '{n}' へ (開口まで {rem:.1f} m、すき間 "
+                                           + ' / '.join(f'{k} {v:.2f}' for k, v in gaps.items()) + ')')
+                    new = self.op_tracks[n]
+                    new['s_prev'] = None
+                    self.op_track = None if new is self.main else new
+                    if self.op_track is None:
+                        return None
+                    s, dist, psi = self._nearest(new)
+        return None if self.op_track is None else (self.op_track, s, dist, psi)
+
     def cb_race(self, msg):
         self.is_final = (msg.mode == RaceStatus.MODE_FINAL)
 
@@ -427,6 +519,10 @@ class RouteGuide(Node):
 
     def _choose(self):
         """本線と代わりのルートのどちらに乗るか決め、(ルート, 弧長, 距離, 方位) を返す。"""
+        if self.op is not None:
+            o = self._opening_choose()
+            if o is not None:
+                return o
         s, dist, psi = self._nearest(self.main)
         if self.arrow is not None and self.active is self.main and self._arrow_decide(s):
             sb, db, pb = self._nearest(self.arrow)
@@ -494,6 +590,18 @@ class RouteGuide(Node):
             ps.pose.orientation.w = 1.0
             path.poses.append(ps)
         self.pub_ref.publish(path)
+        if self.pub_far is not None:
+            far = Path()
+            far.header = st.header
+            for k in range(int(math.ceil(self.far / self.step)) + 1):
+                gx, gy = self._point_at(s0 + k * self.step, tr)
+                ps = PoseStamped()
+                ps.header = st.header
+                ps.pose.position.x = (gx - self.x) * c - (gy - self.y) * sn
+                ps.pose.position.y = (gx - self.x) * sn + (gy - self.y) * c
+                ps.pose.orientation.w = 1.0
+                far.poses.append(ps)
+            self.pub_far.publish(far)
 
         # --- 状態 ---
         head_err = math.atan2(math.sin(psi - self.yaw), math.cos(psi - self.yaw))

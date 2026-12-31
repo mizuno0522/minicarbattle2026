@@ -41,7 +41,7 @@ def generate_launch_description():
         )
 
     return LaunchDescription([
-        DeclareLaunchArgument('serial_port', default_value='/dev/ttyUSB0'),
+        DeclareLaunchArgument('serial_port', default_value='auto'),
 
         # 実機はカメラを外してある (2026-10-10)。積み直したら use_camera:=true
         DeclareLaunchArgument('use_camera', default_value='false'),

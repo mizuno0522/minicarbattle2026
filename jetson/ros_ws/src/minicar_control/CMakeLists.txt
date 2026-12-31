@@ -19,6 +19,7 @@ install(PROGRAMS
   scripts/overtake_controller.py
   scripts/mppi_controller.py
   scripts/mppi_core.py
+  scripts/line_sight.py
   scripts/controller_base.py
   DESTINATION lib/${PROJECT_NAME}
 )

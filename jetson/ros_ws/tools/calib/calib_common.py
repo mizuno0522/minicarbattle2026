@@ -780,8 +780,8 @@ def bridge_running():
 
 
 def add_actuator_args(ap, max_thr=0.3, max_time=120.0):
-    ap.add_argument('--serial', nargs='?', const='/dev/ttyUSB0', default=None,
-                    help='arduino_bridge を止めて Arduino に直結する (既定ポート /dev/ttyUSB0)')
+    ap.add_argument('--serial', nargs='?', const='auto', default=None,
+                    help='arduino_bridge を止めて Arduino に直結する (ポートを省くと A1M8 以外の USB シリアル)')
     ap.add_argument('--max-throttle', type=float, default=max_thr,
                     help=f'|throttle_norm| の上限 (既定 {max_thr})')
     ap.add_argument('--max-time', type=float, default=max_time,
@@ -792,7 +792,8 @@ def make_actuator(args, ros=None):
     if args.serial:
         p = PwmParams.load(None)
         info(f"PWM 設定: {p.source}")
-        return SerialActuator(args.serial, p, max_thr_norm=args.max_throttle, max_time_s=args.max_time)
+        from minicar_common.serial_ports import nano_port
+        return SerialActuator(nano_port(args.serial), p, max_thr_norm=args.max_throttle, max_time_s=args.max_time)
     p = PwmParams.load(ros)
     info(f"PWM 設定: {p.source}")
     return RosActuator(ros, p, max_thr_norm=args.max_throttle, max_time_s=args.max_time)

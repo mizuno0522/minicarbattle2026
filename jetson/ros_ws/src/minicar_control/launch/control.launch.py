@@ -3,6 +3,9 @@
 """制御層 (アービタ + 各コントローラ)。"""
 
 import os
+
+import yaml
+
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
@@ -26,6 +29,14 @@ def _speed_cap(context):
         return {}
     v = float(v)
     return {'max_speed_mps': v, 'v_max': v}
+
+
+def lidar_mount():
+    """fusion.yaml の LiDAR の取付位置 (MPPI の見通しも同じ値で点を置く。lidar.launch.py と同じ読み方)。"""
+    path = os.path.join(get_package_share_directory('minicar_fusion'), 'config', 'fusion.yaml')
+    with open(path, 'r') as f:
+        p = yaml.safe_load(f)['sensor_fusion']['ros__parameters']
+    return {k: float(p.get(k, 0.0)) for k in ('lidar_mount_x_m', 'lidar_mount_y_m', 'lidar_mount_yaw_rad')}
 
 
 def _nodes(context):
@@ -58,6 +69,18 @@ def _nodes(context):
     # 誤って拾い、毎走行 1 回ほど 1.0 m/s まで落として約 1 秒失っていた)。決勝 (mode:=final) では従来どおり有効
     onc_over = {'onc_enable': False} if context.launch_configurations.get('mode', '').strip() == 'qualify' else {}
 
+    ls_over = (dict(lidar_mount(), line_sight=True)
+               if context.launch_configurations.get('line_sight', '').strip().lower() == 'true' else {})
+
+    st = context.launch_configurations.get('steer_tau_s', '').strip()
+    if st:
+        ls_over['steer_tau_s'] = float(st)
+    if 'line_sight' in ls_over:
+        arb_over['front_line_limit'] = True
+    # 決勝用: 他の車を避ける。近道の開口も避けられる場所として扱う (ふさがっていれば route_guide が外周へ回す)
+    if context.launch_configurations.get('final_cars', '').strip().lower() == 'true':
+        ls_over.update({'avoid_enable': True, 'avoid_static_no_pass_boxes': '2.5,4.6,5.0,6.2', 'onc_from_fusion': True})
+
     return [
         Node(package='minicar_control', executable='cmd_arbiter.py',
              name='cmd_arbiter', output='screen', parameters=[params, ctrl_profile, ctrl_vehicle, arb_over]),
@@ -80,7 +103,7 @@ def _nodes(context):
         # パラメータは path_follow と同じく planning.yaml 側。
         Node(package='minicar_control', executable='mppi_controller.py',
              name='mppi_controller', output='screen',
-             condition=IfCondition(use_planner), parameters=[plan_params, profile_params, plan_vehicle, v_over, onc_over]),
+             condition=IfCondition(use_planner), parameters=[plan_params, profile_params, plan_vehicle, v_over, onc_over, ls_over]),
 
         Node(package='minicar_control', executable='recovery_controller.py',
              name='recovery_controller', output='screen', parameters=[params, ctrl_vehicle]),
@@ -100,6 +123,8 @@ def _nodes(context):
 def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('use_parking', default_value='true'),
+        DeclareLaunchArgument('steer_tau_s', default_value='', description='MPPI が見込む舵の遅れ [s]。空なら車両の yaml。m05real は 0.22 + むだ時間 0.10 で、実測の合計 0.22 より長い。0.12 で合う (12/31)'),
+        DeclareLaunchArgument('final_cars', default_value='false', description='決勝用: 他の車を避ける・近道がふさがっていたら外周へ・向かってくる車を A1M8 で見つける (12/31、実車は未走行)'),
         DeclareLaunchArgument('use_opponent', default_value='true',
                               description='他車追い越しコントローラを起動する (決勝)'),
         DeclareLaunchArgument('use_planner', default_value='true',
@@ -110,6 +135,7 @@ def generate_launch_description():
                               description='予選構成 safe|attack (planning_<profile>.yaml を重ねる)'),
         DeclareLaunchArgument('ff_gain', default_value='',
                               description='見込みのスロットル = ff_offset + 速度 * ff_gain (空なら control.yaml の値)'),
+        DeclareLaunchArgument('line_sight', default_value='false', description='前方の空きを車の正面ではなく走る線に沿って見る (位置が確かな間だけ。12/31、実車は未走行)'),
         DeclareLaunchArgument('ff_offset', default_value=''),
         # 速度制御のゲイン (空なら control.yaml の値)。control.yaml の 0.35 / 0.55 は見込み 0.45/(m/s) の車向けで、
         # 実機の ESC (0.10/(m/s)) には約 4.5 倍強い (2026-10-11: ヘアピンで目標 1.1 に対し 1.9 m/s まで出た)
