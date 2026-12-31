@@ -342,6 +342,66 @@ def test_scan_match_wide_yaw():
 
 
 # =====================================================================
+def test_pose_confidence():
+    print('\n[位置が怪しいか: 確かめてから進んだ距離]')
+    from pose_confidence import PoseConfidence
+    c = PoseConfidence(speed_err=0.05, err_limit_m=0.15)          # 3 m まで信じる
+    check(not c.sure(0.0), '一度も確かめていなければ怪しい')
+    c.on_match(0.8, 0.0, 0.01, 1.0)
+    check(not c.sure(1.0), '前後が決まらない照合では、点数が高くても確かめたことにしない')
+    c.on_match(0.8, 0.002, 0.03, 1.0)
+    check(c.sure(3.9) and not c.sure(4.1), '確かめてから 3 m を超えたら怪しい')
+    c.on_match(0.8, 0.002, 0.15, 3.0)
+    check(c.sure(3.9) and not c.sure(4.1), '直しが 10〜20 cm の照合では、延ばしも取り消しもしない')
+    c.on_match(0.8, 0.002, 0.25, 3.5)
+    check(not c.sure(3.5), '直しが 20 cm 以上なら、すぐ怪しい')
+    c.on_match(0.8, 0.002, 0.02, 3.6)
+    check(c.sure(3.6), '次に確かめたら戻る')
+    c.lose()
+    check(not c.sure(3.6), '置き直し・再位置決めの直後は怪しい')
+
+
+def test_grid_moved_origin():
+    print('\n[格子: 測った時の位置から進んだぶん、壁が近くなる]')
+    import numpy as np
+    a = np.radians(np.arange(-90, 91, 0.5))
+    r = 1.5 / np.maximum(np.cos(a), 1e-3)                         # 正面 1.5 m の壁
+    for back, want in ((0.0, 1.5), (0.4, 1.1)):
+        g = LocalGrid()
+        g.add_scan(a, r, 12.0, origin_x=-back)
+        g.finish()
+        d = g.free_ahead(0.0)
+        check(abs(d - want) < 0.08, f'{back:.1f} m 進んだあとの正面の空き', f'{d:.2f} m')
+
+
+def test_oncoming():
+    print('[向かってくる車: A1M8 の 7.2 回/秒で 3 回目に見つける]')
+    import numpy as np
+    from oncoming import OncomingDetector
+    a = np.radians(np.arange(-180, 180, 1.0))
+    far = lambda x, y: np.full(np.shape(x), 9.0)                      # 近くに壁が無い
+
+    def run(v_own, v_car, x0=4.0, behind=False):
+        det = OncomingDetector()
+        for k in range(5):
+            t = k / 7.2
+            x = v_own * t
+            cx = (-x0 + v_car * t) if behind else (x0 - v_car * t)
+            r = np.full(a.size, np.inf)
+            th = np.arctan2(0.095, abs(cx - x))
+            hit = np.abs(np.angle(np.exp(1j * (a - (np.pi if behind else 0.0))))) <= th
+            r[hit] = abs(cx - x)
+            out = det.on_scan(t, a, r, (x, 0.0), far, 0.0)
+            if out:
+                return k + 1, out
+        return None
+    hit = run(1.0, 2.0)
+    check(hit is not None and hit[0] == 3 and abs(hit[1][1] - 2.0) < 0.2, '向かってくる 2 m/s', str(hit))
+    check(run(2.0, 0.0) is None, '止まった車は数えない')
+    check(run(2.0, -1.0) is None, '先を行く遅い車は数えない')
+    check(run(0.0, 2.0, 3.5, behind=True) is None, '後ろから来る車は数えない')
+
+
 if __name__ == '__main__':
     test_gyro_drift_vs_ekf()
     test_mag_disturbance_rejected()
@@ -356,6 +416,9 @@ if __name__ == '__main__':
     test_scan_match_rejects_bad()
     test_scan_match_wide()
     test_scan_match_wide_yaw()
+    test_pose_confidence()
+    test_grid_moved_origin()
+    test_oncoming()
     print()
     if FAILS:
         print(f'=== {len(FAILS)} 件失敗: {FAILS} ===')

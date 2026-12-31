@@ -21,6 +21,7 @@ import rclpy
 import minicar_common.rclpy_lean  # noqa: F401  QoS イベントを作らない (rclpy の CPU 対策)
 from minicar_common import live_params
 from minicar_common.rear_wheel_tracker import RearWheelTracker, WheelStopGuard
+from minicar_common.serial_ports import nano_port
 from minicar_common.wheel_speed_model import ThrottleSpeedModel
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, QoSReliabilityPolicy, QoSHistoryPolicy
@@ -97,7 +98,7 @@ class ArduinoBridge(Node):
         super().__init__('arduino_bridge')
 
         # ---------------- パラメータ ----------------
-        self.declare_parameter('port', '/dev/ttyUSB0')
+        self.declare_parameter('port', 'auto')      # auto = A1M8 以外の USB シリアル (serial_ports.py)
         self.declare_parameter('baudrate', 115200)
 
         # PWM 較正値。サーボ/ESC 個体差があるため必ず実車で調整すること。
@@ -298,7 +299,7 @@ class ArduinoBridge(Node):
     # =================================================================
     def _open_serial(self):
         try:
-            self.ser = serial.Serial(self.port, self.baud, timeout=0)
+            self.ser = serial.Serial(nano_port(self.port), self.baud, timeout=0)
             self._keep_dtr_on_close()
             time.sleep(0.2)
             self.ser.reset_input_buffer()

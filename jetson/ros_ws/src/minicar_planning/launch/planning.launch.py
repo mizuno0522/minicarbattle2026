@@ -32,10 +32,15 @@ def _nodes(context):
     v = context.launch_configurations.get('v_max', '').strip()
     v_over = {'v_max': float(v), 'v_max_straight': float(v)} if v else {}
 
+    far_over = {'far_preview_m': 4.2} if context.launch_configurations.get('line_sight', '').strip().lower() == 'true' else {}
+
+    if context.launch_configurations.get('final_cars', '').strip().lower() == 'true' and context.launch_configurations.get('route_name') == 'next_near':
+        far_over['opening_outer'] = 'next_outer'
+
     return [
         Node(package='minicar_planning', executable='route_guide.py',
              name='route_guide', output='screen',
-             parameters=[params, profile_params, vehicle_params, {'route_name': route_name}]),
+             parameters=[params, profile_params, vehicle_params, {'route_name': route_name}, far_over]),
 
         Node(package='minicar_planning', executable='local_planner.py',
              name='local_planner', output='screen',
@@ -58,6 +63,8 @@ def generate_launch_description():
                               description='車両 m05|tt02 (config/vehicle_<vehicle>.yaml を重ねる)'),
         DeclareLaunchArgument('route_name', default_value='shortcut',
                               description='shortcut=②坂道ショートカット経由 / outer=外周'),
+        DeclareLaunchArgument('final_cars', default_value='false', description='決勝用: 他の車を避ける・近道がふさがっていたら外周へ・向かってくる車を A1M8 で見つける (12/31、実車は未走行)'),
+        DeclareLaunchArgument('line_sight', default_value='false', description='前方の空きを車の正面ではなく走る線に沿って見る (位置が確かな間だけ。12/31、実車は未走行)'),
         DeclareLaunchArgument('v_max', default_value='',
                               description='速度上限 [m/s] の一括上書き。空なら yaml のまま'),
         OpaqueFunction(function=_nodes),

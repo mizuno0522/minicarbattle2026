@@ -57,7 +57,9 @@ from minicar_msgs.msg import LaneInfo, OpponentInfo, SurfaceState, FusionState
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fusion_ekf import YawEkf, HardIron, mag_heading, blend_speed, wrap_pi
 from local_grid import LocalGrid
+from oncoming import OncomingDetector
 from scan_match import DistanceField, ScanMatcher, scan_to_points
+from pose_confidence import PoseConfidence
 
 
 def sim_scripts_dir():
@@ -283,6 +285,8 @@ class SensorFusion(Node):
         d('gs_max_diff', 0.5)               # 差がこれ [m/s] 以上なら不採用
         d('gs_min_ratio', 0.5)              # 観測器の速度のこの割合未満なら不採用
         d('map_file', '')                  # 空なら minicar_sim の course.py から取る
+        # 向かってくる車を塊の動きで見つけて /fusion/oncoming [距離, 近づく速さ, 車から見た向き] に出す (決勝用、12/31)
+        d('oncoming_detect', False)
         d('match_rate_hz', 5.0)            # 毎周期やる必要はない
         d('match_min_fit', 0.55)           # これ未満の適合度は採用しない
         d('match_alpha', 0.5)              # 補正の適用率 (1.0 で即時、飛びを防ぐ)
@@ -394,6 +398,14 @@ class SensorFusion(Node):
         # (2026-10-14 sim: 2.8 m/s で 0.05〜0.11 m の遅れ。実機 10/12 は速度の見積もりが 15% 速く、打ち消されて見えていなかった)。
         # 古さ = 今 − スキャンのスタンプ + scan_latency_s
         d('match_motion_comp', True)
+        # ✎ 2026-12-31: 格子に入れる LiDAR の点を、測った時の車の位置から今の位置へずらす。A1M8 は次のスキャンまで 0.14 s 空き、
+        # 4 m/s では壁が最大 0.6 m 遠くに見える。古さは照合と同じ (今 − スタンプ + scan_latency_s)
+        d('grid_motion_comp', False)
+        # ✎ 2026-12-31: 「位置が怪しいか」を、確かめてから進んだ距離で決めて /fusion/pose_sure に出す (pose_confidence.py)。
+        # MPPI の line_sight が使う。pose_speed_err は速さの見積もりの誤差 (回転センサなし 0.14、後輪センサは実測値)
+        d('pose_confirm', False)
+        d('pose_speed_err', 0.14)
+        d('pose_err_limit_m', 0.15)
 
         p = self.get_parameter
         self.rate = float(p('rate_hz').value)
@@ -486,6 +498,9 @@ class SensorFusion(Node):
         self.map_wall_tol = float(p('map_wall_tol_m').value)
         self.scan_latency = float(p('scan_latency_s').value)
         self.match_motion_comp = bool(p('match_motion_comp').value)
+        self.grid_comp = bool(p('grid_motion_comp').value)
+        self.conf = (PoseConfidence(float(p('pose_speed_err').value), float(p('pose_err_limit_m').value))
+                     if bool(p('pose_confirm').value) else None)
         self.match_min_inlier = float(p('match_min_inlier').value)
         self.match_drop_beyond = float(p('match_drop_beyond_m').value)
         # 調べもの用: 環境変数 MINICAR_MATCH_LOG にファイル名を入れると、照合 1 回ごとの数字を書き出す
@@ -671,6 +686,10 @@ class SensorFusion(Node):
         # 自己位置が疑わしい (再位置決めを回している) 間 True。変わったときと 0.5 s ごと。MPPI が速さを抑える
         # (✎ 2026-09-30: 他の車に押された後、自己位置が 1.8 m ずれたまま 2.9 m/s で逆向きに走って壁に当たった)
         self.pub_doubt = self.create_publisher(Bool, '/fusion/loc_doubt', 10)
+        self.pub_sure = self.create_publisher(Bool, '/fusion/pose_sure', 10) if self.conf is not None else None
+        self.onc = OncomingDetector() if bool(p('oncoming_detect').value) else None
+        self._onc_t = None
+        self.pub_onc = self.create_publisher(Float32MultiArray, '/fusion/oncoming', 10) if self.onc is not None else None
         self.pub_stalled = self.create_publisher(Bool, '/fusion/stalled', 10)
         self.pub_scene_moving = self.create_publisher(Bool, '/fusion/scene_moving', 10)
         # 再位置決めで飛ばした量 [m, rad] (MPPI が大きく飛んだ直後に止まる)
@@ -863,6 +882,10 @@ class SensorFusion(Node):
             self.distance = 0.0
             self._dist_good = 0.0
             self._dist_full = 0.0
+            if self.conf is not None:
+                self.conf.lose()
+            if self.onc is not None:
+                self.onc.reset()
             self.ws_k = self._ws_logged = 1.0      # 学んだ倍率は 1 回の走行の中だけで使う
             # スタート位置へ置き直してからの発進: 待機中に運ばれて流れた位置を捨て、
             # odometry_node がリセットを済ませた後の /odom から取り直す (実機 2026-10-10。
@@ -1046,10 +1069,20 @@ class SensorFusion(Node):
         if ok_lidar and self.scan is not None:
             s = self.scan
             angles = s.angle_min + np.arange(len(s.ranges)) * s.angle_increment
+            mx, my, myaw = self.lidar_mx, self.lidar_my, self.lidar_myaw
+            if self.grid_comp:
+                # 測った時の LiDAR の位置と向きを、今の車体座標で表す (点を 1 つずつ移すのと同じ)
+                age = max(0.0, min(0.3, now - self.t_lidar)) + self.scan_latency
+                da = (self.gyro - self.ekf.bias) * age
+                ex = mx - self.speed * age * math.cos(0.5 * da)
+                ey = my - self.speed * age * math.sin(0.5 * da)
+                mx = ex * math.cos(da) + ey * math.sin(da)
+                my = -ex * math.sin(da) + ey * math.cos(da)
+                myaw -= da
             self.grid.add_scan(angles, np.asarray(s.ranges, float),
                                s.range_max, self.lidar_r,
                                _stride(self.lidar_free_step, s.angle_increment),
-                               self.lidar_mx, self.lidar_my, self.lidar_myaw,
+                               mx, my, myaw,
                                min_range=float(s.range_min),
                                hit_stride=_stride(self.lidar_hit_step, s.angle_increment))
             n_sources += 1
@@ -1088,12 +1121,15 @@ class SensorFusion(Node):
             if self.keepout_areas:
                 self._add_keepouts()
             if self.map_wall_tol > 0 and self.matcher is not None:
-                lat = self.scan_latency
+                lat = 0.0 if self.grid_comp else self.scan_latency     # 点をずらしたなら今の姿勢で照らす
                 yaw_s = self.ekf.yaw - (self.gyro - self.ekf.bias) * lat
                 self.grid.mark_map_walls(self.matcher.f.lookup,
                                          self.x - self.speed * math.cos(yaw_s) * lat,
                                          self.y - self.speed * math.sin(yaw_s) * lat, yaw_s,
                                          self.map_wall_tol)
+            if (self.onc is not None and ok_lidar and self.scan is not None and self.matcher is not None
+                    and self.t_lidar != self._onc_t):
+                self._find_oncoming(now)
         if (self.opponent is not None and self.opponent.stable_detected
                 and self._fresh(self.t_opp)):
             ox = self.opponent.distance_m * math.cos(self.opponent.bearing_rad)
@@ -1129,6 +1165,9 @@ class SensorFusion(Node):
                     self._start_reloc(wide='global')
                 else:
                     self._start_reloc(wide=(self._reloc_fail % 2 == 1))
+
+        if self.conf is not None:
+            self.pub_sure.publish(Bool(data=bool(ok_lidar and self.conf.sure(self.distance))))
 
         free_ahead = self.grid.free_ahead(0.0)
         clr_l, clr_r = self.grid.side_clearance()
@@ -1203,6 +1242,26 @@ class SensorFusion(Node):
             self.publish_grid(stamp)
 
     # -----------------------------------------------------------------
+    def _find_oncoming(self, now):
+        """向かってくる車を、新しいスキャンごとに 1 回探して /fusion/oncoming に出す。"""
+        s = self.scan
+        self._onc_t = self.t_lidar
+        age = max(0.0, min(0.3, now - self.t_lidar)) + self.scan_latency      # 測った時の車の位置と向きで地図に置く
+        wz = self.gyro - self.ekf.bias
+        yaw = self.ekf.yaw - wz * age
+        x = self.x - self.speed * math.cos(yaw + 0.5 * wz * age) * age
+        y = self.y - self.speed * math.sin(yaw + 0.5 * wz * age) * age
+        k = max(1, _stride(math.radians(0.5), s.angle_increment))
+        r = np.asarray(s.ranges, float)[::k]
+        a = yaw + self.lidar_myaw + s.angle_min + np.arange(r.size) * k * s.angle_increment
+        c, n = math.cos(yaw), math.sin(yaw)
+        hit = self.onc.on_scan(self.t_lidar - self.scan_latency, a, r,
+                               (x + c * self.lidar_mx - n * self.lidar_my, y + n * self.lidar_mx + c * self.lidar_my),
+                               self.matcher.f.lookup, yaw)
+        if hit is not None:
+            b = float(wrap_pi(hit[2] - self.ekf.yaw))
+            self.pub_onc.publish(Float32MultiArray(data=[float(hit[0]), float(hit[1]), b]))
+
     def _add_keepouts(self):
         """
         地図上の「入りたくない領域」の境界を、車体座標に直して格子へ置く。
@@ -1329,7 +1388,9 @@ class SensorFusion(Node):
         self.match_fit = float(fit)
         dx, dy = pose[0] - pose0[0], pose[1] - pose0[1]
         lat_only = False
-        ag = self.matcher.along_gain(pose, pts, cost) if (self.match_along_min_gain > 0.0 or self._match_log is not None) else 0.0
+        ag = self.matcher.along_gain(pose, pts, cost) if (self.match_along_min_gain > 0.0 or self._match_log is not None or self.conf is not None) else 0.0
+        if self.conf is not None:
+            self.conf.on_match(fit0, ag, math.hypot(dx, dy), self.distance)
         if (self.match_along_min_gain > 0.0 and fit >= self.match_min_fit
                 and ag < self.match_along_min_gain):
             # 前後は決まらない: 横方向の成分だけ残す
@@ -1532,6 +1593,10 @@ class SensorFusion(Node):
         self.x += dx
         self.y += dy
         self.ekf.yaw = wrap_pi(self.ekf.yaw + dyaw)
+        if self.conf is not None:
+            self.conf.lose()            # 飛んだ先が正しいかは、次の照合で確かめる
+        if self.onc is not None:
+            self.onc.reset()
         self.pub_reloc_jump.publish(Float32MultiArray(data=[float(jump), float(dyaw)]))
         self.match_fit = bfit
         self.match_ng_run = 0

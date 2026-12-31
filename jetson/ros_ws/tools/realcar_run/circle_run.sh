@@ -5,7 +5,7 @@
 S="$(cd "$(dirname "$0")" && pwd)"
 source /opt/ros/humble/setup.bash; source /home/jetson/ros_ws/install/setup.bash; source /home/jetson/ros_ws/scratchpad/realcar_run/car_env.sh
 export PYTHONNOUSERSITE=1
-[ -e /dev/ttyUSB0 ] || { echo "★ /dev/ttyUSB0 が無い (Nano の USB)"; exit 2; }
+. $S/ports.sh; check_ports || exit 2
 pkill -TERM -f '[r]un_watch.py'
 if ! pgrep -f '[r]os2 launch minicar' >/dev/null; then
   VMAX=1.0 ROUTE=outer_u bash $S/standby.sh 1 || exit 1; echo "起動待ち 35 秒"; sleep 35

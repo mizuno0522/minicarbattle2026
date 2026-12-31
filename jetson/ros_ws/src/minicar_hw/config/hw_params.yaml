@@ -3,7 +3,7 @@
 
 arduino_bridge:
   ros__parameters:
-    port: /dev/ttyUSB0          # FTDI の Nano は通常 ttyUSB0
+    port: auto                  # A1M8 以外の USB シリアル。番号 (ttyUSB0) はつなぐ順で A1M8 と入れ替わる
     baudrate: 115200
 
     # ★ サーボ / ESC の PWM 較正値

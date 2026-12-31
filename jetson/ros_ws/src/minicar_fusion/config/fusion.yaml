@@ -1,5 +1,7 @@
 sensor_fusion:
   ros__parameters:
+    # 位置を見失ったとき全方向を探す (✎ 2026-12-27)。1.05 (±60 度) では向きが 90・180 度ずれると計算で 28 回中 0 回しか戻れず、3.12 では 14 回中 14 回戻った
+    reloc_wide_yaw_range_rad: 3.12
     rate_hz: 15.0                 # Jetson の負荷を見て 20→15Hz (制御は 30Hz なので十分)
     data_timeout_s: 0.5
 

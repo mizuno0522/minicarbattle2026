@@ -52,6 +52,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from controller_base import (ControllerBase, make_cmd, spin_controller,
                              PRIORITY_LANE_FOLLOW, steer_map_from_params, steer_to_norm)
 import mppi_core
+from line_sight import line_sight, shift_points
 
 
 class MppiController(ControllerBase):
@@ -114,6 +115,14 @@ class MppiController(ControllerBase):
         # route_guide の地図上の速度上限 (PlanStatus.target_speed_mps > 0) を守る。false で従来どおり。
         d('use_route_speed_cap', False)
         d('stop_margin_m', 0.18)
+        # ✎ 2026-12-31: 前方の空きを、車の正面ではなく参照線に沿って測る (line_sight.py)。/fusion/pose_sure が True の間だけ。
+        # 怪しい間・届かない間は今までの free_ahead に戻す。route_guide の far_preview_m > 0 が要る
+        d('line_sight', False)
+        d('line_sight_max_m', 4.1)
+        d('line_sight_half_m', 0.15)
+        d('lidar_mount_x_m', 0.0)           # fusion.yaml と同じ値にする
+        d('lidar_mount_y_m', 0.0)
+        d('lidar_mount_yaw_rad', 0.0)
         d('k_vehicle_1pm', 2.13)      # 参照曲率がこれ超の区間は実現可能性で減速
         # 実現可能性係数 (k_veh/k)^γ の指数。1.0 はヘアピン頂点 0.4 m/s まで
         # 落として 14.3s/周、現行スタック (係数なし ≈ γ0) は 12.8s/周で
@@ -189,6 +198,7 @@ class MppiController(ControllerBase):
         # 「自車の速さ + onc_rel」より速く縮む状態が onc_confirm 回続いたら向かってくる車とみなし、onc_hold 秒
         # onc_speed までに落として反対側へ onc_offset 寄せる。局所の地図 (前方 約 2 m) の塊では見つけるのが 0.45 s 前で間に合わなかった
         d('onc_enable', True)
+        d('onc_from_fusion', False)       # sensor_fusion の /fusion/oncoming を使う (12/31、A1M8 用。下の「0.35 秒に 6 回」は A1M8 では揃わない)
         d('onc_cone_deg', 12.0)
         d('onc_range_m', 6.0)
         d('onc_rel_mps', 1.0)
@@ -310,6 +320,13 @@ class MppiController(ControllerBase):
         self.use_route_cap = bool(g('use_route_speed_cap'))
         self._v_lead = None
         self.stop_margin = float(g('stop_margin_m'))
+        self.ls_on = bool(g('line_sight'))
+        self.ls_max = float(g('line_sight_max_m'))
+        self.ls_half = float(g('line_sight_half_m'))
+        self.ls_mount = tuple(float(g(k)) for k in ('lidar_mount_x_m', 'lidar_mount_y_m', 'lidar_mount_yaw_rad'))
+        self.ls_scan = None                 # (点群 (車体座標・測った時), 測った時刻)
+        self.ls_sure_t = -1e9               # 最後に「位置は確か」を受けた時刻
+        self.ref_far = None                 # (丸めた線 = 速さの計画用, 丸める前 = 見通し用, 時刻)
         self.k_veh = float(g('k_vehicle_1pm'))
         self.k_gamma = float(g('k_feas_gamma'))
         self.run_min = bool(g('horizon_running_min'))
@@ -453,7 +470,9 @@ class MppiController(ControllerBase):
                 self._reloc_stop_until = self._now() + self.reloc_stop_s
                 self.get_logger().warn(f"再位置決めで {m.data[0]:.2f} m / {math.degrees(m.data[1]):+.0f} 度 飛んだ → {self.reloc_stop_s:.1f} s 止まる")
         self.create_subscription(Float32MultiArray, '/fusion/reloc_jump', _cb_jump, 10)
-        if self.onc_enable:
+        if self.onc_enable and bool(g('onc_from_fusion')):
+            self.create_subscription(Float32MultiArray, '/fusion/oncoming', self._cb_oncoming, 10)
+        elif self.onc_enable:
             self.create_subscription(LaserScan, '/scan', self._cb_scan_onc,
                                      QoSProfile(reliability=QoSReliabilityPolicy.BEST_EFFORT,
                                                 history=QoSHistoryPolicy.KEEP_LAST, depth=1))
@@ -508,6 +527,13 @@ class MppiController(ControllerBase):
         self.create_subscription(OccupancyGrid, '/fusion/local_map',
                                  self.cb_map, 1)
         self.create_subscription(Path, '/route/reference', self.cb_ref, 1)
+        if self.ls_on:
+            self.pub_line = self.create_publisher(Float32, '/mppi/line_ahead', 1)      # cmd_arbiter の front_line_limit 用
+            self.create_subscription(LaserScan, '/scan', self._cb_scan_line,
+                                     QoSProfile(reliability=QoSReliabilityPolicy.BEST_EFFORT,
+                                                history=QoSHistoryPolicy.KEEP_LAST, depth=1))
+            self.create_subscription(Bool, '/fusion/pose_sure', self._cb_pose_sure, 10)
+            self.create_subscription(Path, '/route/reference_far', self._cb_ref_far, 1)
         self.create_subscription(PlanStatus, '/route/status',
                                  self.cb_route_status, 10)
         self.create_subscription(FusionState, '/fusion/state',
@@ -588,10 +614,11 @@ class MppiController(ControllerBase):
                               msg.info.origin.position.y, msg.info.resolution)
         self.t_map = t
 
-    def cb_ref(self, msg: Path):
+    def _ref_points(self, msg: Path):
+        """参照線の (丸めた点列, 元の点列, 時刻)。古い・短いものは None。"""
         t = self._fresh(msg.header, self.ref_timeout)
         if t is None or len(msg.poses) < 2:
-            return
+            return None
         pts = np.asarray([(p.pose.position.x, p.pose.position.y)
                           for p in msg.poses])
         # プレビューの折れ点 (八角コーナーの曲率スパイク |k| > k_vehicle) を
@@ -601,8 +628,41 @@ class MppiController(ControllerBase):
         for i in range(len(pts)):
             lo, hi = max(0, i - half), min(len(pts), i + half + 1)
             sm[i] = pts[lo:hi].mean(axis=0)
-        self.ref = sm
-        self.t_ref = t
+        return sm, pts, t
+
+    def cb_ref(self, msg: Path):
+        r = self._ref_points(msg)
+        if r is not None:
+            self.ref, _, self.t_ref = r
+
+    def _cb_ref_far(self, msg: Path):
+        self.ref_far = self._ref_points(msg) or self.ref_far
+
+    def _cb_pose_sure(self, msg: Bool):
+        self.ls_sure_t = self._now() if msg.data else -1e9
+
+    def _cb_scan_line(self, msg: LaserScan):
+        t = self._fresh(msg.header, 0.3)
+        if t is None:
+            return
+        r = np.asarray(msg.ranges, float)
+        k = max(1, int(round(math.radians(0.5) / msg.angle_increment))) if msg.angle_increment > 0.0 else 1
+        r = r[::k]
+        a = msg.angle_min + np.arange(r.size) * k * msg.angle_increment + self.ls_mount[2]
+        ok = np.isfinite(r) & (r > max(0.05, msg.range_min)) & (r < min(msg.range_max - 1e-3, self.ls_max + 0.5))
+        self.ls_scan = (np.stack([self.ls_mount[0] + r[ok] * np.cos(a[ok]),
+                                  self.ls_mount[1] + r[ok] * np.sin(a[ok])], axis=1), t)
+
+    def _line_ahead(self, now):
+        """参照線に沿った見通し [m]。使えないとき (位置が怪しい・スキャンが古い) は None。"""
+        if (not self.ls_on or now - self.ls_sure_t > 0.3 or self.ls_scan is None or self.ref_far is None
+                or now - self.ls_scan[1] > 0.3 or now - self.ref_far[2] > self.ref_timeout):
+            return None
+        _, line, t_ref = self.ref_far
+        # 点を参照線を作った時刻の車体座標へそろえて測り、それから今までに進んだぶんを引く
+        pts = shift_points(self.ls_scan[0], self.speed_est, self._yaw_rate, t_ref - self.ls_scan[1])
+        d = line_sight(line, pts, half_m=self.ls_half, max_m=self.ls_max)
+        return max(0.0, d - max(0.0, self.speed_est) * (now - t_ref))
 
     def cb_route_status(self, msg: PlanStatus):
         self.route_status = msg
@@ -645,7 +705,11 @@ class MppiController(ControllerBase):
             return None
 
         ref = [tuple(p) for p in self.ref]
-        v_tgt = self._speed_targets(ref)
+        ahead = self._line_ahead(now)
+        if ahead is not None:
+            self.pub_line.publish(Float32(data=float(ahead)))
+        # 遠くまで見て速く走るときは、その先の曲がりまでの減速も同じ長さの線で計画する
+        v_tgt = self._speed_targets(ref if ahead is None else self.ref_far[0], ahead)
         offset, corridor = self._intent(now)
         v_fin = self._finish_cap(now)
         if v_fin is not None:
@@ -809,7 +873,7 @@ class MppiController(ControllerBase):
             return False
         return True
 
-    def _speed_targets(self, ref):
+    def _speed_targets(self, ref, line_ahead=None):
         """
         地平の目標速度 (N,)。摩擦円 + 実現可能性 + free_ahead + 路面。
 
@@ -844,7 +908,8 @@ class MppiController(ControllerBase):
         # free_ahead: 前方の空きに対して止まれる速度 (他車・壁の統合値)
         v_free = self.v_max
         if self.fusion is not None:
-            d = max(0.0, self.fusion.free_ahead_m - self.stop_margin)
+            ahead = self.fusion.free_ahead_m if line_ahead is None else line_ahead
+            d = max(0.0, ahead - self.stop_margin)
             v_free = math.sqrt(2.0 * self.decel * d) if d > 0.02 else 0.0
 
         if (self.use_route_cap and self.route_status is not None
@@ -1367,6 +1432,17 @@ class MppiController(ControllerBase):
                     self.get_logger().warn(f"向かってくる車 (前 {d:.2f} m、{rate:.1f} m/s で近づく) → {self.onc_speed:.1f} m/s・"
                                            f"{'左' if self._onc_side > 0 else '右'}へ寄せる")
                 self._onc_until = now + self.onc_hold
+
+    def _cb_oncoming(self, msg):
+        """/fusion/oncoming [距離, 近づく速さ, 車から見た向き]。減速と寄せ方は _cb_scan_onc と同じ。"""
+        if len(msg.data) < 3:
+            return
+        now = self._now()
+        if now >= self._onc_until:
+            self._onc_side = -1.0 if msg.data[2] > 0.0 else 1.0
+            self.get_logger().warn(f"向かってくる車 (前 {msg.data[0]:.2f} m、地図の上で {msg.data[1]:.1f} m/s) → {self.onc_speed:.1f} m/s・"
+                                   f"{'左' if self._onc_side > 0 else '右'}へ寄せる")
+        self._onc_until = now + self.onc_hold
 
     def _intent(self, now):
         """判断層の意図 → 横オフセット 1 本 + コリドー帯の拡張。"""

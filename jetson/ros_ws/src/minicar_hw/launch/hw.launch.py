@@ -29,7 +29,7 @@ def generate_launch_description():
         DeclareLaunchArgument('engine_volume', default_value='1.5', description='音の側の音量 (1.5 = 大音量向け。3 以上は頭打ち)'),
         DeclareLaunchArgument('engine_sink_volume', default_value='70', description='Bluetooth スピーカーの音量 [%]。70 = A106Pro が割れない上限。0 = 変えない'),
         DeclareLaunchArgument('engine_voice', default_value='b787_live', description='b787 / b787_raw (荒いアイドルと甲高い吹け上がり) / b787_live (raw に燃焼のばらつき・雑音・響きを足した)'),
-        DeclareLaunchArgument('serial_port', default_value='/dev/ttyUSB0'),
+        DeclareLaunchArgument('serial_port', default_value='auto'),
         DeclareLaunchArgument('rpm_model', default_value='false',
                               description='RPM を使わずスロットルから車輪速を見積もる (センサ不良時の縮退)'),
         DeclareLaunchArgument('rpm_model_kind', default_value='lag', description='見積もりの式: lag (2026-10-10〜の一次遅れ) / esc (2026-10-12 の録画から取り出した車の式)'),

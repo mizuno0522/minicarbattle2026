@@ -157,6 +157,10 @@ class CmdArbiter(Node):
         # 前方の距離を「今の舵で進む弧」に沿って測り、止まれる速度 v (v*遅れ + v^2/(2*減速度) = 距離 - 停止距離) で上限をかける。
         # ✎ 2026-10-29 夜: 真っすぐの帯 (幅 0.24 m) と 0.6 m からの線形の減速では、2 m/s で角へ入ると壁の手前で止まりきれず、
         # 曲がっている先の壁は帯に入らない (16:53 北東の折り返し、15:58 L2 西端)。false で従来の真っすぐの帯
+        # ✎ 2026-12-31: 前方の上限を、MPPI が走る線に沿って測った空き (/mppi/line_ahead) でも許す。今の舵の弧だけで見ると、曲がる
+        #   手前では正面の壁までの距離になり、MPPI が線に沿って出した速さをここで下げてしまう (計算で 1 周 1.0 秒の短縮が 0.2〜0.4 秒に減った)。
+        #   位置が怪しい間は届かないので、弧の見方に戻る。強制ブレーキ (_front_aeb) はこの値を使わない
+        self.declare_parameter('front_line_limit', False)
         self.declare_parameter('front_arc', False)
         self.declare_parameter('front_arc_curvature_full_steer', 1.4)   # 舵いっぱい (steer_norm ±1) の曲率 [1/m]、10/28 実測 R 0.72
         self.declare_parameter('front_arc_decel_mps2', 2.0)             # 見込む減速度 (実機の全ブレーキは 1.4〜2.0)
@@ -274,6 +278,9 @@ class CmdArbiter(Node):
         self.front_lidar_rmin = float(p('front_lidar_min_range_m').value)
         self.front_timeout = float(p('front_sensor_timeout_s').value)
         self.front_arc = bool(p('front_arc').value)
+        self.line_ahead = None           # (測った空き [m], 受けた時刻)
+        if bool(p('front_line_limit').value):
+            self.create_subscription(Float32, '/mppi/line_ahead', self.cb_line_ahead, 1)
         self.front_arc_k = float(p('front_arc_curvature_full_steer').value)
         self.front_arc_dec = float(p('front_arc_decel_mps2').value)
         self.front_arc_lat = float(p('front_arc_latency_s').value)
@@ -471,6 +478,9 @@ class CmdArbiter(Node):
     def _ros_now(self):
         return self.get_clock().now().nanoseconds * 1e-9
 
+    def cb_line_ahead(self, msg: Float32):
+        self.line_ahead = (float(msg.data), time.monotonic())
+
     def cb_yaw_rate(self, msg: Float32):
         self._yaw_rate = msg.data
 
@@ -568,6 +578,9 @@ class CmdArbiter(Node):
             self._t_front_warn = now
             self.get_logger().warn('前方の LiDAR (/scan) が途絶えている: 前方距離の速度制限が効かない')
         return d
+
+    def _front_seen(self):
+        return self.t_lidar is not None and time.monotonic() - self.t_lidar < self.front_timeout
 
     def cb_opponent(self, msg: OpponentInfo):
         # 前方が「他車」と分かっていれば、壁として完全停止させない
@@ -798,6 +811,10 @@ class CmdArbiter(Node):
         if source in self.front_exempt:
             return speed_target
         d = self._front_distance()
+        if self.line_ahead is not None:
+            age = time.monotonic() - self.line_ahead[1]
+            if age < 0.15 and self._front_seen():
+                d = max(d, self.line_ahead[0] - max(0.0, self._measured_speed()) * age)
         if not (d == d) or d == float('inf'):   # NaN / inf
             return speed_target
 

@@ -163,6 +163,11 @@ DeclareLaunchArgument('route_name', default_value='',
         DeclareLaunchArgument('obs_spin_max_s', default_value=''),
         DeclareLaunchArgument('obs_min_ratio_nowheel', default_value=''),
         DeclareLaunchArgument('obs_match_gain', default_value=''),
+        DeclareLaunchArgument('steer_tau_s', default_value='', description='MPPI が見込む舵の遅れ [s]。空なら車両の yaml。m05real は 0.22 のまま使う (0.12 にすると、全ノードをつないだ sim で近道の壁に当たった。12/31)'),
+        DeclareLaunchArgument('final_cars', default_value='false', description='決勝用: 他の車を避ける・近道がふさがっていたら外周へ・向かってくる車を A1M8 で見つける (12/31、実車は未走行)'),
+        DeclareLaunchArgument('line_sight', default_value='false', description='前方の空きを車の正面ではなく走る線に沿って見る (位置が確かな間だけ。12/31、実車は未走行)'),
+        DeclareLaunchArgument('grid_motion_comp', default_value='false', description='LiDAR の点を測った時の車の位置から今の位置へずらす (12/31、実車は未走行)'),
+        DeclareLaunchArgument('pose_speed_err', default_value='', description='速さの見積もりの誤差 (回転センサなし 0.14、後輪センサは実測値。12/31)'),
         DeclareLaunchArgument('scan_latency_s', default_value=''),
         DeclareLaunchArgument('health_age_grace_s', default_value='0.17',
                               description='A1M8 は次のスキャンまで 0.14 s 空くので、そのぶんは古いとみなさない (race.launch.py と同じ)'),
@@ -334,11 +339,33 @@ def _tunable_nodes(context):
                 # RViz2 の車・点群・格子を LiDAR で直した位置に描く (odometry_node の積算だけだと走るほど壁とずれて見える)
                 'publish_tf': not flag('truth_topics', 'false'),
                 'zero_wheel_stop_s': 1.0 if rpm_model or rear_ir else 0.0}
-    for arg in ('map_wall_tol_m', 'scan_latency_s', 'health_age_grace_s', 'wheel_speed_window_s', 'match_front_far_m', 'match_along_min_gain', 'match_along_search_m', 'front_along_gain', 'wheel_scale_learn_gain', 'obs_spin_max_s', 'obs_min_ratio_nowheel', 'obs_match_gain'):
+    for arg in ('map_wall_tol_m', 'scan_latency_s', 'health_age_grace_s', 'wheel_speed_window_s', 'match_front_far_m', 'match_along_min_gain', 'match_along_search_m', 'front_along_gain', 'wheel_scale_learn_gain', 'obs_spin_max_s', 'obs_min_ratio_nowheel', 'obs_match_gain', 'pose_speed_err'):
         if cfg.get(arg, '').strip():
             fus_over[arg] = float(cfg[arg])
     if cfg.get('stall_check', '').strip():
         fus_over['stall_check'] = flag('stall_check', 'false')
+    # 12/31: 線に沿った見通し (race.launch.py と同じ組み合わせ)
+    ls = flag('line_sight', 'false')
+    fc = flag('final_cars', 'false')
+    fus_over['grid_motion_comp'] = flag('grid_motion_comp', 'false') or fc
+    fus_over['oncoming_detect'] = fc
+    if ls:
+        fus_over['match_rate_hz'] = 8.0
+    fus_over['pose_confirm'] = ls
+    ls_over, far_over = {}, {}
+    if ls:
+        with open(os.path.join(fus_dir, 'fusion.yaml'), 'r') as f:
+            fp = yaml.safe_load(f)['sensor_fusion']['ros__parameters']
+        ls_over = {k: float(fp.get(k, 0.0)) for k in ('lidar_mount_x_m', 'lidar_mount_y_m', 'lidar_mount_yaw_rad')}
+        ls_over['line_sight'] = True
+        arb_over['front_line_limit'] = True
+        far_over = {'far_preview_m': 4.2}
+    if cfg.get('steer_tau_s', '').strip():
+        ls_over['steer_tau_s'] = float(cfg['steer_tau_s'])
+    if fc:
+        ls_over.update({'avoid_enable': True, 'avoid_static_no_pass_boxes': '2.5,4.6,5.0,6.2', 'onc_from_fusion': True})
+        if cfg.get('route_name', '').strip() == 'next_near':
+            far_over['opening_outer'] = 'next_outer'
     # 実機の control.launch.py と同じ: 車両の上書き (vehicle_<vehicle>.yaml) を cmd_arbiter にも重ね、
     # 予選 (単独走行) では「向かってくる車」の判定を切る
     ctrl_vehicle = os.path.join(ctrl_dir, f'vehicle_{veh}.yaml')
@@ -360,11 +387,11 @@ def _tunable_nodes(context):
             Node(package='minicar_planning', executable='route_guide.py',
                  name='route_guide', output='screen',
                  parameters=plan + [{'route_name': route_name},
-                                    {'route_file': rf} if rf else {}]),
+                                    {'route_file': rf} if rf else {}, far_over]),
             Node(package='minicar_planning', executable='local_planner.py',
                  name='local_planner', output='screen', parameters=plan + [plan_over]),
             Node(package='minicar_control', executable='mppi_controller.py',
-                 name='mppi_controller', output='screen', parameters=plan + [v_over, onc_over]),
+                 name='mppi_controller', output='screen', parameters=plan + [v_over, onc_over, ls_over]),
         ]
     return nodes
 
