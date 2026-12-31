@@ -123,7 +123,7 @@ def _nodes(context):
 def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('use_parking', default_value='true'),
-        DeclareLaunchArgument('steer_tau_s', default_value='', description='MPPI が見込む舵の遅れ [s]。空なら車両の yaml。m05real は 0.22 + むだ時間 0.10 で、実測の合計 0.22 より長い。0.12 で合う (12/31)'),
+        DeclareLaunchArgument('steer_tau_s', default_value='', description='MPPI が見込む舵の遅れ [s]。空なら車両の yaml。m05real は 0.22 のまま使う (0.12 にすると、全ノードをつないだ sim で近道の壁に当たった。12/31)'),
         DeclareLaunchArgument('final_cars', default_value='false', description='決勝用: 他の車を避ける・近道がふさがっていたら外周へ・向かってくる車を A1M8 で見つける (12/31、実車は未走行)'),
         DeclareLaunchArgument('use_opponent', default_value='true',
                               description='他車追い越しコントローラを起動する (決勝)'),

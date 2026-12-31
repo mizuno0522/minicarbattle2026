@@ -171,7 +171,7 @@ def generate_launch_description():
         DeclareLaunchArgument('wheel_scale_learn_gain', default_value='0.0', description='LiDAR の前後の直しから車輪速の倍率を学ぶ率 [1/m] (12/27、0 = 学ばない)'),
         DeclareLaunchArgument('match_along_search_m', default_value='0.0', description='照合の前後の広い探索 ±[m] (11/8: 速さの見積もりのずれで U ターン入口を行き過ぎる対策、0 = 使わない)'),
         DeclareLaunchArgument('match_front_far_m', default_value='0.0', description='照合で正面 ±12 度のこれより遠い点を落とす (LiDAR の前下がりで床を壁と取り違える対策、0 = 使わない)'),
-        DeclareLaunchArgument('steer_tau_s', default_value='', description='MPPI が見込む舵の遅れ [s]。空なら車両の yaml。m05real は 0.22 + むだ時間 0.10 で、実測の合計 0.22 より長い。0.12 で合う (12/31)'),
+        DeclareLaunchArgument('steer_tau_s', default_value='', description='MPPI が見込む舵の遅れ [s]。空なら車両の yaml。m05real は 0.22 のまま使う (0.12 にすると、全ノードをつないだ sim で近道の壁に当たった。12/31)'),
         DeclareLaunchArgument('final_cars', default_value='false', description='決勝用: 他の車を避ける・近道がふさがっていたら外周へ・向かってくる車を A1M8 で見つける (12/31、実車は未走行)'),
         DeclareLaunchArgument('line_sight', default_value='false', description='前方の空きを車の正面ではなく走る線に沿って見る (位置が確かな間だけ。12/31、実車は未走行)'),
         DeclareLaunchArgument('grid_motion_comp', default_value='false', description='LiDAR の点を測った時の車の位置から今の位置へずらす (12/31、実車は未走行)'),
