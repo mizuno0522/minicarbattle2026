@@ -16,6 +16,7 @@ namespace Minicar
         Light m_Ceiling;
         Material m_CarpetMat;
         Color m_CarpetBase = Color.white;
+        readonly List<(Material mat, float dim)> m_TunnelFloor = new List<(Material, float)>();   // トンネルの中の床 (外の床の色に比をかける)
         Transform m_Tapes;
 
         Material m_Lit, m_Unlit;
@@ -207,7 +208,9 @@ namespace Minicar
             if (tunnel != null) BuildTunnel(tunnel, velvet);
         }
 
-        const float kTunnelDim = 0.22f;          // 暗幕の中の見かけの明るさ (外に対する比)
+        const float kTunnelDim = 0.22f;          // 暗幕の中の板の見かけの明るさ (外に対する比)。板は幕の外なので中からは見えない
+        // 中の床の明るさ (外の床に対する比): 入口から kTunnelDimNearM までは Near、kTunnelDimFarM より奥は Far、その間はなめらかに
+        const float kTunnelDimNear = 0.87f, kTunnelDimFar = 0.65f, kTunnelDimNearM = 0.3f, kTunnelDimFarM = 1.5f, kTunnelFloorStep = 0.1f;
 
         static Color32 Dim(Color32 c, float k) =>
             new Color32((byte)(c.r * k), (byte)(c.g * k), (byte)(c.b * k), 255);
@@ -222,7 +225,8 @@ namespace Minicar
 
         /// 暗幕を板の内側に置く (p.25: 幕は板の内側に垂れ、裾は板の下からコースの外へ引っ張る。中は黒一色)。
         /// 幕の辺のすぐ外にある板が、厚みの半分を含めて幕の内側へ出る所では、その辺を板の内側の面より 5mm 内側まで寄せる
-        /// (2026-12-28: 南東の斜めの板 (10.30,1.42)-(9.45,0.50) が幕の内側へ約 1.3cm 出て、中から赤く見えていた)。角は寄せた辺どうしの交点
+        /// (2026-12-28: 南東の斜めの板 (10.30,1.42)-(9.45,0.50) が幕の内側へ約 1.3cm 出て、中から赤く見えていた)。角は寄せた辺どうしの交点。
+        /// 今の壁では南東の斜めの辺 17.3mm、東の辺 18.2mm
         Vector2[] InsetFromWalls(Vector2[] p)
         {
             if (Data.walls == null || p.Length < 3) return p;
@@ -237,13 +241,26 @@ namespace Minicar
                 nrm[i] = nv;
                 float len = Vector2.Distance(p[i], p[i + 1]);
                 foreach (var w in Data.walls)
-                    for (int k = 0; k <= 40; k++)
+                {
+                    // 板の中心線のうち、幕の辺の範囲 (0 < along < len) に入る部分の両端で、内側へ出る量を見る。
+                    // 内側へ出る量は板に沿って一次式なので、最大は両端のどちらか (前は板ごとに 41 点を調べていて、
+                    // 東の辺の寄せが 6.1mm と、正しい 18.2mm より足りなかった)
+                    Vector2 w0 = new Vector2(w.x0, w.y0), w1 = new Vector2(w.x1, w.y1);
+                    float a0 = Vector2.Dot(w0 - a, u), a1 = Vector2.Dot(w1 - a, u), lo = 0f, hi = 1f;
+                    if (Mathf.Abs(a1 - a0) < 1e-6f) { if (a0 <= 0f || a0 >= len) continue; }
+                    else
                     {
-                        Vector2 r = Vector2.Lerp(new Vector2(w.x0, w.y0), new Vector2(w.x1, w.y1), k / 40f);
-                        float along = Vector2.Dot(r - a, u), inward = Vector2.Dot(r - a, nv);
-                        if (along > 0f && along < len && inward + half > -0.05f && inward < 0.30f)
+                        float t0 = (0f - a0) / (a1 - a0), t1 = (len - a0) / (a1 - a0);
+                        lo = Mathf.Max(0f, Mathf.Min(t0, t1)); hi = Mathf.Min(1f, Mathf.Max(t0, t1));
+                        if (lo >= hi) continue;
+                    }
+                    foreach (float t in new[] { lo, hi })
+                    {
+                        float inward = Vector2.Dot(Vector2.Lerp(w0, w1, t) - a, nv);
+                        if (inward + half > -0.05f && inward < 0.30f)
                             off[i] = Mathf.Max(off[i], inward + half + 0.005f);
                     }
+                }
             }
             var q = new Vector2[p.Length];
             q[0] = p[0] + nrm[0] * off[0];
@@ -334,8 +351,31 @@ namespace Minicar
             }
 
             // 中の床 (暗いカーペット)。カーペットの上に重ねる
-            FloorRect("TunnelFloor", t.x0, t.y0, t.x1, t.y1, 0.0035f,
-                      Lit(Dim(kCarpet, kTunnelDim), Speckle(256, 0.28f, 9), 0.0f, new Vector2(12, 18)));
+            // 中の床: 入口から奥へなだらかに暗くする (外の床に対する明るさの比)。実車のカメラの画像で、入ってすぐ 0.87・奥 0.65 だった
+            // (JetRacer のカメラ、2026-10-18 の走行の 10 枚、1 枚の中で手前の外の床を 1 とした画面の値の比。Mac のセッションが測った)。
+            // ✎ 2026-12-28 前は天井の暗幕がある前提の 0.22 で一定だった (上部 OPEN にしてからは暗すぎた)
+            //   外の床と同じカーペットの材質 (模様・凹凸) に比をかける。前は色だけの別の材質 (kCarpet) で、比が外の見え方の比にならなかった
+            float span = t.x1 - t.x0;
+            int nStrip = Mathf.Max(1, Mathf.CeilToInt(span / kTunnelFloorStep));
+            for (int k = 0; k < nStrip; k++)
+            {
+                float xa = t.x0 + span * k / nStrip, xb = t.x0 + span * (k + 1) / nStrip;
+                float depth = (xa + xb) * 0.5f - t.x0;
+                float dim = Mathf.Lerp(kTunnelDimNear, kTunnelDimFar, Mathf.InverseLerp(kTunnelDimNearM, kTunnelDimFarM, depth));
+                Material m;
+                if (m_CarpetMat != null)
+                {
+                    m = new Material(m_CarpetMat) { color = m_CarpetBase * dim };
+                    m_TunnelFloor.Add((m, dim));
+                    // 外の床 (x -0.05〜、y -0.1〜、0.8 m で模様 1 回) と模様の位置をそろえる。テクスチャの u は y、v は x
+                    var scale = new Vector2((t.y1 - t.y0) / 0.8f, (xb - xa) / 0.8f);
+                    var off = new Vector2(Mathf.Repeat((t.y0 + 0.1f) / 0.8f, 1f), Mathf.Repeat((xa + 0.05f) / 0.8f, 1f));
+                    foreach (var tex in new[] { "_MainTex", "_BumpMap" })
+                        if (m.HasProperty(tex)) { m.SetTextureScale(tex, scale); m.SetTextureOffset(tex, off); }
+                }
+                else m = Lit(Dim(kCarpet, dim), Speckle(256, 0.28f, 9), 0.0f, new Vector2(12f * (xb - xa) / span, 18));
+                FloorRect("TunnelFloor", xa, t.y0, xb, t.y1, 0.0035f, m);
+            }
         }
 
         static bool Inside(AreaData a, float x, float y, float margin) =>
@@ -476,6 +516,7 @@ namespace Minicar
             {
                 float t = Realism.episode_tint_range;
                 m_CarpetMat.color = new Color(m_CarpetBase.r * U(t), m_CarpetBase.g * U(t), m_CarpetBase.b * U(t), 1f);
+                foreach (var (mat, dim) in m_TunnelFloor) mat.color = m_CarpetMat.color * dim;   // トンネルの中の床も同じ色味で
             }
             BuildTapes(new System.Random(unchecked((int)(seed * 2654435761u))));
             Debug.Log($"[CourseBuilder] episode seed={seed}: light {m_Ceiling?.intensity:F2} ambient x{a:F2}");

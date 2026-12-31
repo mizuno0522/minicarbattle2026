@@ -215,6 +215,8 @@ python3 jetson/ros_ws/src/minicar_behavior/scripts/test_tree.py
 # コースの壁と、参照線・相手の記録・回帰の場面・Unity の course.json が食い違っていないか (ROS 不要、数秒)。
 # course.py の壁を直したら必ず走らせる。attack の参照線は jetson/ros_ws/tools/make_route_attack.sh で作り直す
 python3 jetson/ros_ws/src/minicar_sim/scripts/test_course_consistency.py
+# 相手の記録 (unity/ghosts) を録り直したら、回帰の動く場面を unity/scenarios/moving.yaml の通りに作り直す
+python3 jetson/ros_ws/tools/make_scenarios.py
 ```
 
 ---

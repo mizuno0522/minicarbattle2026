@@ -102,6 +102,20 @@ namespace Minicar.EditorTools
         static void MakeScene()
         {
             Directory.CreateDirectory(Path.GetDirectoryName(kScene));
+            // シーンの中身は「MinicarSim (CourseBuilder + SimBridge)」だけ。すでに正しい中身なら作り直さない
+            // (2026-12-28: 前は毎回作り直して保存し、中の番号 (fileID) が変わって git に差分が出ていた)
+            if (File.Exists(kScene))
+            {
+                var cur = EditorSceneManager.OpenScene(kScene, OpenSceneMode.Single);
+                var roots = cur.GetRootGameObjects();
+                if (roots.Length == 1 && roots[0].name == "MinicarSim"
+                    && roots[0].GetComponent<CourseBuilder>() != null && roots[0].GetComponent<SimBridge>() != null
+                    && roots[0].GetComponents<Component>().Length == 3)
+                {
+                    EditorBuildSettings.scenes = new[] { new EditorBuildSettingsScene(kScene, true) };
+                    return;
+                }
+            }
             var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
             var go = new GameObject("MinicarSim");
             go.AddComponent<CourseBuilder>();

@@ -94,7 +94,8 @@ UNITY_ARGS="-force-vulkan -gsply $HOME/venue.ply -owncar b787" ./unity/race3.sh 
 | 物 | 前 | 今 |
 |---|---|---|
 | ②坂道の切れ目 (仕切りの東西) | 5.95〜7.05 m | 6.41〜7.46 m (会場の値で走るなら `MINICAR_SLOPE_GAP="5.95,7.05"`) |
-| L1/L2 の仕切りの先端 / ⑤の仕切りの西端 | 8.35 / 2.55 m | 8.103 / 3.104 m |
+| L1/L2 の仕切りの先端 / ⑤の仕切りの西端 | 8.35 / 2.55 m | 8.103 / 3.104 m → ✎ 12-28 L1/L2 の先端は 8.00 m (記載チェーン 800) |
+| 左の縦の仕切りの下端 (✎ 12-28) | y 2.375 m (下の外壁から 187.5 cm) | y 2.56 m (記載「206」)。下の斜め板は (2.42, 1.90)〜(1.70, 2.56) |
 | 信号の門 | 高さ 155 cm・LED の下端 65 cm | 高さ 65 cm・幅 155 cm・LED の下端 40.5 cm、黒い板 30 cm |
 | 信号の色 | シアン・マゼンタ・黄 | 青 (左)・紫 (右)・緑 (直進) |
 | スタートライン | 2.56 / 4.36 / 6.16 m | 2.50 / 4.30 / 6.10 m (`start_offset_m` は 0.187 / 1.987 / 3.787) |
@@ -249,7 +250,7 @@ FINAL_S=30 ./unity/race3.sh                        # 決勝を 30 s にして駐
   MPPI 2 台 (青・黄) + PP 1 台 (緑): `YELLOW_MPPI=true YELLOW_PROFILE=attack BLUE_PROFILE=attack ./unity/race3.sh`
   (2026-09-29: attack 11 周・11 周、safe 10 周・10 周で自動復帰 0・0、4 本とも 2 台とも駐車成功)
   スタートはライン 1/2/3、駐車枠は P1/P2/P3。黄・緑は矢印を sim から受け取る (`arrow_sign_from_sim`、看板に向かう間だけ)
-- 信号は 1 つ: 青の sim が周回ごとに切り替え (`arrow_dir:=alternate`)、黄・緑の sim は中継の `/sim/arrow_master` に従う
+- 信号は 1 つ: 青の sim が周回ごとに左右をランダムに決め (`arrow_dir:=random`、規約 p.30。`ARROW=alternate` で必ず入れ替え)、黄・緑の sim は中継の `/sim/arrow_master` に従う
   (`arrow_follow`)。3 つの sim が別々に切り替えていた
 - 車どうしの衝突と LiDAR・超音波・ToF への映り込みは、各車の sim が他の 2 台 (`/sim/rival_state`・`/sim/rival2_state`) で判定
 - Unity の画面は自動運転 AI チャレンジの 3 台の構成: 上段 左 P2 / 右 P3、下段 P1 (横幅いっぱい)、どれも追従視点。
