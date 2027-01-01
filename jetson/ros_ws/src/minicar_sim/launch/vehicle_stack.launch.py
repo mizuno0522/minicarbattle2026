@@ -371,6 +371,9 @@ def _tunable_nodes(context):
     ctrl_vehicle = os.path.join(ctrl_dir, f'vehicle_{veh}.yaml')
     onc_over = {'onc_enable': False} if cfg.get('mode', '').strip() == 'qualify' else {}
     route_name = cfg.get('route_name', '').strip() or ('shortcut' if flag('use_shortcut', 'true') else 'outer')
+    # 線ごとの値 (control / planning.launch.py と同じ)
+    line = ([os.path.join(get_package_share_directory('minicar_planning'), 'config', 'line_next_near.yaml')]
+            if route_name == 'next_near' else [])
     nodes = [
         Node(package='minicar_control', executable='cmd_arbiter.py',
              name='cmd_arbiter', output='screen',
@@ -386,12 +389,12 @@ def _tunable_nodes(context):
                              os.path.join(fus_dir, f'fusion_{prof}.yaml'), fus_over]),
             Node(package='minicar_planning', executable='route_guide.py',
                  name='route_guide', output='screen',
-                 parameters=plan + [{'route_name': route_name},
+                 parameters=plan + line + [{'route_name': route_name},
                                     {'route_file': rf} if rf else {}, far_over]),
             Node(package='minicar_planning', executable='local_planner.py',
                  name='local_planner', output='screen', parameters=plan + [plan_over]),
             Node(package='minicar_control', executable='mppi_controller.py',
-                 name='mppi_controller', output='screen', parameters=plan + [v_over, onc_over, ls_over]),
+                 name='mppi_controller', output='screen', parameters=plan + line + [v_over, onc_over, ls_over]),
         ]
     return nodes
 
