@@ -1,0 +1,11 @@
+# route_name:=next_near のときだけ、車両の yaml の後に重ねる値 (2026-12-31、sim で確認。実車は未走行)。
+# 左の折り返しから近道の開口へ右に切り返す所で、舵の遅れのため線の内側に入り、出口で外へ流れて壁に触れていた。
+mppi_controller:
+  ros__parameters:
+    w_cte: 52.6                    # 線への追従を 2 倍に (既定 26.3)
+    use_route_speed_cap: true      # 下の speed_zones を使う
+route_guide:
+  ros__parameters:
+    # 切り返しの区間だけ 2.0 m/s まで。舵が見込みより 0.05 秒遅い車で、これが無いと壁に当たった。
+    # 舵の遅れを実測して steer_tau_s に入れたら外してよい (sim で 1 周 約 0.3 秒速い)
+    speed_zones: '6.3,1.0,9.4,3.6,2.0'

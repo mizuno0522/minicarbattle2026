@@ -53,6 +53,10 @@ def _nodes(context):
     plan_vehicle = os.path.join(os.path.dirname(plan_params), f'vehicle_{veh}.yaml')
     ctrl_vehicle = os.path.join(pkg, 'config', f'vehicle_{veh}.yaml')
 
+    # 線ごとの値 (今は近道の next_near だけ)。route_name は race.launch.py の引数
+    line = ([os.path.join(os.path.dirname(plan_params), 'line_next_near.yaml')]
+            if context.launch_configurations.get('route_name', '').strip() == 'next_near' else [])
+
     use_parking = LaunchConfiguration('use_parking')
     use_opponent = LaunchConfiguration('use_opponent')
     use_planner = LaunchConfiguration('use_planner')
@@ -103,7 +107,7 @@ def _nodes(context):
         # パラメータは path_follow と同じく planning.yaml 側。
         Node(package='minicar_control', executable='mppi_controller.py',
              name='mppi_controller', output='screen',
-             condition=IfCondition(use_planner), parameters=[plan_params, profile_params, plan_vehicle, v_over, onc_over, ls_over]),
+             condition=IfCondition(use_planner), parameters=[plan_params, profile_params, plan_vehicle, *line, v_over, onc_over, ls_over]),
 
         Node(package='minicar_control', executable='recovery_controller.py',
              name='recovery_controller', output='screen', parameters=[params, ctrl_vehicle]),
