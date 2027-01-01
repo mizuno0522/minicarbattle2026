@@ -49,7 +49,10 @@ def generate_launch_description():
                               description='スキャンが姿勢より古いぶん [s] (地図の壁の印だけ補正。実機 0.11)'),
         DeclareLaunchArgument('grid_motion_comp', default_value='false', description='LiDAR の点を測った時の車の位置から今の位置へずらす (12/31、実車は未走行)'),
         DeclareLaunchArgument('pose_confirm', default_value='false', description='位置が怪しいかを、確かめてから進んだ距離で決めて /fusion/pose_sure に出す (12/31)'),
-        DeclareLaunchArgument('pose_speed_err', default_value='0.14', description='速さの見積もりの誤差 (回転センサなし 0.14、後輪センサは実測値。12/31)'),
+        DeclareLaunchArgument('pose_speed_err', default_value='0.25', description='速さの見積もりの誤差 (回転センサなし 0.25、後輪センサは実測値。27/1/2 に見直し)'),
+        DeclareLaunchArgument('pose_min_gain', default_value='0.001', description='前後の決まりやすさの合格点。これ未満の照合では、位置を確かめたことにしない (27/1/2)'),
+        DeclareLaunchArgument('pose_view_bad_ratio', default_value='0.30', description='前の景色 (±40 度) が地図と違う線の割合。超えたら位置が怪しい。0 = 使わない (27/1/2)'),
+        DeclareLaunchArgument('pose_view_tol_m', default_value='0.20', description='地図と「違う」と数える差 [m] (27/1/2)'),
         DeclareLaunchArgument('match_rate_hz', default_value='5.0', description='地図照合の回数 [回/秒]。8.0 で A1M8 の 1 回転ごと (12/31)'),
         DeclareLaunchArgument('oncoming_detect', default_value='false', description='向かってくる車を /fusion/oncoming に出す (決勝用、12/31)'),
         DeclareLaunchArgument('match_front_far_m', default_value='0.0'),
@@ -95,6 +98,12 @@ def generate_launch_description():
                               LaunchConfiguration('pose_confirm'), value_type=bool),
                           'pose_speed_err': ParameterValue(
                               LaunchConfiguration('pose_speed_err'), value_type=float),
+                          'pose_min_gain': ParameterValue(
+                              LaunchConfiguration('pose_min_gain'), value_type=float),
+                          'pose_view_bad_ratio': ParameterValue(
+                              LaunchConfiguration('pose_view_bad_ratio'), value_type=float),
+                          'pose_view_tol_m': ParameterValue(
+                              LaunchConfiguration('pose_view_tol_m'), value_type=float),
                           'obs_match_gain': ParameterValue(
                               LaunchConfiguration('obs_match_gain'), value_type=float),
                           'match_along_min_gain': ParameterValue(

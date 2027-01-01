@@ -167,7 +167,10 @@ DeclareLaunchArgument('route_name', default_value='',
         DeclareLaunchArgument('final_cars', default_value='false', description='決勝用: 他の車を避ける・近道がふさがっていたら外周へ・向かってくる車を A1M8 で見つける (12/31、実車は未走行)'),
         DeclareLaunchArgument('line_sight', default_value='false', description='前方の空きを車の正面ではなく走る線に沿って見る (位置が確かな間だけ。12/31、実車は未走行)'),
         DeclareLaunchArgument('grid_motion_comp', default_value='false', description='LiDAR の点を測った時の車の位置から今の位置へずらす (12/31、実車は未走行)'),
-        DeclareLaunchArgument('pose_speed_err', default_value='', description='速さの見積もりの誤差 (回転センサなし 0.14、後輪センサは実測値。12/31)'),
+        DeclareLaunchArgument('pose_speed_err', default_value='', description='速さの見積もりの誤差 (回転センサなし 0.25、後輪センサは実測値。27/1/2 に見直し)'),
+        DeclareLaunchArgument('pose_min_gain', default_value='', description='前後の決まりやすさの合格点。これ未満の照合では、位置を確かめたことにしない (27/1/2)'),
+        DeclareLaunchArgument('pose_view_bad_ratio', default_value='', description='前の景色 (±40 度) が地図と違う線の割合。超えたら位置が怪しい。0 = 使わない (27/1/2)'),
+        DeclareLaunchArgument('pose_view_tol_m', default_value='', description='地図と「違う」と数える差 [m] (27/1/2)'),
         DeclareLaunchArgument('scan_latency_s', default_value=''),
         DeclareLaunchArgument('health_age_grace_s', default_value='0.17',
                               description='A1M8 は次のスキャンまで 0.14 s 空くので、そのぶんは古いとみなさない (race.launch.py と同じ)'),
@@ -339,7 +342,7 @@ def _tunable_nodes(context):
                 # RViz2 の車・点群・格子を LiDAR で直した位置に描く (odometry_node の積算だけだと走るほど壁とずれて見える)
                 'publish_tf': not flag('truth_topics', 'false'),
                 'zero_wheel_stop_s': 1.0 if rpm_model or rear_ir else 0.0}
-    for arg in ('map_wall_tol_m', 'scan_latency_s', 'health_age_grace_s', 'wheel_speed_window_s', 'match_front_far_m', 'match_along_min_gain', 'match_along_search_m', 'front_along_gain', 'wheel_scale_learn_gain', 'obs_spin_max_s', 'obs_min_ratio_nowheel', 'obs_match_gain', 'pose_speed_err'):
+    for arg in ('map_wall_tol_m', 'scan_latency_s', 'health_age_grace_s', 'wheel_speed_window_s', 'match_front_far_m', 'match_along_min_gain', 'match_along_search_m', 'front_along_gain', 'wheel_scale_learn_gain', 'obs_spin_max_s', 'obs_min_ratio_nowheel', 'obs_match_gain', 'pose_speed_err', 'pose_min_gain', 'pose_view_bad_ratio', 'pose_view_tol_m'):
         if cfg.get(arg, '').strip():
             fus_over[arg] = float(cfg[arg])
     if cfg.get('stall_check', '').strip():

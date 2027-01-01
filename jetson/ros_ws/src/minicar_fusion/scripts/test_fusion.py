@@ -359,6 +359,48 @@ def test_pose_confidence():
     check(c.sure(3.6), '次に確かめたら戻る')
     c.lose()
     check(not c.sure(3.6), '置き直し・再位置決めの直後は怪しい')
+    d = PoseConfidence()
+    d.on_match(0.8, 0.0008, 0.01, 0.0)
+    check(not d.sure(0.0), '前後の決まりやすさが 0.001 未満なら、確かめたことにしない')
+    d.on_match(0.8, 0.002, 0.01, 0.0)
+    d.on_match(0.8, 0.0008, 0.25, 0.0)
+    check(not d.sure(0.0), '合格点に届かない照合でも、直しが 20 cm 以上なら怪しいに戻す (見張りは弱くしない)')
+    d.on_match(0.8, 0.002, 0.01, 0.0)
+    check(d.sure(0.59) and not d.sure(0.61), '既定では、確かめてから 0.6 m まで信じる')
+    d.on_view(0.9, 9)
+    check(d.sure(0.0), '数えられる線が 10 本未満なら、景色では判定しない')
+    d.on_view(0.30, 60)
+    check(d.sure(0.0), '食い違いがちょうど 3 割なら、まだ確か')
+    d.on_view(0.31, 60)
+    check(not d.sure(0.0), '食い違いが 3 割を超えたら、すぐ怪しい')
+    e = PoseConfidence(speed_err=0.14, min_gain=0.0005, view_bad_ratio=0.0)
+    e.on_match(0.8, 0.0008, 0.01, 0.0)
+    e.on_view(1.0, 80)
+    check(e.sure(1.07) and not e.sure(1.08), '0.14 / 0.0005 / 0 にすると、変更前と同じ判定')
+
+
+def test_view_mismatch():
+    print('\n[前の景色が地図と違うか]')
+    import numpy as np
+    from pose_confidence import view_mismatch
+    W = np.array([(2.0, -5.0, 2.0, 5.0), (-5.0, 0.6, 2.0, 0.6), (-5.0, -0.6, 2.0, -0.6)])   # 正面 2 m の壁と、左右 0.6 m の壁
+
+    def scan(x, ang):
+        r = np.full(ang.size, np.inf)
+        c, s_ = np.cos(ang), np.sin(ang)
+        with np.errstate(divide='ignore', invalid='ignore'):
+            f = np.where(c > 1e-6, (2.0 - x) / c, np.inf)
+            g = np.where(np.abs(s_) > 1e-6, 0.6 / np.abs(s_), np.inf)
+        return np.minimum(np.minimum(r, f), g)
+    for name, ang in (('前だけ 0.25 度おき', np.radians(np.arange(-95, 95.01, 0.25))), ('A1M8 の 1 周 0.5 度おき', np.radians(np.arange(-180, 180, 0.5)))):
+        b, n = view_mismatch(W, 0.0, 0.0, 0.0, ang, scan(0.0, ang))
+        check(b == 0.0 and 75 <= n <= 82, f'{name}: 合っていれば 0、約 80 本', f'{b:.2f} {n} 本')
+        b, n = view_mismatch(W, 0.4, 0.0, 0.0, ang, scan(0.0, ang))
+        check(b > 0.3, f'{name}: 前へ 40 cm 間違っていれば 3 割を超える', f'{b:.2f}')
+    r = scan(0.0, ang)
+    r[:] = np.inf
+    check(view_mismatch(W, 0.0, 0.0, 0.0, ang, r) == (0.0, 0), '値が返らない線は数えない')
+    check(view_mismatch(W + np.array([9.0, 0, 9.0, 0]), 0.0, 0.0, 0.0, np.radians(np.arange(-3, 4, 1.0)), np.full(7, 2.0))[1] == 0, '地図の壁が 3.8 m より遠い線は数えない')
 
 
 def test_grid_moved_origin():
@@ -417,6 +459,7 @@ if __name__ == '__main__':
     test_scan_match_wide()
     test_scan_match_wide_yaw()
     test_pose_confidence()
+    test_view_mismatch()
     test_grid_moved_origin()
     test_oncoming()
     print()
