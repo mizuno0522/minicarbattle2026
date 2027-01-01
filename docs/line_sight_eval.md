@@ -1,7 +1,7 @@
 # 線に沿った見通し・位置の確かさ・決勝用の変更の評価手順 (2026-12-31)
 
 **状態**: 実装済み。全ノードをつないだ sim (Mac、ROS なし。`jetson/ros_ws/tools/sim_noros/`) と、11/8 予選 8 走行の記録の再生で確かめた。
-**本物の ROS 2 での起動、Jetson での計算時間、実車は未確認。** どの切り替えも、付けなければ動きは変わらない
+本物の ROS 2 (Humble、arm64 の Ubuntu 22.04、Mac の上のコンテナ) でも走らせた。**Jetson での計算時間と実車は未確認。** どの切り替えも、付けなければ動きは変わらない
 (sensor_fusion は予選 8 走行の再生で、変更前と出力が一致)。例外は 2 つ: 位置を見失った時の探し直しが全方向になる。Nano の USB を名前で探す。
 
 ## 切り替え (race.launch.py / sim.launch.py 共通)
@@ -44,6 +44,49 @@ python3 jetson/ros_ws/tools/sim_noros/eval.py --seeds 5
 | 計算時間 1.5 倍 (MPPI 20 ms、融合 12 ms) | すべて完走、接触 0 |
 | 計算時間 2.5 倍 (MPPI 33 ms、融合 20 ms) | 完走するが接触が出る。今までの設定より悪い |
 
+**余裕を持たせる案で採らなかったもの**: 開口の後 (6.4,2.9)〜(7.9,4.6) だけ 1.6・1.8・2.0 m/s に抑える (`speed_zones`)。すき間は変わらず、遅くなるだけだった。車が曲がれる限界で決まっている。
+
+## 1b. 本物の ROS 2 の sim (Mac の上のコンテナ)
+
+結果 (2026-12-31、最高 3 m/s、3 周、1 本ずつ実行)。全ノードが毎回起動し、すべて完走、復帰 0:
+
+| 線 | 設定 | 本数 | 1 周 (2・3 周目) | 壁に触れた本数 |
+|---|---|---|---|---|
+| 近道 | 今まで | 2 | 12.6〜12.9 秒 | 0 |
+| 近道 | 線に沿った見通し | 5 | 10.7〜11.0 秒 | **3** (4 回。どれも (7.3, 4.45)、壁に向かう速さ 0.1〜0.5 m/s。止まらず走り続けた) |
+| 外周 | 今まで | 2 | 14.7〜14.9 秒 | 0 |
+| 外周 | 線に沿った見通し | 4 | 12.9〜13.1 秒 | 0 |
+
+- タイムは ROS なしの sim とほぼ同じ。近道の接触は ROS なしの sim では 0 で、**ROS なしの sim は近道のすき間を甘く見る**
+- MPPI の計算は 95 % で 1.6〜2.8 ms。Mac の値なので、Jetson の速さの目安にはならない
+- 2 本同時に流すと計算が 50〜200 ms 止まり、今までの設定でも壁に当たった。その結果は使っていない。必ず 1 本ずつ流す
+
+動かし方 (Docker Desktop の代わりに colima でよい):
+
+```bash
+brew install colima docker docker-buildx
+```
+
+```bash
+colima start minicar --cpu 6 --memory 4 --disk 15 --vm-type vz --mount-type virtiofs --mount "$PWD:w"
+```
+
+```bash
+docker build -t minicar-sim:humble docker
+```
+
+```bash
+docker run -d --name m26sim --shm-size 512m -v "$PWD:/ws" -v m26_build:/ws/jetson/ros_ws/build -v m26_install:/ws/jetson/ros_ws/install -v m26_log:/ws/jetson/ros_ws/log minicar-sim:humble sleep infinity
+```
+
+```bash
+docker exec m26sim /entrypoint.sh ./jetson/scripts/build.sh
+```
+
+```bash
+docker exec -w /ws/jetson/ros_ws/tools/sim_noros m26sim /entrypoint.sh python3 ros_eval.py --line near --case 2
+```
+
 ## 2. Jetson 1 台の sim
 
 確かめるのは 2 つ: 全ノードが起動するか、計算が間に合うか。RViz・カメラ・Unity は実車に無い負荷なので動かさない。
@@ -52,7 +95,9 @@ python3 jetson/ros_ws/tools/sim_noros/eval.py --seeds 5
 ros2 launch minicar_sim sim.launch.py rviz:=false use_lidar:=true vehicle:=m05real wheel_sensor:=rear_ir throttle_map:=esc real_fwd_gain:=10.5 real_fwd_offset:=0.075 real_v_max:=3.6 rpm_model_max_throttle:=0.38 mode:=qualify route_name:=next_near lap_length_m:=28.0 v_max:=3.0 grid_motion_comp:=true line_sight:=true pose_speed_err:=0.07
 ```
 
-別の端末でスタート:
+起動からスタート・採点までを一息で行うなら `python3 jetson/ros_ws/tools/sim_noros/ros_eval.py --line near --case 2` (計算時間も出る)。
+
+手で動かすときは、別の端末でスタート:
 
 ```bash
 ros2 topic pub -1 /run std_msgs/Bool "data: true"

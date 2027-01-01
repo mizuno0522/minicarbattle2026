@@ -2,7 +2,7 @@
 """
 ROS 2 の無い PC で sim.launch.py と同じ構成を動かして採点する (mini_ros.py の説明も参照)。
 
-  python3 run.py [--seed 1] [--time 60] [--ghost 相手.csv] [--ghost2 相手.csv] [--csv 出力.csv] [--log] 引数:=値 ...
+  python3 run.py [--seed 1] [--time 60] [--ghost 相手.csv] [--ghost2 相手.csv] [--csv 出力.csv] [--log] [--set ノード.パラメータ=値] 引数:=値 ...
   python3 run.py use_lidar:=true vehicle:=m05real wheel_sensor:=rear_ir mode:=qualify route_name:=next_near lap_length_m:=28.0 v_max:=3.0
 
 起動ファイルを読んで、起動するはずのノードを全部この中で動かす。RViz・Unity・カメラは動かさない。
@@ -24,6 +24,7 @@ sys.path.insert(0, HERE)
 import runpy  # noqa: E402
 
 import numpy as np  # noqa: E402
+import yaml  # noqa: E402
 
 import mini_launch  # noqa: E402
 import mini_ros as R  # noqa: E402
@@ -57,6 +58,10 @@ def main():
     seed, limit = int(opt(av, '--seed', 1)), float(opt(av, '--time', 90))
     ghosts, out = [opt(av, '--ghost'), opt(av, '--ghost2')], opt(av, '--csv')
     show = opt(av, '--log', False, True)
+    sets = []                             # --set ノード.パラメータ=値 (yaml を書き換えずに試す。何回でも)
+    while '--set' in av:
+        k, v = opt(av, '--set').split('=', 1)
+        sets.append((*k.split('.', 1), yaml.safe_load(v)))
     args = dict(a.split(':=', 1) for a in av)
     args.update(rviz='false', viz='false')
     if any(ghosts):
@@ -69,6 +74,8 @@ def main():
     W.rng.seed(seed)
     np.random.seed(seed)
     specs = [s for s in mini_launch.load(f'{SRC}/minicar_sim/launch/sim.launch.py', args) if s['package'] not in SKIP]
+    for node, k, v in sets:
+        next(s for s in specs if s['name'] == node)['params'][k] = v
     # 実機と同じく、起動の時刻はノードごとにばらつく (タイマーの重なり方が走行ごとに変わる)
     for s in specs:
         W.at(W.rng.uniform(0, 0.5) * 1e9, lambda s=s: spawn(f"{SRC}/{s['package']}/scripts/{s['exe']}", s))
