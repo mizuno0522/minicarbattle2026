@@ -59,7 +59,7 @@ from fusion_ekf import YawEkf, HardIron, mag_heading, blend_speed, wrap_pi
 from local_grid import LocalGrid
 from oncoming import OncomingDetector
 from scan_match import DistanceField, ScanMatcher, scan_to_points
-from pose_confidence import PoseConfidence
+from pose_confidence import PoseConfidence, view_mismatch
 
 
 def sim_scripts_dir():
@@ -402,10 +402,14 @@ class SensorFusion(Node):
         # 4 m/s では壁が最大 0.6 m 遠くに見える。古さは照合と同じ (今 − スタンプ + scan_latency_s)
         d('grid_motion_comp', False)
         # ✎ 2026-12-31: 「位置が怪しいか」を、確かめてから進んだ距離で決めて /fusion/pose_sure に出す (pose_confidence.py)。
-        # MPPI の line_sight が使う。pose_speed_err は速さの見積もりの誤差 (回転センサなし 0.14、後輪センサは実測値)
+        # MPPI の line_sight が使う。pose_speed_err は速さの見積もりの誤差 (回転センサなし 0.25、後輪センサは実測値)
+        # ✎ 2027-01-02: 合格点と誤差の見込みを厳しくし、前の景色が地図と違えば怪しいに戻す。0.0005 / 0 / 0.14 で変更前と同じ
         d('pose_confirm', False)
-        d('pose_speed_err', 0.14)
+        d('pose_speed_err', 0.25)
         d('pose_err_limit_m', 0.15)
+        d('pose_min_gain', 0.001)          # 前後の決まりやすさがこれ未満の照合では、確かめたことにしない
+        d('pose_view_bad_ratio', 0.30)     # 前方 ±40 度で、地図と違う線の割合がこれを超えたら怪しい (0 = 使わない)
+        d('pose_view_tol_m', 0.20)         # 「違う」と数える差 [m]
 
         p = self.get_parameter
         self.rate = float(p('rate_hz').value)
@@ -499,8 +503,11 @@ class SensorFusion(Node):
         self.scan_latency = float(p('scan_latency_s').value)
         self.match_motion_comp = bool(p('match_motion_comp').value)
         self.grid_comp = bool(p('grid_motion_comp').value)
-        self.conf = (PoseConfidence(float(p('pose_speed_err').value), float(p('pose_err_limit_m').value))
+        self.conf = (PoseConfidence(float(p('pose_speed_err').value), float(p('pose_err_limit_m').value),
+                                    min_gain=float(p('pose_min_gain').value),
+                                    view_bad_ratio=float(p('pose_view_bad_ratio').value))
                      if bool(p('pose_confirm').value) else None)
+        self.view_tol = float(p('pose_view_tol_m').value)
         self.match_min_inlier = float(p('match_min_inlier').value)
         self.match_drop_beyond = float(p('match_drop_beyond_m').value)
         # 調べもの用: 環境変数 MINICAR_MATCH_LOG にファイル名を入れると、照合 1 回ごとの数字を書き出す
@@ -1391,6 +1398,11 @@ class SensorFusion(Node):
         ag = self.matcher.along_gain(pose, pts, cost) if (self.match_along_min_gain > 0.0 or self._match_log is not None or self.conf is not None) else 0.0
         if self.conf is not None:
             self.conf.on_match(fit0, ag, math.hypot(dx, dy), self.distance)
+            if self.conf.view_bad > 0.0:
+                c, sn = math.cos(pose0[2]), math.sin(pose0[2])      # 直す前の位置から見た景色で比べる
+                self.conf.on_view(*view_mismatch(self._walls_arr, pose0[0] + c * self.lidar_mx - sn * self.lidar_my,
+                                                 pose0[1] + sn * self.lidar_mx + c * self.lidar_my, pose0[2],
+                                                 angles + self.lidar_myaw, s.ranges, self.view_tol))
         if (self.match_along_min_gain > 0.0 and fit >= self.match_min_fit
                 and ag < self.match_along_min_gain):
             # 前後は決まらない: 横方向の成分だけ残す
