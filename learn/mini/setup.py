@@ -1,7 +1,7 @@
 from setuptools import setup
 
 setup(
-    name='mini', version='0.1.0', packages=['mini'],
+    name='mini', version='0.1.0', license='MIT', packages=['mini'],
     package_data={'mini': ['course.json']},
     data_files=[('share/ament_index/resource_index/packages', ['resource/mini']),
                 ('share/mini', ['package.xml']),

@@ -4,7 +4,7 @@
   <version>0.1.0</version>
   <description>ROS 2 を学ぶための小さな車。車・走り方を決める係・安全の係の 3 つのノード</description>
   <maintainer email="user@example.com">mini</maintainer>
-  <license>TODO: License declaration</license>
+  <license>MIT</license>
   <depend>rclpy</depend>
   <depend>geometry_msgs</depend>
   <depend>nav_msgs</depend>
