@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>mini</name>
+  <version>0.1.0</version>
+  <description>ROS 2 を学ぶための小さな車。車・走り方を決める係・安全の係の 3 つのノード</description>
+  <maintainer email="user@example.com">mini</maintainer>
+  <license>MIT</license>
+  <depend>rclpy</depend>
+  <depend>geometry_msgs</depend>
+  <depend>nav_msgs</depend>
+  <depend>sensor_msgs</depend>
+  <depend>std_msgs</depend>
+  <exec_depend>ros2launch</exec_depend>
+  <export><build_type>ament_python</build_type></export>
+</package>
