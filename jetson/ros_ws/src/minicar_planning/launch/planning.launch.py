@@ -37,10 +37,13 @@ def _nodes(context):
     if context.launch_configurations.get('final_cars', '').strip().lower() == 'true' and context.launch_configurations.get('route_name') == 'next_near':
         far_over['opening_outer'] = 'next_outer'
 
+    # 線ごとの値 (今は近道の next_near だけ)
+    line = [os.path.join(pkg, 'config', 'line_next_near.yaml')] if context.launch_configurations.get('route_name') == 'next_near' else []
+
     return [
         Node(package='minicar_planning', executable='route_guide.py',
              name='route_guide', output='screen',
-             parameters=[params, profile_params, vehicle_params, {'route_name': route_name}, far_over]),
+             parameters=[params, profile_params, vehicle_params, *line, {'route_name': route_name}, far_over]),
 
         Node(package='minicar_planning', executable='local_planner.py',
              name='local_planner', output='screen',
