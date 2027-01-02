@@ -2,7 +2,7 @@
 """
 本物の ROS 2 で sim.launch.py を起動し、run.py と同じ項目と MPPI の計算時間を採点する (Jetson・Docker 用)。
 
-  python3 ros_eval.py [--time 60] [--case 0|1|2] [--line near|outer] [追加の引数:=値 ...]
+  python3 ros_eval.py [--time 60] [--case 0|1|2] [--line near|outer] [--trace 出力.npy] [追加の引数:=値 ...]
 
 起動 → /run の購読者がそろうのを待つ → 3 秒待つ → スタート → 予選終了か時間切れで止める。
 自分が起動した launch だけを止める。最後の 1 行 (RESULT) が結果、launch のログは --log で指定した所。
@@ -27,7 +27,7 @@ from eval import CAR, CASE, LINE
 
 def main():
     av, o = sys.argv[1:], {}
-    for k, d in (('--time', '60'), ('--case', '2'), ('--line', 'near'), ('--v', '3.0'), ('--log', '/tmp/ros_eval.log')):
+    for k, d in (('--time', '60'), ('--case', '2'), ('--line', 'near'), ('--v', '3.0'), ('--log', '/tmp/ros_eval.log'), ('--trace', '')):
         o[k] = d
         if k in av:
             i = av.index(k)
@@ -39,7 +39,7 @@ def main():
                           stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
     rclpy.init()
     n = Node('ros_eval')
-    s = dict(phase=0, laps=[], count=0, rec=0, hits=0.0, solve=[], e=[], vmax=0.0, fus=None, sure=[], t=None, gap=[], healthy=0, still=0)
+    s = dict(phase=0, laps=[], count=0, rec=0, hits=0.0, solve=[], e=[], vmax=0.0, fus=None, sure=[], t=None, gap=[], healthy=0, still=0, trace=[])
 
     def race(m):
         if m.lap_count > s['count']:
@@ -49,6 +49,9 @@ def main():
     def truth(m):
         p, v, now = m.pose.pose.position, m.twist.twist.linear.x, time.monotonic()
         s['vmax'] = max(s['vmax'], v)
+        if o['--trace']:                  # t x y yaw v 周 接触の数 段階 推定x 推定y
+            q = m.pose.pose.orientation
+            s['trace'].append((now, p.x, p.y, 2 * math.atan2(q.z, q.w), v, s['count'], s['hits'], s['phase'], *(s['fus'] or (math.nan, math.nan))))
         if s['phase'] == RaceStatus.PHASE_RACING:
             if s['t']:
                 s['gap'].append(now - s['t'])
@@ -85,6 +88,8 @@ def main():
             sure=round(float(np.mean(s['sure'])), 2) if s['sure'] else None, solve_ms=dict(p50=q(s['solve'], 50), p95=q(s['solve'], 95), max=q(s['solve'], 100)),
             unhealthy=s['healthy'], truth_gap_ms_p99=q(s['gap'], 99, 1000), load=[round(v, 1) for v in os.getloadavg()]), ensure_ascii=False))
     finally:
+        if o['--trace']:
+            np.save(o['--trace'], np.array(s['trace'], float))
         if lp.poll() is None:
             os.killpg(lp.pid, signal.SIGINT)
             try:
