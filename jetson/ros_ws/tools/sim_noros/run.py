@@ -2,11 +2,12 @@
 """
 ROS 2 の無い PC で sim.launch.py と同じ構成を動かして採点する (mini_ros.py の説明も参照)。
 
-  python3 run.py [--seed 1] [--time 60] [--ghost 相手.csv] [--ghost2 相手.csv] [--csv 出力.csv] [--log] [--set ノード.パラメータ=値] 引数:=値 ...
+  python3 run.py [--seed 1] [--time 60] [--ghost 相手.csv] [--ghost2 相手.csv] [--csv 出力.csv] [--trace 出力.npy] [--log] [--set ノード.パラメータ=値] 引数:=値 ...
   python3 run.py use_lidar:=true vehicle:=m05real wheel_sensor:=rear_ir mode:=qualify route_name:=next_near lap_length_m:=28.0 v_max:=3.0
 
 起動ファイルを読んで、起動するはずのノードを全部この中で動かす。RViz・Unity・カメラは動かさない。
 要るもの: Python 3.10 以上、numpy、PyYAML、opencv-python (合成カメラの読み込みだけ)。
+--trace は 0.02 秒ごとの車の中身を残す (列の名前は TRACE)。
 最後の 1 行 (RESULT) が結果。タイムは真の位置がスタート位置の線を横切った時刻から出す (車の推定は使わない)。
 """
 import json
@@ -53,10 +54,15 @@ def spawn(path, spec, argv=()):
         sys.argv, R.W.spec, sys.path[:] = old, None, op
 
 
+# --trace の列。steer: 実際の舵、cmd: 舵の指令、ex ey eyaw: 推定の位置、sest vest: MPPI の中の舵と速さ、gap gr gf: 壁とのすき間 (最小・後ろ・前) [m]
+TRACE = 't x y yaw v vy r steer cmd ex ey eyaw sest vcmd vest gap gr gf hits lap alat'.split()
+
+
 def main():
     av = sys.argv[1:]
     seed, limit = int(opt(av, '--seed', 1)), float(opt(av, '--time', 90))
     ghosts, out = [opt(av, '--ghost'), opt(av, '--ghost2')], opt(av, '--csv')
+    trace, rows = opt(av, '--trace'), []
     show = opt(av, '--log', False, True)
     sets = []                             # --set ノード.パラメータ=値 (yaml を書き換えずに試す。何回でも)
     while '--set' in av:
@@ -104,7 +110,12 @@ def main():
         if st['phase'] != 1:
             return
         c, s = math.cos(sim.yaw), math.sin(sim.yaw)
-        d = float(np.min(sim._nearest_walls([sim.x + c * o for o in sim.wall_offsets], [sim.y + s * o for o in sim.wall_offsets])[0])) - sim.wall_r
+        ds = sim._nearest_walls([sim.x + c * o for o in sim.wall_offsets], [sim.y + s * o for o in sim.wall_offsets])[0] - sim.wall_r
+        d = float(np.min(ds))
+        if trace:
+            mp = W.nodes['mppi_controller']
+            rows.append((W.t / 1e9, sim.x, sim.y, sim.yaw, sim.v, sim.vy, sim.yaw_rate, sim.steer, sim.cmd_steer, *(st['fus'] or (math.nan,) * 3),
+                         mp.steer_est, mp.v_cmd_prev, mp.speed_est, d, ds[0], ds[-1], sim._wall_hits, st['laps'], sim._a_lat))
         if d < gap[0]:
             gap[:] = [d, sim.x, sim.y]
     p.create_timer(0.02, near_wall)
@@ -140,6 +151,8 @@ def main():
     a = np.array(st['truth'])
     if out:
         np.savetxt(out, a, delimiter=',', fmt='%.4f', header='t,x,y,yaw,v,ex,ey,eyaw,sure', comments='')
+    if trace:
+        np.save(trace, np.array(rows, float))
     x0, y0, w0 = a[0, 1:4]
     c, s = math.cos(w0), math.sin(w0)
     u, v = (a[:, 1] - x0) * c + (a[:, 2] - y0) * s, -(a[:, 1] - x0) * s + (a[:, 2] - y0) * c

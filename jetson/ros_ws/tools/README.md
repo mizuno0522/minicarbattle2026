@@ -34,6 +34,8 @@ ROS2 パッケージ本体ではなく、開発時に使う道具。すべて `~
 成績そのものの採点は `src/minicar_sim/scripts/bench_eval.py` と
 `benchmark.py` (シナリオ一括) を使う。`bench_baseline.json` はその基準値。
 
+`shortcut_wall_20261231/` は、近道の出口で壁に触れる件の分析の道具・試した線・全走行の結果 (中の README を参照)。
+
 ## パラメータ探索
 
 `tune/` は Taguchi L12 による因子のふるい分け (`screen_l12.py`) と
